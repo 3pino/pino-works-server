@@ -28,19 +28,14 @@ ssh cucum-ubu24 'systemctl --user disable --now pino-works-server.service && sys
 
 ## 2. アプリの接続先（クライアント）
 
-アプリの接続先を、統合の URL に移す。
+disnans v0.2.89・offsave v0.3.12 から、アプリが起動のときに、保存済みの前の形の URL を統合の URL に書き換える（各アプリの `app/src/lib/serverMove.ts`）。新しい URL の `/api/me` が通ったときだけ書き換え、通らなければ 6 時間あけてやり直す。Tailscale の ACL で、共有で入った人に 8100 を許可していないと、その人は移らない。
 
 | アプリ | 今 | 移行後 |
 | --- | --- | --- |
 | disnans | `http://<IP>:8080` | `http://<IP>:8100/disnans` |
 | offsave | `http://<IP>:8090` | `http://<IP>:8100/offsave` |
 
-アプリの側で必要なこと:
-
-- サーバーの URL にパス（`/disnans`）を含められること。URL を組み立てるときに、パスを落とさない（`new URL('/api/…', base)` のような絶対パスの解決は、`/disnans` を消してしまう。`base + '/api/…'` のようにつなぐ）
-- サーバーが返すパス（disnans のアバター `/api/avatars/…` など）も、同じように URL の後ろにつなぐ
-- Android のネイティブ（通知・通話）と CLI も、同じ URL を使う
-- 既存の設定の移し替え（`:8080` → `:8100/disnans`）は、自動にするか、手で入れ直すか
+どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。disnans の CLI だけを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
 
 全員のアプリが移ったら、`PINO_LEGACY_*` を外し、Tailscale Serve の `/dav` を統合に向ける。
 
@@ -48,7 +43,7 @@ ssh cucum-ubu24 'systemctl --user disable --now pino-works-server.service && sys
 tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav
 ```
 
-## 3. アプリのリポジトリの片付け
+## 3. アプリのリポジトリの片付け（済み）
 
-- `crates/server` と、サーバーのリリース（`server.yml`・資産 `*-server_linux-x64`）と `scripts/deploy.sh` を消す
-- disnans の CLI の結合テストは `disnans-server`（`test-support`）を使う。このリポジトリの `crates/disnans` を git で読む形に変える
+- disnans・offsave から `crates/server` とサーバーのリリースを消した（disnans v0.2.89・offsave v0.3.12）
+- disnans の CLI の結合テストは、このリポジトリの `crates/disnans` を git（タグ）で読む。Android の通話の相互接続試験は、このリポジトリのリリースのバイナリを使う
