@@ -85,6 +85,11 @@ impl Config {
     pub fn offsave_dir(&self) -> PathBuf {
         self.data_dir.join("offsave")
     }
+
+    /// pinohub's data (`pinohub.db`, `clips/`).
+    pub fn pinohub_dir(&self) -> PathBuf {
+        self.data_dir.join("pinohub")
+    }
 }
 
 fn parse_addr(name: &str, value: &str) -> Result<SocketAddr, String> {
@@ -139,6 +144,7 @@ mod tests {
         assert_eq!(c.data_dir, PathBuf::from("./data"));
         assert_eq!(c.disnans_dir(), PathBuf::from("./data/disnans"));
         assert_eq!(c.offsave_dir(), PathBuf::from("./data/offsave"));
+        assert_eq!(c.pinohub_dir(), PathBuf::from("./data/pinohub"));
         assert!(!c.dev && !c.auto_update);
         assert!(c.local_bind.is_none());
         assert!(c.legacy_disnans.is_empty() && c.legacy_offsave.is_empty());

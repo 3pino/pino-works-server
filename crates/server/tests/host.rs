@@ -57,6 +57,10 @@ async fn apps_are_mounted_under_their_names() {
     assert_eq!(status, 200, "{me}");
     assert_eq!(me["user"]["login_name"], "alice@example");
 
+    let (status, me) = get_json(&format!("{base}/pinohub/api/me"), "alice@example").await;
+    assert_eq!(status, 200, "{me}");
+    assert_eq!(me["login"], "alice@example");
+
     // Not at the root: an app is reached only through its name
     let (status, _) = get_json(&format!("{base}/api/me"), "alice@example").await;
     assert_eq!(status, 404);
@@ -64,6 +68,7 @@ async fn apps_are_mounted_under_their_names() {
     // Each app keeps its own data directory
     assert!(dir.path().join("disnans/disnans.db").exists());
     assert!(dir.path().join("offsave/offsave.db").exists());
+    assert!(dir.path().join("pinohub/pinohub.db").exists());
 }
 
 #[tokio::test]
@@ -78,6 +83,7 @@ async fn health_reports_the_version_and_every_app() {
     assert_eq!(body["version"], pino_works_server::VERSION);
     assert_eq!(body["apps"]["disnans"], true);
     assert_eq!(body["apps"]["offsave"], true);
+    assert_eq!(body["apps"]["pinohub"], true);
 
     // The apps' own health stays under their names
     let (status, _) = get_json(&format!("{base}/disnans/api/health"), "x").await;

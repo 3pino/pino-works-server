@@ -7,6 +7,7 @@ description = "3Pino Works Server: one server for the 3pino apps (disnans, offsa
 [dependencies]
 disnans-server.workspace = true
 offsave-server.workspace = true
+pinohub-server.workspace = true
 axum = { version = "0.8", features = ["ws", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"] }
 semver = "1"

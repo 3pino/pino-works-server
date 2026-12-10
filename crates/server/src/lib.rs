@@ -10,10 +10,13 @@
 pub mod config;
 pub mod update;
 
+use std::net::SocketAddr;
+use std::sync::Arc;
+
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use serde_json::json;
 
@@ -33,6 +36,9 @@ pub struct Apps {
     pub disnans_router: Router,
     /// offsave's own router (`/api/...`), as the old offsave-server served it.
     pub offsave_router: Router,
+    /// pinohub's part: the devices' connections (push) and the shared clips.
+    pub pinohub: pinohub_server::Pinohub,
+    pub pinohub_router: Router,
 }
 
 /// Opens every app's data and starts their background tasks.
@@ -51,11 +57,42 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     )?;
     let (offsave_router, offsave) = offsave_server::build(offsave_config).await?;
 
+    let pinohub_config = pinohub_server::Config {
+        data_dir: config.pinohub_dir(),
+        dev: config.dev,
+    };
+    let identify = (!config.dev).then(|| identify(config));
+    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify).await?;
+
     Ok(Apps {
         disnans,
         offsave,
         disnans_router,
         offsave_router,
+        pinohub,
+        pinohub_router,
+    })
+}
+
+/// Who sent a request to pinohub: the headers of Tailscale Serve (from the loopback listener),
+/// else whois, as disnans does.
+fn identify(config: &Config) -> pinohub_server::Identify {
+    let tailscale = Arc::new(disnans_server::tailscale::Tailscale::new(
+        config.tailscale_socket.clone(),
+    ));
+    Arc::new(move |addr: SocketAddr, headers: &HeaderMap| {
+        let served = disnans_server::webdav::identity::serve_profile(addr.ip(), headers);
+        let tailscale = tailscale.clone();
+        Box::pin(async move {
+            let p = match served {
+                Some(p) => Some(p),
+                None => tailscale.whois(addr).await?,
+            };
+            Ok(p.map(|p| pinohub_server::Profile {
+                login_name: p.login_name,
+                display_name: p.display_name,
+            }))
+        })
     })
 }
 
@@ -68,12 +105,14 @@ impl Apps {
         Router::new()
             .nest("/disnans", self.disnans_router.clone())
             .nest("/offsave", self.offsave_router.clone())
+            .nest("/pinohub", self.pinohub_router.clone())
             .merge(health)
     }
 
     /// Closes the apps' WebSocket connections (before a restart or a shutdown).
     pub fn close_connections(&self) {
         self.disnans.hub.close_all();
+        self.pinohub.close_connections();
     }
 }
 
@@ -81,7 +120,8 @@ impl Apps {
 async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value>) {
     let disnans = db_ok(&apps.disnans.pool).await;
     let offsave = db_ok(&apps.offsave.pool).await;
-    let ok = disnans && offsave;
+    let pinohub = db_ok(&apps.pinohub.state().pool).await;
+    let ok = disnans && offsave && pinohub;
     let status = if ok {
         StatusCode::OK
     } else {
@@ -92,7 +132,7 @@ async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value
         Json(json!({
             "ok": ok,
             "version": VERSION,
-            "apps": { "disnans": disnans, "offsave": offsave },
+            "apps": { "disnans": disnans, "offsave": offsave, "pinohub": pinohub },
         })),
     )
 }

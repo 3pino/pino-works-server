@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [disnans](https://github.com/3pino/disnans) | `/disnans/…`（`/disnans/api/…`・`/disnans/dav/…`） | [crates/disnans](crates/disnans/README.md) |
 | [offsave](https://github.com/3pino/offsave) | `/offsave/…`（`/offsave/api/…`） | [crates/offsave](crates/offsave/README.md) |
+| [pinohub](https://github.com/3pino/pinohub) | `/pinohub/…`（`/pinohub/api/…`） | [crates/pinohub](crates/pinohub/README.md)（通知の配達と、クリップボード・ファイルの共有） |
 
 - 今は、アプリごとに DB・データ・ユーザーが別々（1 つのプロセスに載せただけ）。ユーザーの共通化や pinohub の機能は、これから載せる。
 - サーバー全体の死活: `GET /api/health`（認証なし。版と、各アプリの DB の応答）。
@@ -33,15 +34,15 @@
 
 | 変数 | 既定値 | 内容 |
 | --- | --- | --- |
-| `PINO_BIND` | `127.0.0.1:8100` | 統合の待ち受け（`/disnans/…`・`/offsave/…`・`/api/health`）。本番では Tailscale の IP |
+| `PINO_BIND` | `127.0.0.1:8100` | 統合の待ち受け（`/disnans/…`・`/offsave/…`・`/pinohub/…`・`/api/health`）。本番では Tailscale の IP |
 | `PINO_LOCAL_BIND` | なし | ループバックの待ち受け（例 `127.0.0.1:8100`。中身は `PINO_BIND` と同じ）。Tailscale Serve 用。ループバック以外は起動時に拒否 |
-| `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `disnans/`・`offsave/` を作る |
+| `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `disnans/`・`offsave/`・`pinohub/` を作る |
 | `PINO_DEV` | なし | `1` で開発モード（whois を使わない。`X-Dev-User` か `?dev_user=` でユーザーを決める） |
 | `PINO_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock`（なければ snap 版の `/var/snap/tailscale/common/socket/tailscaled.sock`） | tailscaled の LocalAPI のソケット |
 | `PINO_AUTO_UPDATE` | なし | `1` で自動更新（下記。Linux x86_64 だけ） |
 | `PINO_LEGACY_DISNANS_BIND` | なし | 旧 disnans-server と同じ形（根に `/api/…`・`/dav/…`）で disnans を出す待ち受け。`,` 区切りで複数 |
 | `PINO_LEGACY_OFFSAVE_BIND` | なし | 同じく、旧 offsave-server の形で offsave を出す待ち受け |
-| `RUST_LOG` | `info,pino_works_server=debug,disnans_server=debug,offsave_server=debug` | ログの出し方（`tracing-subscriber` の書式） |
+| `RUST_LOG` | `info,pino_works_server=debug,disnans_server=debug,offsave_server=debug,pinohub_server=debug` | ログの出し方（`tracing-subscriber` の書式） |
 
 アプリだけの設定（`DISNANS_IMAGE_MAX_EDGE`・`OFFSAVE_DEFAULT_TZ` など）は、各アプリの README。
 

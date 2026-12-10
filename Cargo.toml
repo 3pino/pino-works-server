@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/server", "crates/disnans", "crates/offsave"]
+members = ["crates/server", "crates/disnans", "crates/offsave", "crates/pinohub"]
 
 [workspace.package]
 edition = "2024"
@@ -12,3 +12,4 @@ disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.88" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.11" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
+pinohub-server = { path = "crates/pinohub" }

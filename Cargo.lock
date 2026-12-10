@@ -1580,6 +1580,7 @@ dependencies = [
  "axum",
  "disnans-server",
  "offsave-server",
+ "pinohub-server",
  "reqwest",
  "semver",
  "serde",
@@ -1591,6 +1592,27 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "pinohub-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "percent-encoding",
+ "pinohub-server",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+ "ulid",
 ]
 
 [[package]]
