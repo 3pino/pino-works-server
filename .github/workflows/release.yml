@@ -1,6 +1,7 @@
 # Pushing a tag (v0.1.0, ...) builds the server and publishes the release.
 # The tag must match scripts/version-files.txt (`release-version bump`; see CONTRIBUTING.md).
-# Built on ubuntu-24.04 to match the production host's glibc.
+# Built on ubuntu-22.04 (the server's exception to the 3pino Works rule of 26.04): a glibc no newer than the
+# production host's (24.04), so the binary runs there.
 # The running servers (PINO_AUTO_UPDATE=1) pick the release up within 10 minutes of publishing.
 # A manual run only builds (no release).
 name: Release
@@ -15,20 +16,20 @@ permissions:
 
 jobs:
   create-release:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     outputs:
       release_id: ${{ steps.create.outputs.release-id }}
       version: ${{ steps.create.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - id: create
-        uses: 3pino/works/.github/actions/release-create@v0.12.0
+        uses: 3pino/works/.github/actions/release-create@v0.13.2
         with:
           app: pino-works-server
 
   server:
     needs: create-release
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -62,7 +63,7 @@ jobs:
   publish:
     needs: [create-release, server]
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - name: Publish the draft
         env:

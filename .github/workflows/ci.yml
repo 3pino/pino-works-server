@@ -12,7 +12,7 @@ env:
 
 jobs:
   server:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -36,11 +36,11 @@ jobs:
       - run: cargo test -p disnans-server --lib --locked
 
   docs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes -p github:3pino/works#v0.12.0 check-docs
-      - run: npx --yes -p github:3pino/works#v0.12.0 check-typos
+      - run: npx --yes -p github:3pino/works#v0.13.2 check-docs
+      - run: npx --yes -p github:3pino/works#v0.13.2 check-typos

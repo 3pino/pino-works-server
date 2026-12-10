@@ -39,11 +39,11 @@ cargo test --workspace
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。
 
 ```sh
-npx --yes -p github:3pino/works#v0.12.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
+npx --yes -p github:3pino/works#v0.13.2 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
 git commit -am "v0.1.1" && git push
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここから release.yml が動く
 ```
 
-`release.yml` が、版の照合と下書き（3pino/works の `release-create`）、ubuntu-24.04 でのビルド、`pino-works-server_linux-x64` と `.sha256` の添付、公開を行う。公開すると、本番は 10 分以内に自動で入れ替わる。
+`release.yml` が、版の照合と下書き（3pino/works の `release-create`）、ubuntu-22.04 でのビルド（3pino Works の例外。本番のホストより古い glibc で作る）、`pino-works-server_linux-x64` と `.sha256` の添付、公開を行う。公開すると、本番は 10 分以内に自動で入れ替わる。
 
 本番への初めての配置と、旧サーバーからの移行は [docs/migration.md](docs/migration.md)。
