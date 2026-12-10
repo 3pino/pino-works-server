@@ -1,0 +1,75 @@
+# 3Pino Works Server
+
+3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中だけで動かす。
+
+| アプリ | パス | 中身 |
+| --- | --- | --- |
+| [disnans](https://github.com/3pino/disnans) | `/disnans/…`（`/disnans/api/…`・`/disnans/dav/…`） | [crates/disnans](crates/disnans/README.md) |
+| [offsave](https://github.com/3pino/offsave) | `/offsave/…`（`/offsave/api/…`） | [crates/offsave](crates/offsave/README.md) |
+
+- 今は、アプリごとに DB・データ・ユーザーが別々（1 つのプロセスに載せただけ）。ユーザーの共通化や pinohub の機能は、これから載せる。
+- サーバー全体の死活: `GET /api/health`（認証なし。版と、各アプリの DB の応答）。
+- ログインは Tailscale のアカウントで自動（接続元の IP を tailscaled の whois に問い合わせる）。
+
+## 動かす（管理者）
+
+必要なもの: Tailscale。本番は [scripts/deploy.sh](scripts/deploy.sh) で、リリースのバイナリを systemd のユーザーサービスとして入れる。
+
+1. サーバー機で Tailscale を動かし、参加者にノード共有する（これが招待になる）
+2. Tailscale の IP で待ち受けて起動する
+
+   ```sh
+   PINO_BIND=<Tailscale の IP>:8100 PINO_DATA_DIR=/var/lib/pino-works ./pino-works-server
+   ```
+
+注意:
+
+- tailscaled の LocalAPI のソケットに接続できるユーザーで動かす（`401` / `500` になるときは、ソケットのパスと権限を確かめる）。
+- Tailscale の IP 以外（`0.0.0.0` など）で待ち受けない。インターネットに公開する想定はない。
+- `PINO_DEV=1` は本番で絶対に付けない（誰でも任意のユーザーになれる）。
+- バックアップは `PINO_DATA_DIR` を丸ごと取ればよい（SQLite は WAL モード。止めてから取るのが確実）。各アプリも、自分のバックアップを持つ。
+
+## 環境変数
+
+| 変数 | 既定値 | 内容 |
+| --- | --- | --- |
+| `PINO_BIND` | `127.0.0.1:8100` | 統合の待ち受け（`/disnans/…`・`/offsave/…`・`/api/health`）。本番では Tailscale の IP |
+| `PINO_LOCAL_BIND` | なし | ループバックの待ち受け（例 `127.0.0.1:8100`。中身は `PINO_BIND` と同じ）。Tailscale Serve 用。ループバック以外は起動時に拒否 |
+| `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `disnans/`・`offsave/` を作る |
+| `PINO_DEV` | なし | `1` で開発モード（whois を使わない。`X-Dev-User` か `?dev_user=` でユーザーを決める） |
+| `PINO_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock`（なければ snap 版の `/var/snap/tailscale/common/socket/tailscaled.sock`） | tailscaled の LocalAPI のソケット |
+| `PINO_AUTO_UPDATE` | なし | `1` で自動更新（下記。Linux x86_64 だけ） |
+| `PINO_LEGACY_DISNANS_BIND` | なし | 旧 disnans-server と同じ形（根に `/api/…`・`/dav/…`）で disnans を出す待ち受け。`,` 区切りで複数 |
+| `PINO_LEGACY_OFFSAVE_BIND` | なし | 同じく、旧 offsave-server の形で offsave を出す待ち受け |
+| `RUST_LOG` | `info,pino_works_server=debug,disnans_server=debug,offsave_server=debug` | ログの出し方（`tracing-subscriber` の書式） |
+
+アプリだけの設定（`DISNANS_IMAGE_MAX_EDGE`・`OFFSAVE_DEFAULT_TZ` など）は、各アプリの README。
+
+旧い待ち受け（`PINO_LEGACY_*`）は、アプリが新しい URL に移るまでの間のもの。移行は [docs/migration.md](docs/migration.md)。
+
+## 自動更新
+
+`PINO_AUTO_UPDATE=1` のときだけ動く（既定は無効。開発やテストでは動かない）。
+
+- 起動の 1 分後と、その後 10 分ごとに、このリポジトリの最新リリース（GitHub API。トークン不要。6 回/時）を見る。取得先は固定で、環境変数では変えられない。
+- 自分の版より新しい正式版（プレリリース・ビルド情報付きは除く）のときだけ進む。下げない。
+- 資産 `pino-works-server_linux-x64` と `.sha256` を取る。sha256 が合わなければ入れない。
+- 実行ファイルの隣の一時ファイルに書き、`--version` が `pino-works-server <版>` と答えるか確かめる。
+- 各アプリのバックアップを取ってから、今のバイナリを `pino-works-server.prev` に残し、`rename` で置き換える。
+- 置き換えたら、WebSocket の接続を閉じ、HTTP の接続を穏やかに止め（5 秒まで待つ）、**終了コード 75** で終わる。
+- **前提**: systemd のユニットが `Restart=on-failure`（`scripts/deploy.sh` の書き方）。`SuccessExitStatus=75` や `RestartPreventExitStatus=75` を入れない。
+- 失敗は警告のログだけで、次の周期に再試行する。同じ版で 3 回失敗したら、その版は再起動まで諦める。
+- 元に戻すときは、`.prev` を元の名前に戻して、サービスを再起動する。
+
+## 障害の切り分け
+
+```sh
+curl http://<Tailscale の IP>:8100/api/health
+journalctl --user -u pino-works-server --since "2026-12-10 18:00" | grep -E "WARN|ERROR"
+```
+
+- 応答がない → 経路（Tailscale）か、サーバーが止まっている
+- `ok: false` / `503` → `apps` の `false` のアプリの DB の問題
+- アプリごとの詳しい見方は、各アプリの README
+
+開発・リリースは [CONTRIBUTING.md](CONTRIBUTING.md)。

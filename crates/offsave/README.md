@@ -1,0 +1,22 @@
+# offsave-server
+
+offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [offsave](https://github.com/3pino/offsave)。
+
+ライブラリだけ。pino-works-server が `/offsave` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。データは `<データ>/offsave/`（`offsave.db`）。
+
+## 環境変数（offsave だけのもの）
+
+| 環境変数 | 既定値 | 内容 |
+|---|---|---|
+| `OFFSAVE_DEFAULT_TZ` | `Asia/Tokyo` | 新しいユーザーのタイムゾーン |
+| `OFFSAVE_SUSPECT_AFTER_SECS` | `600` | ハートビートがこの秒数途絶えたら、友達に「連絡が途絶えた」と通知する |
+| `OFFSAVE_PROTECTION_GRACE_SECS` | `15` | 監視（Accessibility・デバイス管理者）が外れてから、この秒数のあいだに戻れば、通知しない（アプリの更新で一瞬外れるため） |
+
+## バックアップ
+
+ホストの自動更新で入れ替える直前に、DB を `<データ>/offsave/backup/offsave-<時刻>.db` に写す（VACUUM INTO）。新しい 5 個だけ残す。
+
+## 注意
+
+- 認証は Tailscale の whois（接続元の IP からユーザーを見分ける）。`PINO_DEV` は本番で使わない。
+- 管理者は、全員のデータを見られ、DB も書き換えられる。相互監視の前提で、管理者を信頼する運用。

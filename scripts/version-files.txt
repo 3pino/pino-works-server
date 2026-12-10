@@ -1,0 +1,3 @@
+# The files that hold the server's version (see 3pino/works docs/release.md).
+# release.yml checks them against the tag; `release-version bump` writes them (and Cargo.lock).
+Cargo.toml

@@ -1,0 +1,9 @@
+/target
+/data
+*.db
+*.db-*
+
+# Local only (not in git)
+/AGENTS.md
+/FEEDBACKS.md
+/.pi/

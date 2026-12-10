@@ -1,0 +1,72 @@
+# Pushing a tag (v0.1.0, ...) builds the server and publishes the release.
+# The tag must match scripts/version-files.txt (`release-version bump`; see CONTRIBUTING.md).
+# Built on ubuntu-24.04 to match the production host's glibc.
+# The running servers (PINO_AUTO_UPDATE=1) pick the release up within 10 minutes of publishing.
+# A manual run only builds (no release).
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_id: ${{ steps.create.outputs.release-id }}
+      version: ${{ steps.create.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: create
+        uses: 3pino/works/.github/actions/release-create@v0.12.0
+        with:
+          app: pino-works-server
+
+  server:
+    needs: create-release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          shared-key: release-server
+      - run: cargo build --release --locked -p pino-works-server
+      - name: Check --version
+        run: |
+          got="$(target/release/pino-works-server --version)"
+          want="pino-works-server ${{ needs.create-release.outputs.version }}"
+          [ "$got" = "$want" ] || { echo "--version: $got (want $want)"; exit 1; }
+      - name: Attach to the draft
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          ASSET=pino-works-server_linux-x64
+          cp target/release/pino-works-server "$ASSET"
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          # A draft cannot always be found by its tag; upload by id
+          for f in "$ASSET" "$ASSET.sha256"; do
+            curl -sSf -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" \
+              "https://uploads.github.com/repos/${{ github.repository }}/releases/$RELEASE_ID/assets?name=$f" > /dev/null
+          done
+
+  publish:
+    needs: [create-release, server]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh api -X PATCH "repos/${{ github.repository }}/releases/${{ needs.create-release.outputs.release_id }}"
+          -F draft=false -f make_latest=true > /dev/null
