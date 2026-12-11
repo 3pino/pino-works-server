@@ -529,7 +529,7 @@ async fn finish_attachment_restore(
 // ---- 完全に消す ----
 
 /// ゴミ箱の項目を完全に消す（実体と行）。途中で止まったら `purging` のまま残し、起動時に続きを行う。
-/// 通常の一覧が変わらなくても、変更の通知を配信する（他の端末のゴミ箱の一覧を読み直すため）。
+/// 通常の一覧が変わらなくても、変更の通知を配信する（他のデバイスのゴミ箱の一覧を読み直すため）。
 pub async fn purge(state: &SharedState, id: &str) -> AppResult<()> {
     let _guard = state.write_lock().await;
     let row = ready_row(state, id).await?;

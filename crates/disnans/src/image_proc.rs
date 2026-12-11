@@ -119,7 +119,7 @@ pub fn avatar(image: &DynamicImage) -> Result<Encoded, String> {
     }
 }
 
-/// 非可逆 WebP にする（image クレートのエンコーダーは可逆しか作れないので libwebp を使う）。
+/// 非可逆 WebP にする（image クレートのエンコーダは可逆しか作れないので libwebp を使う）。
 fn encode_webp(image: &DynamicImage) -> Result<Encoded, String> {
     let (width, height) = (image.width(), image.height());
     let encoded = if image.color().has_alpha() {

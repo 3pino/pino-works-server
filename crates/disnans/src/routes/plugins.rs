@@ -41,7 +41,7 @@ pub(crate) async fn upload(
         if field.name() != Some("file") {
             continue;
         }
-        // フォルダーごと選んだときなどはパスが付いてくるので、最後の部分だけ見る
+        // フォルダごと選んだときなどはパスが付いてくるので、最後の部分だけ見る
         let file_name = field
             .file_name()
             .and_then(|n| n.rsplit(['/', '\\']).next())
