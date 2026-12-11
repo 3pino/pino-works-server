@@ -4,7 +4,7 @@ members = ["crates/server", "crates/disnans", "crates/offsave", "crates/pinohub"
 
 [workspace.package]
 edition = "2024"
-version = "0.2.0"
+version = "0.3.0"
 
 [workspace.dependencies]
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
