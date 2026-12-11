@@ -33,6 +33,16 @@ impl TestServer {
         }
     }
 
+    /// pinohub の push にも送るサーバー。
+    pub async fn start_with_push(
+        push: std::sync::Arc<dyn disnans_server::notify::PushSink>,
+    ) -> Self {
+        Self {
+            dev: DevServer::start_with_push(push).await,
+            http: reqwest::Client::new(),
+        }
+    }
+
     pub fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }

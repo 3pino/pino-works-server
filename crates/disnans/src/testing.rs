@@ -30,13 +30,28 @@ impl DevServer {
 
     /// 指定のデータフォルダで起動する（再起動の試験用）。`dir` はこのサーバーが持つ一時ディレクトリ。
     pub async fn start_on(data_dir: PathBuf, dir: tempfile::TempDir) -> Self {
+        Self::start_on_with(data_dir, dir, None).await
+    }
+
+    /// `start` と同じ。通知と既読の位置を `push` にも送る。
+    pub async fn start_with_push(push: std::sync::Arc<dyn crate::notify::PushSink>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_owned();
+        Self::start_on_with(data_dir, dir, Some(push)).await
+    }
+
+    async fn start_on_with(
+        data_dir: PathBuf,
+        dir: tempfile::TempDir,
+        push: Option<std::sync::Arc<dyn crate::notify::PushSink>>,
+    ) -> Self {
         let config = Config {
             data_dir,
             dev: true,
             tailscale_socket: dir.path().join("no-such-socket"),
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
         };
-        let (app, state) = crate::build(config).await.unwrap();
+        let (app, state) = crate::build_with_push(config, push).await.unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {

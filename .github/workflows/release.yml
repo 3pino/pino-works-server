@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: create
-        uses: 3pino/works/.github/actions/release-create@v0.13.2
+        uses: 3pino/works/.github/actions/release-create@v0.14.0
         with:
           app: pino-works-server
 

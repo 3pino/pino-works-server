@@ -1,16 +1,65 @@
 //! 通知（メンション、スレッドへの返信）。
 //!
-//! 送り方は `Notifier` で抽象化しておき、後から FCM などを足せるようにする。
-//! 今は WebSocket の接続に `ServerEvent::Notify` を流すだけ。
+//! 送り方は `Notifier` で抽象化しておく。今は2つの経路に同時に送る。
+//!
+//! - WebSocket の接続に `ServerEvent::Notify` を流す（古いアプリ。移行の間だけ残す）
+//! - pinohub の push（[`PushSink`]）。ユーザーのデバイスの pinohub が、disnans のアプリに渡す
+//!
+//! アプリは `message_id` で重複を見分けるので、両方に届いても通知は1回だけ出る。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use disnans_shared::{Id, Message, ServerEvent, User};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
 
 use crate::hub::Hub;
+use crate::store::users;
+
+pub type PushFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// pinohub の push への口（ホストが pinohub の `Pinohub::send` につなぐ）。
+/// ログイン名のユーザーのすべてのデバイスに、`data` を `ttl` の間だけ保持して送る。
+pub trait PushSink: Send + Sync {
+    fn send(&self, login_name: String, data: Value, ttl: Duration) -> PushFuture;
+}
+
+/// 通知を push に載せる形（アプリの `PushMessage` と合わせる）。
+/// `user_id` は、アプリが既読の位置をアカウントごとに分けるために使う。
+pub fn push_notify(user_id: &str, n: &Notification) -> Value {
+    json!({
+        "type": "notify",
+        "user_id": user_id,
+        "title": n.title,
+        "body": n.body,
+        "message_id": n.message_id,
+        "sample": n.sample,
+    })
+}
+
+/// 通知を push で保持する時間。サンプルは確認用なので短く、全体向けの投稿も（再送の対象外なので）短くする。
+pub fn push_ttl(n: &Notification) -> Duration {
+    if n.sample {
+        Duration::from_secs(60)
+    } else if n.general {
+        Duration::from_secs(10 * 60)
+    } else {
+        Duration::from_secs(60 * 60)
+    }
+}
+
+/// 既読の位置が進んだことを、push に載せる形（通知を消すため）。
+pub fn push_read(user_id: &str, last_read_id: &str) -> Value {
+    json!({ "type": "read", "user_id": user_id, "last_read_id": last_read_id })
+}
+
+/// 既読の位置を push で保持する時間。
+pub const PUSH_READ_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
@@ -52,6 +101,15 @@ pub trait Notifier: Send + Sync {
 
     /// 接続し直したユーザーに再送する、直近の通知（古い順）。既読かどうかは呼び出し側で確かめる。
     fn recent(&self, user_id: &str) -> Vec<Notification>;
+
+    /// 1人のユーザーの既読の位置が進んだ（表示中の通知を消すため、push で知らせる。WebSocket には別に流れる）。
+    fn read(&self, _user_id: &str, _last_read_id: &str) {}
+}
+
+/// push の送り先（口と、ユーザー ID からログイン名を引く DB）。
+struct PushTarget {
+    sink: Arc<dyn PushSink>,
+    pool: SqlitePool,
 }
 
 /// そのユーザーの WebSocket のすべての接続に `notify` を流す。
@@ -59,6 +117,7 @@ pub trait Notifier: Send + Sync {
 pub struct WsNotifier {
     hub: Arc<Hub>,
     recent: Mutex<HashMap<String, VecDeque<(Instant, Notification)>>>,
+    push: Option<PushTarget>,
 }
 
 impl WsNotifier {
@@ -66,7 +125,27 @@ impl WsNotifier {
         Self {
             hub,
             recent: Mutex::new(HashMap::new()),
+            push: None,
         }
+    }
+
+    /// pinohub の push にも送る。
+    pub fn with_push(mut self, sink: Arc<dyn PushSink>, pool: SqlitePool) -> Self {
+        self.push = Some(PushTarget { sink, pool });
+        self
+    }
+
+    /// push で送る（ログイン名は DB から引くので、タスクを起こす）。push が無ければ何もしない。
+    fn push_to_user(&self, user_id: &str, data: Value, ttl: Duration) {
+        let Some(target) = &self.push else { return };
+        let (sink, pool, user_id) = (target.sink.clone(), target.pool.clone(), user_id.to_owned());
+        tokio::spawn(async move {
+            match users::get(&pool, &user_id).await {
+                Ok(Some(user)) => sink.send(user.login_name, data, ttl).await,
+                Ok(None) => {}
+                Err(err) => tracing::warn!("push の宛先のユーザーを読めません: {err}"),
+            }
+        });
     }
 
     fn record(&self, user_id: &str, n: &Notification, now: Instant) {
@@ -117,10 +196,17 @@ impl Notifier for WsNotifier {
     fn notify(&self, user_id: &str, n: &Notification) {
         self.record(user_id, n, Instant::now());
         self.hub.send_to_user(user_id, &event(n));
+        self.push_to_user(user_id, push_notify(user_id, n), push_ttl(n));
     }
 
     fn notify_device(&self, user_id: &str, ip: IpAddr, n: &Notification) {
         self.hub.send_to_device(user_id, ip, &event(n));
+        // push はデバイスを選べない（pinohub の側は、ユーザーのすべてのデバイスに送る）
+        self.push_to_user(user_id, push_notify(user_id, n), push_ttl(n));
+    }
+
+    fn read(&self, user_id: &str, last_read_id: &str) {
+        self.push_to_user(user_id, push_read(user_id, last_read_id), PUSH_READ_TTL);
     }
 
     fn recent(&self, user_id: &str) -> Vec<Notification> {
@@ -443,6 +529,51 @@ mod tests {
         // メンションは再送の対象、一般の通知は対象外
         assert!(!plan[0].1.general);
         assert!(plan[1].1.general);
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+
+    fn note() -> Notification {
+        Notification {
+            title: "t".into(),
+            body: "b".into(),
+            message_id: Some("M1".into()),
+            sample: false,
+            general: false,
+        }
+    }
+
+    #[test]
+    fn the_notification_carries_what_the_app_shows_and_the_account() {
+        let v = push_notify("U1", &note());
+        assert_eq!(v["type"], "notify");
+        assert_eq!(v["user_id"], "U1");
+        assert_eq!(v["title"], "t");
+        assert_eq!(v["body"], "b");
+        assert_eq!(v["message_id"], "M1");
+        assert_eq!(v["sample"], false);
+        // a sample has no message
+        let mut sample = Notification::sample();
+        sample.message_id = None;
+        assert!(push_notify("U1", &sample)["message_id"].is_null());
+    }
+
+    #[test]
+    fn the_keeping_time_follows_the_kind() {
+        assert_eq!(push_ttl(&note()), Duration::from_secs(3600));
+        let mut general = note();
+        general.general = true;
+        assert_eq!(push_ttl(&general), Duration::from_secs(600));
+        assert_eq!(push_ttl(&Notification::sample()), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_read_position_is_small() {
+        let v = push_read("U1", "M9");
+        assert_eq!(v, json!({"type": "read", "user_id": "U1", "last_read_id": "M9"}));
     }
 }
 

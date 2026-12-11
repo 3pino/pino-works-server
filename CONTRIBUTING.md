@@ -40,7 +40,7 @@ cargo test --workspace
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。
 
 ```sh
-npx --yes -p github:3pino/works#v0.13.2 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
+npx --yes -p github:3pino/works#v0.14.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
 git commit -am "v0.1.1" && git push
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここから release.yml が動く
 ```

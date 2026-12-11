@@ -48,6 +48,14 @@ use crate::state::{AppState, SharedState};
 pub async fn build(
     config: Config,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
+    build_with_push(config, None).await
+}
+
+/// [`build`] と同じ。`push` があれば、通知と既読の位置を pinohub の push にも送る。
+pub async fn build_with_push(
+    config: Config,
+    push: Option<Arc<dyn notify::PushSink>>,
+) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(config.files_dir())?;
     std::fs::create_dir_all(config.plugins_dir())?;
     std::fs::create_dir_all(config.avatars_dir())?;
@@ -57,7 +65,11 @@ pub async fn build(
 
     let pool = db::connect(&config.db_path()).await?;
     let hub = Arc::new(Hub::new());
-    let notifier = Arc::new(WsNotifier::new(hub.clone()));
+    let mut notifier = WsNotifier::new(hub.clone());
+    if let Some(sink) = push {
+        notifier = notifier.with_push(sink, pool.clone());
+    }
+    let notifier = Arc::new(notifier);
     let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier));
 
     std::fs::create_dir_all(state.config.shared_dir())?;

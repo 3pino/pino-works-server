@@ -43,12 +43,22 @@ pub struct Apps {
 
 /// Opens every app's data and starts their background tasks.
 pub async fn build(config: &Config) -> Result<Apps, BoxError> {
+    // pinohub first: the other apps hand their notifications to it
+    let pinohub_config = pinohub_server::Config {
+        data_dir: config.pinohub_dir(),
+        dev: config.dev,
+    };
+    let identify = (!config.dev).then(|| identify(config));
+    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify).await?;
+
     let disnans_config = disnans_server::config::Config::from_env(
         config.disnans_dir(),
         config.dev,
         config.tailscale_socket.clone(),
     )?;
-    let (disnans_router, disnans) = disnans_server::build(disnans_config).await?;
+    let push: Arc<dyn disnans_server::notify::PushSink> = Arc::new(DisnansPush(pinohub.clone()));
+    let (disnans_router, disnans) =
+        disnans_server::build_with_push(disnans_config, Some(push)).await?;
 
     let offsave_config = offsave_server::config::Config::from_env(
         config.offsave_dir(),
@@ -56,13 +66,6 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         config.tailscale_socket.clone(),
     )?;
     let (offsave_router, offsave) = offsave_server::build(offsave_config).await?;
-
-    let pinohub_config = pinohub_server::Config {
-        data_dir: config.pinohub_dir(),
-        dev: config.dev,
-    };
-    let identify = (!config.dev).then(|| identify(config));
-    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify).await?;
 
     Ok(Apps {
         disnans,
@@ -72,6 +75,25 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         pinohub,
         pinohub_router,
     })
+}
+
+/// disnans' notifications -> pinohub's push (app `disnans`, every device of the user).
+struct DisnansPush(pinohub_server::Pinohub);
+
+impl disnans_server::notify::PushSink for DisnansPush {
+    fn send(
+        &self,
+        login_name: String,
+        data: serde_json::Value,
+        ttl: std::time::Duration,
+    ) -> disnans_server::notify::PushFuture {
+        let pinohub = self.0.clone();
+        Box::pin(async move {
+            if let Err(err) = pinohub.send(&login_name, "disnans", &data, ttl).await {
+                tracing::warn!("push of a disnans message failed: {err}");
+            }
+        })
+    }
 }
 
 /// Who sent a request to pinohub: the headers of Tailscale Serve (from the loopback listener),

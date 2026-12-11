@@ -43,6 +43,7 @@ pub(crate) async fn mark(
                 marker: marker.clone(),
             },
         );
+        state.notifier.read(&user.id, &marker.last_read_id);
     }
     Ok(Json(marker))
 }

@@ -37,3 +37,14 @@
 - pinohub が入ったデバイスが 1 台も無い利用者へのメッセージは、置かない（`Pinohub::send` が `None` を返す。アプリは自分の配達を使う）
 - クリップは `app: "pinohub"` のメッセージで知らせる: `{"type":"clip","clip":{...}}`・`{"type":"clip_deleted","id":"..."}`。4 KB までのテキストは、メッセージに中身も入る
 - サーバーは 1 分ごとに ping を送り、3 分なにも来なければ切る
+
+## disnans のメッセージ
+
+`app: "disnans"` の `data`。disnans は、これまでの WebSocket にも同じ通知を流す（古いアプリが残っている間）。アプリは `message_id` で重複を見分ける。
+
+| `type` | 中身 | 保持 |
+| --- | --- | --- |
+| `notify` | `user_id`・`title`・`body`・`message_id`（サンプルは null）・`sample` | メンション・返信は 1 時間、全体向けの投稿は 10 分、サンプルは 1 分 |
+| `read` | `user_id`・`last_read_id`（既読の位置が進んだ。表示中の通知を消す） | 1 日 |
+
+`user_id` は disnans のユーザー ID（アプリがアカウントごとに既読の位置を持つため）。サンプルの通知は、ユーザーのすべてのデバイスに送る。
