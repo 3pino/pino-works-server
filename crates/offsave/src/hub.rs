@@ -81,4 +81,10 @@ impl Hub {
     pub fn is_connected(&self, device_id: &str) -> bool {
         self.lock().contains_key(device_id)
     }
+
+    /// Drops every connection: each WebSocket task sees its channel closed, sends a close frame and ends
+    /// (before a restart or a shutdown; the devices connect again).
+    pub fn close_all(&self) {
+        self.lock().clear();
+    }
 }

@@ -96,7 +96,11 @@ async fn run(state: SharedState, user: UserRow, device: DeviceRow, socket: WebSo
                 }
             }
             out = rx.recv() => {
-                let Some(out) = out else { break };
+                // The hub dropped this connection (a newer one of the device, or Hub::close_all)
+                let Some(out) = out else {
+                    let _ = sink.send(Message::Close(None)).await;
+                    break;
+                };
                 let msg = match out {
                     Outgoing::Msg(m) => Some(m),
                     Outgoing::RefreshPolicy => build_policy(&state, &user_now(&state, &user).await, &device.id, now_ms())

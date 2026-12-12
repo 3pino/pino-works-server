@@ -5,6 +5,7 @@
 | 場所 | 内容 |
 | --- | --- |
 | `crates/server` | `pino-works-server`（バイナリ）。設定・待ち受け・自動更新・`/api/health`。各アプリを名前の下に載せる |
+| `crates/kit` | `server-kit`（ライブラリ）。アプリどうしで共通の部分: 利用者の特定（tailscaled の whois、Tailscale Serve のヘッダー。`identify`） |
 | `crates/disnans` | `disnans-server`（ライブラリ）。disnans の API・WebDAV・DB |
 | `crates/offsave` | `offsave-server`（ライブラリ）。offsave の API・DB |
 | `crates/pinohub` | `pinohub-server`（ライブラリ）。デバイスへの配達（push）と、クリップボード・ファイルの共有。ほかのアプリは `Pinohub::send` でデバイスに送る |
@@ -40,7 +41,7 @@ cargo test --workspace
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。
 
 ```sh
-npx --yes -p github:3pino/works#v0.14.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
+npx --yes -p github:3pino/works#v0.15.1 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
 git commit -am "v0.1.1" && git push
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここから release.yml が動く
 ```

@@ -13,7 +13,8 @@ pub mod routes;
 pub mod service;
 pub mod state;
 pub mod store;
-pub mod tailscale;
+/// The whois of tailscaled (shared with the other apps: server-kit)
+pub use server_kit::tailscale;
 pub mod timeutil;
 pub mod watchdog;
 pub mod ws;

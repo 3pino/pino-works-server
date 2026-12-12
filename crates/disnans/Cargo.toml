@@ -5,13 +5,11 @@ edition.workspace = true
 
 [dependencies]
 disnans-shared.workspace = true
+server-kit.workspace = true
 axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 bytes = "1"
 dav-server = { version = "0.11", default-features = false, features = ["hyper"] }
 futures-util = "0.3"
-http-body-util = "0.1"
-hyper = { version = "1.11", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 mime = "0.3"
 percent-encoding = "2.3"

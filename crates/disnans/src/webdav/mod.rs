@@ -4,7 +4,8 @@
 //! 設計は `docs/api/shared-folder.md`。プロトコルの処理は dav-server クレートに任せる。
 
 pub mod fs;
-pub mod identity;
+/// Who sent a request through Tailscale Serve (shared with the other apps: server-kit)
+pub use server_kit::serve as identity;
 pub mod names;
 pub mod tree;
 pub mod usage;

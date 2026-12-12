@@ -1,6 +1,6 @@
-//! WebDAV の利用者の特定。
+//! Who sent a request through Tailscale Serve (WebDAV of disnans, and any app behind Serve).
 //!
-//! Tailscale Serve は TLS を終端して loopback の disnans へ中継する。その場合、接続元は
+//! Tailscale Serve は TLS を終端して loopback のサーバーへ中継する。その場合、接続元は
 //! いつもループバック（127.0.0.1 / ::1）になり、whois で人を決められない。そこで Serve が付ける
 //! `Tailscale-User-*` ヘッダーを使う。ただし信じるのは「接続元がループバックのとき」だけ。
 //! 外（Tailscale の IP など）から来たヘッダーは、クライアントが勝手に付けられるので無視する。

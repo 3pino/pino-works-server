@@ -1,4 +1,4 @@
-//! tailscaled の LocalAPI（unix ソケット）で、接続元のユーザーを調べる。
+//! tailscaled の LocalAPI（unix ソケット）で、接続元のユーザーを調べる（どのアプリもこれを使う）。
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};

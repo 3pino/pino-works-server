@@ -1,6 +1,7 @@
 //! 認証。接続元の Tailscale のユーザーを、このサービスのユーザーに対応付ける（disnans と同じ仕組み）。
 //!
 //! パスワードやトークンは使わない。Tailscale のネットワークの上で、接続元の IP アドレスから whois でユーザーを特定する。
+//! Through Tailscale Serve (the peer is the loopback), Serve's headers tell the user (`server_kit::identify`).
 //! デバイスの WebSocket だけは、さらにデバイスのトークンを要求する（`ws.rs`）。
 
 use std::net::SocketAddr;
@@ -54,9 +55,7 @@ pub async fn middleware(
     let profile = if state.config.dev {
         dev_profile(&req)
     } else {
-        state
-            .tailscale
-            .whois(addr)
+        server_kit::identify(&state.tailscale, addr, req.headers())
             .await
             .map_err(AppError::internal)?
             .ok_or_else(|| AppError::unauthorized("Tailscale のユーザーを特定できません"))?

@@ -99,11 +99,11 @@ impl disnans_server::notify::PushSink for DisnansPush {
 /// Who sent a request to pinohub: the headers of Tailscale Serve (from the loopback listener),
 /// else whois, as disnans does.
 fn identify(config: &Config) -> pinohub_server::Identify {
-    let tailscale = Arc::new(disnans_server::tailscale::Tailscale::new(
+    let tailscale = Arc::new(server_kit::tailscale::Tailscale::new(
         config.tailscale_socket.clone(),
     ));
     Arc::new(move |addr: SocketAddr, headers: &HeaderMap| {
-        let served = disnans_server::webdav::identity::serve_profile(addr.ip(), headers);
+        let served = server_kit::serve::serve_profile(addr.ip(), headers);
         let tailscale = tailscale.clone();
         Box::pin(async move {
             let p = match served {
@@ -134,6 +134,7 @@ impl Apps {
     /// Closes the apps' WebSocket connections (before a restart or a shutdown).
     pub fn close_connections(&self) {
         self.disnans.hub.close_all();
+        self.offsave.hub.close_all();
         self.pinohub.close_connections();
     }
 }

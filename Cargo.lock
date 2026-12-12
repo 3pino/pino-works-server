@@ -419,9 +419,6 @@ dependencies = [
  "disnans-server",
  "disnans-shared",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "image",
  "mime",
  "percent-encoding",
@@ -429,6 +426,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "server-kit",
  "sha2",
  "sqlx",
  "tempfile",
@@ -446,7 +444,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.88#101c1fa02ec4d0e88f00c7474eff93954ba80de4"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.89#ef43072922a67e3f1fdbb907d92b6da67eb5a3c8"
 dependencies = [
  "semver",
  "serde",
@@ -513,7 +511,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1474,8 +1472,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.11"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.11#65f44cd5f042e5c85e304828cc8c906c7d9a632a"
+version = "0.3.12"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.12#2e70262926a2ccd030b0e6f2025689e9f0d3a784"
 dependencies = [
  "serde",
  "serde_json",
@@ -1489,16 +1487,13 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "getrandom 0.3.4",
- "http-body-util",
- "hyper",
- "hyper-util",
  "jiff",
  "offsave-core",
  "offsave-server",
- "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
+ "server-kit",
  "sha2",
  "sqlx",
  "tempfile",
@@ -1585,6 +1580,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "server-kit",
  "sha2",
  "sqlx",
  "tempfile",
@@ -1768,7 +1764,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2003,7 +1999,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2170,6 +2166,21 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
+]
+
+[[package]]
+name = "server-kit"
+version = "0.3.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2545,7 +2556,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3108,7 +3119,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

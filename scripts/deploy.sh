@@ -6,7 +6,7 @@
 #   scripts/deploy.sh --migrate       # first time only: take over disnans.service and offsave.service
 #
 # The server is not built here: the host downloads the release asset built by
-# .github/workflows/release.yml (ubuntu-24.04).
+# .github/workflows/release.yml (ubuntu-22.04).
 #
 # --migrate stops and disables the old disnans/offsave services and copies their data into
 # ~/pino-works-server/data/{disnans,offsave}. The old directories are left as they were (rollback).

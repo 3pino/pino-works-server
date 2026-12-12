@@ -74,3 +74,7 @@ journalctl --user -u pino-works-server --since "2026-12-10 18:00" | grep -E "WAR
 - アプリごとの詳しい見方は、各アプリの README
 
 開発・リリースは [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## ライセンス
+
+MIT

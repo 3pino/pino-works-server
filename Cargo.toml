@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/server", "crates/disnans", "crates/offsave", "crates/pinohub"]
+members = ["crates/server", "crates/kit", "crates/disnans", "crates/offsave", "crates/pinohub"]
 
 [workspace.package]
 edition = "2024"
@@ -8,8 +8,9 @@ version = "0.3.0"
 
 [workspace.dependencies]
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
-disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.88" }
-offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.11" }
+disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.89" }
+offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.12" }
+server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
 pinohub-server = { path = "crates/pinohub" }

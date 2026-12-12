@@ -5,6 +5,7 @@ edition.workspace = true
 description = "3Pino Works Server: one server for the 3pino apps (disnans, offsave, ...)"
 
 [dependencies]
+server-kit.workspace = true
 disnans-server.workspace = true
 offsave-server.workspace = true
 pinohub-server.workspace = true
