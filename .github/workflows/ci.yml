@@ -44,3 +44,4 @@ jobs:
           node-version: 24
       - run: npx --yes -p github:3pino/works#v0.15.1 check-docs
       - run: npx --yes -p github:3pino/works#v0.15.1 check-typos
+      - run: npx --yes -p github:3pino/works#v0.15.1 release-version check
