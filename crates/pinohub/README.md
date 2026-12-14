@@ -26,9 +26,10 @@
 
 ```text
 デバイス -> {"type":"hello","device":"<ID>","name":"Pixel 9a","platform":"android"}
-サーバー -> {"type":"ready","login":"alice@github","name":"alice"}
+サーバー -> {"type":"ready","login":"alice@github","name":"alice","up":true}
 サーバー -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}
 デバイス -> {"type":"ack","seq":12}
+デバイス -> {"type":"up","app":"offsave","data":{...}}
 ```
 
 - デバイスの ID は、デバイスの pinohub が作る乱数（16〜64 文字の `A-Za-z0-9_-`）。ほかの利用者の ID は使えない
@@ -37,6 +38,7 @@
 - pinohub が入ったデバイスが 1 台も無い利用者へのメッセージは、置かない（`Pinohub::send` が `None` を返す。アプリは自分の配達を使う）
 - クリップは `app: "pinohub"` のメッセージで知らせる: `{"type":"clip","clip":{...}}`・`{"type":"clip_deleted","id":"..."}`。4 KB までのテキストは、メッセージに中身も入る
 - サーバーは 1 分ごとに ping を送り、3 分なにも来なければ切る
+- `up` は、デバイスのアプリからサーバーのアプリへのメッセージ（pinohub が中継する）。サーバーのアプリが `Pinohub::on_up` で受け口を登録する。返事は、送ってきたデバイスだけに、ふつうのメッセージ（`msg`）として届く。受け口の無いアプリの `up` は捨てる。`ready` の `up: true` は、このサーバーが `up` を受けること（古いサーバーは読まずに捨てるので、pinohub はアプリに「使えない」と答える）
 
 ## disnans のメッセージ
 
@@ -56,5 +58,8 @@
 | `type` | 中身 | 保持 |
 | --- | --- | --- |
 | `event` | `event`（WebSocket の `ServerMsg::Event` と同じ形: `id`・`user`・`kind`・`message`・`at` など） | 1 日 |
+| `policy`・`error` | `up` の返事と、友達がルールを変えたときの方針（WebSocket の `ServerMsg` と同じ形）。`up` を送ってきたデバイスだけ | 3 分 |
 
 宛先は、イベントの本人の友達だけ（本人には送らない。アプリが自分のことは通知しないため）。
+
+offsave のアプリは、自分の WebSocket の代わりに、同じメッセージ（`DeviceMsg`: ハートビート・利用の区間など）を `up` で送れる。`data` は `{"token":"<デバイスのトークン>","msg":{"type":"heartbeat",...}}`（[offsave の README](../offsave/README.md#pinohub-経由のやり取り)）。

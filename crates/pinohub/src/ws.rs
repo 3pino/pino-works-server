@@ -5,7 +5,11 @@
 //! server -> {"type":"ready","login":"alice@github","name":"alice"}
 //! server -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}   (kept ones first)
 //! device -> {"type":"ack","seq":12}                                                  (up to and with 12)
+//! device -> {"type":"up","app":"offsave","data":{...}}            (to the app's handler; crate::up)
 //! ```
+//!
+//! `ready` says `"up": true`: a device's pinohub passes its apps' `up` on only to a server that
+//! takes it (an older server would drop it unread).
 //!
 //! The device id is made by pinohub on the device (random, 16 to 64 of `A-Za-z0-9_-`). The
 //! server pings every minute and closes a connection that sent nothing for three.
@@ -21,6 +25,7 @@ use tokio::sync::mpsc;
 
 use crate::auth::CurrentUser;
 use crate::push::{self, Delivered, DeviceError};
+use crate::up::{MAX_APP_LEN, UpRequest};
 use crate::{Profile, SharedState};
 
 const PING_INTERVAL: Duration = Duration::from_secs(60);
@@ -40,12 +45,22 @@ pub enum ClientMsg {
     Ack {
         seq: i64,
     },
+    Up {
+        app: String,
+        #[serde(default)]
+        data: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg<'a> {
-    Ready { login: &'a str, name: &'a str },
+    Ready {
+        login: &'a str,
+        name: &'a str,
+        /// This server takes `up` (crate::up).
+        up: bool,
+    },
     Msg(&'a Delivered),
     Error { message: &'a str },
 }
@@ -56,6 +71,35 @@ pub async fn handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     ws.on_upgrade(move |socket| run(state, user, socket))
+}
+
+/// Hands an `up` to its app's handler and sends the replies to this device.
+async fn up(
+    state: &SharedState,
+    login_name: &str,
+    device: &str,
+    app: &str,
+    data: serde_json::Value,
+) {
+    if app.is_empty() || app.len() > MAX_APP_LEN || app == "pinohub" {
+        tracing::debug!(app, "pinohub: up for no app");
+        return;
+    }
+    let Some(handler) = state.up.get(app) else {
+        tracing::debug!(app, "pinohub: up for an app without a handler");
+        return;
+    };
+    let replies = handler(UpRequest {
+        login_name: login_name.to_owned(),
+        device: device.to_owned(),
+        data,
+    })
+    .await;
+    for r in replies {
+        if let Err(e) = push::send(state, login_name, Some(device), app, &r.data, r.ttl).await {
+            tracing::warn!("pinohub: reply to an up of {app} failed: {e}");
+        }
+    }
 }
 
 pub fn valid_device_id(id: &str) -> bool {
@@ -134,6 +178,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
         sink.send(text(&ServerMsg::Ready {
             login: &user.login_name,
             name: &user.display_name,
+            up: true,
         }))
         .await?;
         for m in push::pending(&state.pool, &user.login_name, &device, acked)
@@ -163,6 +208,11 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                                 if let Err(e) = push::ack(&state.pool, &device, seq.min(last)).await {
                                     tracing::warn!("pinohub: ack failed: {e}");
                                 }
+                            }
+                            Ok(ClientMsg::Up { app, data }) => {
+                                // In order: an app's reply follows what it sent before (offsave's
+                                // usage, then the heartbeat whose policy confirms it)
+                                up(&state, &user.login_name, &device, &app, data).await;
                             }
                             Ok(ClientMsg::Hello { .. }) => {}
                             Err(e) => tracing::debug!("pinohub: unreadable message: {e}"),

@@ -9,6 +9,7 @@ use crate::config::Config;
 use crate::hub::Hub;
 use crate::push::PushSink;
 use crate::tailscale::Tailscale;
+use crate::up::UpRoutes;
 
 pub struct AppState {
     pub config: Config,
@@ -19,6 +20,8 @@ pub struct AppState {
     pub pending_loss: Mutex<HashSet<String>>,
     /// pinohub の push（ホストがつなぐ）。無ければ WebSocket だけで送る。
     pub push: Option<Arc<dyn PushSink>>,
+    /// pinohub 経由（`up`）のデバイスへの道。
+    pub up_routes: UpRoutes,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -33,6 +36,7 @@ impl AppState {
             tailscale,
             pending_loss: Mutex::default(),
             push: None,
+            up_routes: UpRoutes::default(),
         }
     }
 

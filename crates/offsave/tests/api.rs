@@ -1034,11 +1034,19 @@ async fn device_token_must_match_user() {
 
 /// 渡されたものを覚えておく push の口（ログイン名・中身・保持する時間）。
 #[derive(Default)]
-struct Recorder(std::sync::Mutex<Vec<(String, Value, Duration)>>);
+struct Recorder(
+    std::sync::Mutex<Vec<(String, Value, Duration)>>,
+    std::sync::Mutex<Vec<(String, String, Value, Duration)>>,
+);
 
 impl offsave_server::push::PushSink for Recorder {
     fn send(&self, login_name: String, data: Value, ttl: Duration) -> offsave_server::push::PushFuture {
         self.0.lock().unwrap().push((login_name, data, ttl));
+        Box::pin(async {})
+    }
+
+    fn send_to_device(&self, login_name: String, device: String, data: Value, ttl: Duration) -> offsave_server::push::PushFuture {
+        self.1.lock().unwrap().push((login_name, device, data, ttl));
         Box::pin(async {})
     }
 }
@@ -1074,4 +1082,107 @@ async fn events_go_to_the_friends_pinohub_too() {
     let _: Event = serde_json::from_value(data["event"].clone()).expect("WebSocket と同じ Event の形");
     assert_eq!(*ttl, Duration::from_secs(24 * 60 * 60));
     assert!(sent.iter().all(|(login, _, _)| login != "alice@t"), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_device_talks_through_pinohub_and_gets_policy_changes_there() {
+    use offsave_server::up;
+
+    let rec = std::sync::Arc::new(Recorder::default());
+    let s = DevServer::start_with_push(rec.clone()).await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (a_id, _) = make_friends(&alice, &bob).await;
+    // A device registered over HTTP that never opens its own WebSocket
+    let (code, v) = alice
+        .post(
+            "/devices",
+            json!({ "name": "phone", "platform": "android" }),
+        )
+        .await;
+    assert_eq!(code, 200, "{v}");
+    let token = v["token"].as_str().unwrap().to_owned();
+    let heartbeat = |token: &str| {
+        json!({
+            "token": token,
+            "msg": DeviceMsg::Heartbeat {
+                flags: protected(),
+                foreground: None,
+                app_version: "0.1.0".into(),
+                last_event_id: None,
+            },
+        })
+    };
+
+    // The reply is the same ServerMsg as on the WebSocket
+    let replies = up::handle(
+        &s.state,
+        "alice@t",
+        "pinohub-phone-0123456789",
+        heartbeat(&token),
+    )
+    .await;
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let ServerMsg::Policy(p) = serde_json::from_value(replies[0].clone()).unwrap() else {
+        panic!("a policy: {replies:?}");
+    };
+    assert!(p.rules.is_empty());
+    let status = bob.status(&a_id).await;
+    assert_eq!(status.devices[0].state, "online");
+
+    // A friend's change reaches that device through pinohub, that device only
+    rec.1.lock().unwrap().clear();
+    bob.post(&format!("/users/{a_id}/rules"), game_rule(120))
+        .await;
+    let mut sent = Vec::new();
+    for _ in 0..50 {
+        sent = rec.1.lock().unwrap().clone();
+        if !sent.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (login, device, data, ttl) = &sent[0];
+    assert_eq!(login, "alice@t");
+    assert_eq!(device, "pinohub-phone-0123456789");
+    assert_eq!(*ttl, up::REPLY_TTL);
+    let ServerMsg::Policy(p) = serde_json::from_value(data.clone()).unwrap() else {
+        panic!("a policy: {data}");
+    };
+    assert_eq!(p.rules.len(), 1);
+
+    // Someone else's token, a wrong token and an unreadable message get an error, nothing more
+    for (login, data) in [
+        ("bob@t", heartbeat(&token)),
+        ("alice@t", heartbeat("not-a-token")),
+        (
+            "alice@t",
+            json!({ "token": token, "msg": { "type": "nonsense" } }),
+        ),
+    ] {
+        let replies = up::handle(&s.state, login, "pinohub-phone-0123456789", data).await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["type"], "error", "{replies:?}");
+    }
+
+    // bye: the device is offline and gets no more policy changes
+    let bye = json!({ "token": token, "msg": DeviceMsg::Bye });
+    assert!(
+        up::handle(&s.state, "alice@t", "pinohub-phone-0123456789", bye)
+            .await
+            .is_empty()
+    );
+    assert_eq!(bob.status(&a_id).await.devices[0].state, "offline");
+    rec.1.lock().unwrap().clear();
+    bob.post(
+        &format!("/users/{a_id}/rules"),
+        json!({
+            "name": "動画",
+            "targets": [{ "label": "動画", "keys": ["android:com.example.video"] }],
+            "limits": [{ "type": "daily_total", "seconds": 60 }],
+        }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rec.1.lock().unwrap().is_empty());
 }

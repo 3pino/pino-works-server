@@ -20,6 +20,14 @@ pub type PushFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// ログイン名のユーザーのすべてのデバイスに、`data` を `ttl` の間だけ保持して送る。
 pub trait PushSink: Send + Sync {
     fn send(&self, login_name: String, data: Value, ttl: Duration) -> PushFuture;
+    /// そのユーザーの 1 台（pinohub のデバイスの ID）にだけ送る（方針はデバイスごとなので）。
+    fn send_to_device(
+        &self,
+        login_name: String,
+        device: String,
+        data: Value,
+        ttl: Duration,
+    ) -> PushFuture;
 }
 
 /// イベントを push で保持する時間（3pino Works の決まり: offsave の知らせは 1 日）。

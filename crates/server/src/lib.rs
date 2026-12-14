@@ -68,6 +68,24 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     let push: Arc<dyn offsave_server::push::PushSink> = Arc::new(AppPush::new(&pinohub, "offsave"));
     let (offsave_router, offsave) =
         offsave_server::build_with_push(offsave_config, Some(push)).await?;
+    // offsave's app sends its device messages through pinohub when it can (`up`)
+    let offsave_up = offsave.clone();
+    pinohub.on_up(
+        "offsave",
+        Arc::new(move |req: pinohub_server::up::UpRequest| {
+            let state = offsave_up.clone();
+            Box::pin(async move {
+                offsave_server::up::handle(&state, &req.login_name, &req.device, req.data)
+                    .await
+                    .into_iter()
+                    .map(|data| pinohub_server::up::UpReply {
+                        data,
+                        ttl: offsave_server::up::REPLY_TTL,
+                    })
+                    .collect()
+            })
+        }),
+    );
 
     Ok(Apps {
         disnans,
@@ -107,6 +125,25 @@ impl AppPush {
             }
         })
     }
+
+    fn send_to_device(
+        &self,
+        login_name: String,
+        device: String,
+        data: serde_json::Value,
+        ttl: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let pinohub = self.pinohub.clone();
+        let app = self.app;
+        Box::pin(async move {
+            if let Err(err) = pinohub
+                .send_to_device(&login_name, &device, app, &data, ttl)
+                .await
+            {
+                tracing::warn!("push of a {app} message to one device failed: {err}");
+            }
+        })
+    }
 }
 
 impl disnans_server::notify::PushSink for AppPush {
@@ -128,6 +165,16 @@ impl offsave_server::push::PushSink for AppPush {
         ttl: std::time::Duration,
     ) -> offsave_server::push::PushFuture {
         AppPush::send(self, login_name, data, ttl)
+    }
+
+    fn send_to_device(
+        &self,
+        login_name: String,
+        device: String,
+        data: serde_json::Value,
+        ttl: std::time::Duration,
+    ) -> offsave_server::push::PushFuture {
+        AppPush::send_to_device(self, login_name, device, data, ttl)
     }
 }
 

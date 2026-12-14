@@ -243,3 +243,9 @@ pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult
         hidden: hidden::list(&state.pool).await?,
     })
 }
+
+/// そのユーザーのデバイスに、方針を作り直して送る（WebSocket の接続と、pinohub 経由のデバイスの両方）。
+pub fn refresh_policy(state: &AppState, user_id: &str) {
+    state.hub.refresh_policy(user_id);
+    state.up_routes.refresh_policy(user_id);
+}

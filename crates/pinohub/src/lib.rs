@@ -14,6 +14,7 @@ pub mod db;
 pub mod error;
 pub mod hub;
 pub mod push;
+pub mod up;
 pub mod ws;
 
 #[cfg(feature = "test-support")]
@@ -35,6 +36,7 @@ use sqlx::SqlitePool;
 use tower_http::cors::CorsLayer;
 
 use crate::hub::Hub;
+use crate::up::{UpHandler, UpHandlers};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -74,6 +76,8 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub hub: Hub,
     pub identify: Option<Identify>,
+    /// The apps' handlers of what their devices send up ([`Pinohub::on_up`]).
+    pub up: UpHandlers,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -94,6 +98,26 @@ impl Pinohub {
         ttl: Duration,
     ) -> Result<Option<i64>, sqlx::Error> {
         push::send(&self.0, login_name, None, app, data, ttl).await
+    }
+
+    /// Sends `data` to one device of the user only (`device`: pinohub's device id), as
+    /// [`Pinohub::send`] does. None when the user has no device with pinohub.
+    pub async fn send_to_device(
+        &self,
+        login_name: &str,
+        device: &str,
+        app: &str,
+        data: &serde_json::Value,
+        ttl: Duration,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        push::send(&self.0, login_name, Some(device), app, data, ttl).await
+    }
+
+    /// Registers what handles the `up` messages for the app `app` (from its app on the devices,
+    /// through their pinohub). The handler's replies go to the device that sent it. One handler
+    /// per app; a second call replaces the first.
+    pub fn on_up(&self, app: &str, handler: UpHandler) {
+        self.0.up.set(app, handler);
     }
 
     /// Whether the user has a device with pinohub (the apps keep their own delivery otherwise).
@@ -148,6 +172,7 @@ pub async fn build(
         pool,
         hub: Hub::default(),
         identify,
+        up: UpHandlers::default(),
     });
     push::spawn_cleanup(state.clone());
     Ok((app(state.clone()), Pinohub(state)))

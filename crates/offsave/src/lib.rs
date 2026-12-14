@@ -17,6 +17,7 @@ pub mod store;
 /// The whois of tailscaled (shared with the other apps: server-kit)
 pub use server_kit::tailscale;
 pub mod timeutil;
+pub mod up;
 pub mod watchdog;
 pub mod ws;
 
@@ -61,5 +62,6 @@ pub async fn build_with_push(
     let pool = db::connect(&config.db_path()).await?;
     let state: SharedState = Arc::new(AppState::new(config, pool).with_push(push));
     watchdog::spawn(state.clone());
+    up::spawn(state.clone());
     Ok((app(state.clone()), state))
 }

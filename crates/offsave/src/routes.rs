@@ -93,7 +93,7 @@ async fn update_settings(
             ),
         )
         .await?;
-        state.hub.refresh_policy(&user.id);
+        crate::service::refresh_policy(&state, &user.id);
     }
     Ok(Json(body))
 }
@@ -161,8 +161,8 @@ async fn request_friend(
         let msg = format!("{} と {} が友達になりました", user.display_name, other.display_name);
         emit(&state, &user.id, None, kind, &msg).await?;
         emit(&state, &other.id, None, kind, &msg).await?;
-        state.hub.refresh_policy(&user.id);
-        state.hub.refresh_policy(&other.id);
+        crate::service::refresh_policy(&state, &user.id);
+        crate::service::refresh_policy(&state, &other.id);
     }
     Ok(Json(Friend {
         user: other.to_user(),
@@ -211,8 +211,8 @@ async fn remove_friend(
         let e2 = events::insert(&state.pool, &other.id, None, EventKind::FriendRemoved, &msg).await?;
         state.hub.push_event(&e1, &[user.id.clone(), other.id.clone()]);
         state.hub.push_event(&e2, &[user.id.clone(), other.id.clone()]);
-        state.hub.refresh_policy(&user.id);
-        state.hub.refresh_policy(&other.id);
+        crate::service::refresh_policy(&state, &user.id);
+        crate::service::refresh_policy(&state, &other.id);
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -516,7 +516,7 @@ async fn rule_changed(state: &SharedState, owner: &UserRow, by: &UserRow, what: 
         &format!("{} が {what}", by.display_name),
     )
     .await?;
-    state.hub.refresh_policy(&owner.id);
+    crate::service::refresh_policy(state, &owner.id);
     Ok(())
 }
 

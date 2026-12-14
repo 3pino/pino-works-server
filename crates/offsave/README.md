@@ -8,6 +8,16 @@ offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 イベント（一時解除・連絡の途絶え・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
 
+## pinohub 経由のやり取り
+
+デバイスの pinohub がサーバーにつながっているときは、アプリは自分の WebSocket（`/api/ws/device`）を開かずに、同じメッセージを pinohub の `up` で送れる（`src/up.rs`）。デバイスを起こす接続が 1 本で済む。
+
+- `up` の `data`: `{"token":"<デバイスのトークン>","msg":<DeviceMsg>}`。認証は WebSocket と同じ（pinohub の接続の Tailscale のユーザーと、デバイスのトークン）
+- 返事（`ServerMsg`）は、pinohub の push で、送ってきたデバイスだけに届く（3 分保持）
+- 友達がルールを変えたときの方針も、最後の 10 分に `up` を送ってきたデバイスへ push で送る（WebSocket でつながっているデバイスには、WebSocket で）
+- 友達のイベントは push で全デバイスに届くので、ハートビートの追いつき（`last_event_id`）は使わない
+- 生存の確認（`OFFSAVE_SUSPECT_AFTER_SECS`）は、どちらの経路のハートビートも同じに数える
+
 ## 環境変数（offsave だけのもの）
 
 | 環境変数 | 既定値 | 内容 |

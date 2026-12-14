@@ -411,3 +411,73 @@ async fn test_message_and_me() {
     assert_eq!(me["devices"][0]["id"], PHONE);
     assert_eq!(me["devices"][0]["connected"], true);
 }
+
+#[tokio::test]
+async fn up_goes_to_the_apps_handler_and_the_reply_to_that_device_only() {
+    use pinohub_server::up::{UpReply, UpRequest};
+    use std::sync::{Arc, Mutex};
+
+    let s = DevServer::start().await;
+    let seen: Arc<Mutex<Vec<UpRequest>>> = Arc::default();
+    let seen2 = seen.clone();
+    s.pinohub.on_up(
+        "offsave",
+        Arc::new(move |req: UpRequest| {
+            seen2.lock().unwrap().push(req.clone());
+            Box::pin(async move {
+                vec![UpReply {
+                    data: json!({ "type": "policy", "echo": req.data["n"] }),
+                    ttl: Duration::from_secs(60),
+                }]
+            })
+        }),
+    );
+
+    let (mut phone, _) = tokio_tungstenite::connect_async(s.ws_url(ALICE))
+        .await
+        .unwrap();
+    let hello = json!({ "type": "hello", "device": PHONE, "name": "test", "platform": "android" });
+    phone
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let ready = next(&mut phone).await;
+    assert_eq!(ready["type"], "ready");
+    assert_eq!(ready["up"], true, "the server tells it takes up: {ready}");
+    let mut laptop = connect(&s, ALICE, LAPTOP).await;
+
+    let up = json!({ "type": "up", "app": "offsave", "data": { "n": 7 } });
+    phone
+        .send(Message::Text(up.to_string().into()))
+        .await
+        .unwrap();
+    let m = next(&mut phone).await;
+    assert_eq!(m["type"], "msg");
+    assert_eq!(m["app"], "offsave");
+    assert_eq!(m["data"], json!({ "type": "policy", "echo": 7 }));
+    // The other device of the same user does not get the reply
+    nothing(&mut laptop).await;
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].login_name, ALICE);
+        assert_eq!(seen[0].device, PHONE);
+    }
+
+    // An app without a handler, and pinohub itself: dropped, the connection stays
+    for app in ["disnans", "pinohub", ""] {
+        let up = json!({ "type": "up", "app": app, "data": {} });
+        phone
+            .send(Message::Text(up.to_string().into()))
+            .await
+            .unwrap();
+    }
+    nothing(&mut phone).await;
+    let up = json!({ "type": "up", "app": "offsave", "data": { "n": 8 } });
+    phone
+        .send(Message::Text(up.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut phone).await["data"]["echo"], 8);
+}

@@ -44,6 +44,7 @@ impl DevServer {
         tweak(&mut config);
         let pool = db::connect(&config.db_path()).await.expect("DB");
         let state = Arc::new(AppState::new(config, pool).with_push(push));
+        crate::up::spawn(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = app(state.clone());
