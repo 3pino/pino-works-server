@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use pinohub_server::testing::DevServer;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 type Ws =
@@ -247,6 +247,8 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
     assert_eq!(clip["text"], "こんにちは");
     assert_eq!(clip["to"], json!([ALICE]));
     assert_eq!(clip["fromDevice"], PHONE);
+    // The device's name, from its hello
+    assert_eq!(clip["fromDeviceName"], "test");
     let m = next(&mut phone).await;
     assert_eq!(m["app"], "pinohub");
     assert_eq!(m["data"]["type"], "clip");
@@ -281,12 +283,10 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
         .unwrap();
     assert_eq!(res.status(), 200);
     assert_eq!(res.headers()["content-type"], "application/x-test");
-    assert!(
-        res.headers()["content-disposition"]
-            .to_str()
-            .unwrap()
-            .contains("%E5%86%99%E7%9C%9F")
-    );
+    assert!(res.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains("%E5%86%99%E7%9C%9F"));
     assert_eq!(res.bytes().await.unwrap().to_vec(), bytes);
 
     // History: Alice sees both (newest first), Bob only the file

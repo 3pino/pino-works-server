@@ -7,13 +7,13 @@
 
 use std::time::Duration;
 
-use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use futures_util::TryStreamExt;
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
@@ -42,6 +42,9 @@ pub struct Clip {
     pub from: String,
     pub from_name: String,
     pub from_device: Option<String>,
+    /// The sending device's name ("Pixel 9a"), when the server knows the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_device_name: Option<String>,
     /// `text`, `image` or `file`.
     pub kind: String,
     pub mime: String,
@@ -57,6 +60,7 @@ pub struct Clip {
 }
 
 const SELECT: &str = "SELECT c.id, c.from_login, COALESCE(u.display_name, c.from_login) AS from_name, c.from_device,
+        (SELECT d.name FROM devices d WHERE d.id = c.from_device) AS from_device_name,
         c.kind, c.mime, c.name, c.size, c.text, c.created_at,
         (SELECT GROUP_CONCAT(t.login_name, ',') FROM clip_targets t WHERE t.clip_id = c.id) AS targets
     FROM clips c LEFT JOIN users u ON u.login_name = c.from_login";
@@ -71,6 +75,7 @@ fn clip_of(r: &sqlx::sqlite::SqliteRow) -> Clip {
         from: r.get("from_login"),
         from_name: r.get("from_name"),
         from_device: r.get("from_device"),
+        from_device_name: r.get("from_device_name"),
         kind: r.get("kind"),
         mime: r.get("mime"),
         name: r.get("name"),
