@@ -287,6 +287,12 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
         .to_str()
         .unwrap()
         .contains("%E5%86%99%E7%9C%9F"));
+    // Always a download, and the type is not guessed again (an SVG or an HTML can carry a script)
+    assert!(res.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment"));
+    assert_eq!(res.headers()["x-content-type-options"], "nosniff");
     assert_eq!(res.bytes().await.unwrap().to_vec(), bytes);
 
     // History: Alice sees both (newest first), Bob only the file

@@ -365,6 +365,12 @@ pub async fn data(
         headers.insert(header::CONTENT_TYPE, v);
     }
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(clip.size as u64));
+    // A clip's type is what the sender said: never opened as a document (an SVG or an HTML can carry
+    // a script), and the browser may not guess another type (works docs/conventions.md, "SVG")
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     let name = if clip.name.is_empty() {
         clip.id.clone()
     } else {
