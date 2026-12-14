@@ -41,7 +41,9 @@ pub fn router() -> Router<SharedState> {
         .route("/users/{id}/rules", post(create_rule))
         .route("/users/{id}/overrides", post(create_override))
         .route("/users/{id}/pause-apps", put(set_pause_apps))
-        .route("/hidden", post(change_hidden))
+        .route("/pause-apps", get(list_pause_apps).post(change_pause_apps))
+        .route("/hidden", get(list_hidden).post(change_hidden))
+        .route("/shared-settings", get(shared_settings))
         .route("/rules/{id}", put(update_rule).delete(delete_rule))
         .route("/overrides/{id}", delete(delete_override))
         .route("/events", get(list_events))
@@ -620,41 +622,97 @@ struct PauseAppsInput {
     keys: Vec<String>,
 }
 
-/// Accessibility を拒むアプリ（決済アプリなど）の一覧を置き換える。監視を弱める操作なので、友達だけができる。
+/// 前の版のアプリ向け: 一覧をまるごと送ってくる。いまの全員の一覧との差を、足し・外しとして扱う。
 async fn set_pause_apps(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser,
     Path(owner_id): Path<String>,
     Json(body): Json<PauseAppsInput>,
 ) -> AppResult<Json<Vec<String>>> {
-    require_access(&state, &me, &owner_id, true).await?;
-    let owner = target_user(&state, &owner_id).await?;
-    let mut keys = body.keys;
-    keys.sort();
-    keys.dedup();
-    if keys.len() > MAX_PAUSE_APPS {
-        return Err(AppError::bad_request(format!("{MAX_PAUSE_APPS} 件までです")));
-    }
+    require_access(&state, &me, &owner_id, false).await?;
+    let before = pause_apps::list(&state.pool).await?;
+    let add: Vec<String> = body.keys.iter().filter(|k| !before.contains(k)).cloned().collect();
+    let remove: Vec<String> = before.iter().filter(|k| !body.keys.contains(k)).cloned().collect();
+    change_pause_apps_by(&state, &me, add, remove).await.map(Json)
+}
+
+/// 監視を一時停止するアプリ（Accessibility を拒むアプリ。決済アプリなど）。これが前面にある間だけ、デバイスは監視を一時停止する。
+/// 一覧は全員で 1 つ。サーバーの利用者なら誰でも足し・外しでき、そのたびに全員に通知する。
+async fn change_pause_apps(
+    State(state): State<SharedState>,
+    CurrentUser(me): CurrentUser,
+    Json(body): Json<HiddenInput>,
+) -> AppResult<Json<Vec<String>>> {
+    change_pause_apps_by(&state, &me, body.add, body.remove).await.map(Json)
+}
+
+async fn change_pause_apps_by(
+    state: &SharedState,
+    me: &UserRow,
+    mut add: Vec<String>,
+    remove: Vec<String>,
+) -> AppResult<Vec<String>> {
+    add.sort();
+    add.dedup();
     // この仕組みは Android のアプリだけ。サイトや他 OS の識別子は受け付けない
-    if keys.iter().any(|k| !k.starts_with("android:") || !valid_key(k)) {
+    if add.iter().any(|k| !k.starts_with("android:") || !valid_key(k)) {
         return Err(AppError::bad_request("Android のアプリ（android:…）だけ指定できます"));
     }
-    let before = pause_apps::list(&state.pool, &owner.id).await?;
-    if before == keys {
-        return Ok(Json(keys));
+    if remove.iter().any(|k| !valid_key(k)) {
+        return Err(AppError::bad_request("識別子が正しくありません"));
     }
-    pause_apps::replace(&state.pool, &owner.id, &me.id, &keys).await?;
-    rule_changed(
-        &state,
-        &owner,
-        &me,
-        &format!(
-            "「Accessibility を拒むアプリ」を {} 件にしました（これを開いている間だけ、監視を一時停止します）",
-            keys.len()
-        ),
-    )
-    .await?;
-    Ok(Json(keys))
+    let before = pause_apps::list(&state.pool).await?;
+    let after = before.iter().filter(|k| !remove.contains(k)).count()
+        + add.iter().filter(|k| !before.contains(k)).count();
+    if after > MAX_PAUSE_APPS {
+        return Err(AppError::bad_request(format!("{MAX_PAUSE_APPS} 件までです")));
+    }
+    let (added, removed) = pause_apps::change(&state.pool, &me.id, &add, &remove).await?;
+    if !added.is_empty() || !removed.is_empty() {
+        let mut parts = Vec::new();
+        if !added.is_empty() {
+            parts.push(format!("「{}」を足しました", app_names(state, &added).await?));
+        }
+        if !removed.is_empty() {
+            parts.push(format!("「{}」を外しました", app_names(state, &removed).await?));
+        }
+        service::emit_shared(
+            state,
+            &me.id,
+            EventKind::RuleChanged,
+            &format!("{} が、監視を一時停止するアプリに{}", me.display_name, parts.join("。また、")),
+        )
+        .await?;
+    }
+    Ok(pause_apps::list(&state.pool).await?)
+}
+
+/// アプリの表示名を「、」でつなぐ。表示名が無ければ、パッケージ名。
+async fn app_names(state: &SharedState, keys: &[String]) -> AppResult<String> {
+    let mut out = Vec::new();
+    for k in keys {
+        let label = crate::store::usage::label_of_key(&state.pool, k).await?;
+        out.push(label.unwrap_or_else(|| k.trim_start_matches("android:").to_owned()));
+    }
+    Ok(out.join("、"))
+}
+
+async fn list_pause_apps(State(state): State<SharedState>) -> AppResult<Json<Vec<String>>> {
+    Ok(Json(pause_apps::list(&state.pool).await?))
+}
+
+/// 全員で 1 つの設定。ほかのアプリ（Widfull など）が読むための入口。形は README の「全員で 1 つの設定」。
+#[derive(Serialize)]
+struct SharedSettings {
+    pause_apps: Vec<String>,
+    hidden: Vec<String>,
+}
+
+async fn shared_settings(State(state): State<SharedState>) -> AppResult<Json<SharedSettings>> {
+    Ok(Json(SharedSettings {
+        pause_apps: pause_apps::list(&state.pool).await?,
+        hidden: hidden::list(&state.pool).await?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -684,6 +742,10 @@ async fn change_hidden(
         return Err(AppError::bad_request(format!("{MAX_HIDDEN} 件までです")));
     }
     Ok(Json(keys))
+}
+
+async fn list_hidden(State(state): State<SharedState>) -> AppResult<Json<Vec<String>>> {
+    Ok(Json(hidden::list(&state.pool).await?))
 }
 
 async fn delete_override(

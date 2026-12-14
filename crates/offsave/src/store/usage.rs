@@ -122,6 +122,14 @@ pub async fn labels_of_user(
         .collect())
 }
 
+/// 識別子の表示名（誰かのデバイスが送ってきたもの）。無ければ `None`。
+pub async fn label_of_key(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT label FROM app_labels WHERE key = ? AND label != '' ORDER BY label LIMIT 1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+}
+
 /// `[lo, hi)` に重なるユーザーの区間。`exclude_device` のものは除く。
 pub async fn segments_of_user(
     pool: &SqlitePool,

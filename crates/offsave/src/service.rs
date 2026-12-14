@@ -47,6 +47,20 @@ pub async fn emit(
     Ok(event)
 }
 
+/// 全員で 1 つの設定を変えたイベントを記録し、全員に送る（友達かどうかに関係ない）。全員のデバイスに、方針の再送も頼む。
+pub async fn emit_shared(state: &AppState, by: &str, kind: EventKind, message: &str) -> AppResult<Event> {
+    let event = events::insert_shared(&state.pool, by, kind, message).await?;
+    let to = users::all_ids(&state.pool).await?;
+    state.hub.push_event(&event, &to);
+    if let Some(sink) = &state.push {
+        push_to_friends(state, sink.as_ref(), &event, &to).await?;
+    }
+    for id in &to {
+        refresh_policy(state, id);
+    }
+    Ok(event)
+}
+
 async fn push_to_friends(
     state: &AppState,
     sink: &dyn PushSink,
@@ -116,7 +130,7 @@ pub async fn build_policy(
         last_unlock_end,
         unlock_minutes: state.config.unlock_minutes,
         others: merge_by_key(others),
-        pause_apps: pause_apps::list(&state.pool, &user.id).await?,
+        pause_apps: pause_apps::list(&state.pool).await?,
     })
 }
 
@@ -239,7 +253,7 @@ pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult
         date: day.date,
         usage_today,
         labels: usage::labels_of_user(&state.pool, &user.id).await?,
-        pause_apps: pause_apps::list(&state.pool, &user.id).await?,
+        pause_apps: pause_apps::list(&state.pool).await?,
         hidden: hidden::list(&state.pool).await?,
     })
 }

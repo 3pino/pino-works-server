@@ -100,3 +100,8 @@ pub async fn others(pool: &SqlitePool, me: &str) -> Result<Vec<UserRow>, sqlx::E
         .fetch_all(pool)
         .await
 }
+
+/// offsave を使っている全員の id。
+pub async fn all_ids(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM users ORDER BY id").fetch_all(pool).await
+}

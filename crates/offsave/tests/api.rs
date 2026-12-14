@@ -555,28 +555,44 @@ async fn protection_loss_and_clean_shutdown() {
 }
 
 #[tokio::test]
-async fn only_a_friend_sets_the_apps_that_pause_protection_and_pausing_is_not_a_loss() {
+async fn anyone_changes_the_shared_apps_that_pause_protection_and_pausing_is_not_a_loss() {
     let s = DevServer::start().await;
     let (alice, bob, carol) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"), Client::new(&s, "carol@t"));
-    let (a_id, _) = make_friends(&alice, &bob).await;
+    let (a_id, b_id) = make_friends(&alice, &bob).await;
+    let c_id = carol.id().await;
     let mut bob_phone = bob.device("phone").await;
     bob_phone.heartbeat(protected()).await;
     let mut phone = alice.device("phone").await;
     assert!(phone.heartbeat(protected()).await.pause_apps.is_empty());
 
-    let path = format!("/users/{a_id}/pause-apps");
-    let pay = json!({ "keys": ["android:jp.ne.paypay.android.app"] });
-    // 本人・友達でない人は決められない。サイトや不正な識別子も不可
-    assert_eq!(alice.put(&path, pay.clone()).await.0, 403);
-    assert_eq!(carol.put(&path, pay.clone()).await.0, 403);
-    assert_eq!(bob.put(&path, json!({ "keys": ["domain:example.com"] })).await.0, 400);
-    // 友達は決められ、デバイスの方針と状態に出る
-    assert_eq!(bob.put(&path, pay).await.0, 200);
+    let pay = json!({ "add": ["android:jp.ne.paypay.android.app"] });
+    // サイトや不正な識別子は不可
+    assert_eq!(carol.post("/pause-apps", json!({ "add": ["domain:example.com"] })).await.0, 400);
+    // 友達でない人も、本人も足せる。一覧は全員で 1 つ
+    assert_eq!(carol.post("/pause-apps", pay).await.0, 200);
     phone.heartbeat_until(protected(), |p| p.pause_apps == ["android:jp.ne.paypay.android.app"]).await;
     assert_eq!(alice.status(&a_id).await.pause_apps.len(), 1);
-    // 本人にも伝わる（変更は通知される）
-    let events: Vec<Event> = serde_json::from_value(alice.get("/events").await.1).unwrap();
-    assert!(events.iter().any(|e| e.kind == EventKind::RuleChanged && e.message.contains("Accessibility")));
+    assert_eq!(bob.status(&b_id).await.pause_apps.len(), 1);
+    // 友達でなくても、全員に通知される
+    for c in [&alice, &bob, &carol] {
+        let events: Vec<Event> = serde_json::from_value(c.get("/events").await.1).unwrap();
+        assert!(events.iter().any(|e| e.kind == EventKind::RuleChanged
+            && e.user.id == c_id
+            && e.message.contains("監視を一時停止するアプリ")
+            && e.message.contains("jp.ne.paypay.android.app")));
+    }
+    // 同じものを足し直しても、通知は増えない
+    let count = |v: Value| -> usize {
+        serde_json::from_value::<Vec<Event>>(v).unwrap().iter().filter(|e| e.message.contains("一時停止するアプリ")).count()
+    };
+    assert_eq!(alice.post("/pause-apps", json!({ "add": ["android:jp.ne.paypay.android.app"] })).await.0, 200);
+    assert_eq!(count(bob.get("/events").await.1), 1);
+    // ほかのアプリ（Widfull など）向けの読み口
+    let (code, shared) = carol.get("/shared-settings").await;
+    assert_eq!(code, 200);
+    assert_eq!(shared["pause_apps"], json!(["android:jp.ne.paypay.android.app"]));
+    assert_eq!(shared["hidden"], json!([]));
+    assert_eq!(bob.get("/pause-apps").await.1, json!(["android:jp.ne.paypay.android.app"]));
 
     // 一時停止中（Accessibility を自分で外した）は、監視が外れたとは見なさない
     phone.heartbeat(DeviceFlags { accessibility: false, paused: true, ..protected() }).await;
@@ -598,9 +614,17 @@ async fn only_a_friend_sets_the_apps_that_pause_protection_and_pausing_is_not_a_
     let events: Vec<Event> = serde_json::from_value(bob.get("/events").await.1).unwrap();
     assert!(events.iter().any(|e| e.kind == EventKind::ProtectionPaused));
 
-    // 外すと、ポリシーからも消える
-    assert_eq!(bob.put(&path, json!({ "keys": [] })).await.0, 200);
+    // 外すと、ポリシーからも消える（誰が外してもよい）
+    assert_eq!(alice.post("/pause-apps", json!({ "remove": ["android:jp.ne.paypay.android.app"] })).await.0, 200);
     phone.heartbeat_until(protected(), |p| p.pause_apps.is_empty()).await;
+    assert_eq!(count(carol.get("/events").await.1), 2);
+
+    // 前の版のアプリは、一覧をまるごと送ってくる。差を足し・外しとして扱う
+    let path = format!("/users/{a_id}/pause-apps");
+    assert_eq!(carol.put(&path, json!({ "keys": ["android:a"] })).await.0, 403);
+    assert_eq!(bob.put(&path, json!({ "keys": ["android:a", "android:b"] })).await.0, 200);
+    assert_eq!(bob.put(&path, json!({ "keys": ["android:b"] })).await.0, 200);
+    assert_eq!(carol.get("/pause-apps").await.1, json!(["android:b"]));
 }
 
 #[tokio::test]

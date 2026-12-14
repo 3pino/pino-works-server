@@ -8,6 +8,27 @@ offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 イベント（一時解除・連絡の途絶え・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
 
+## 全員で 1 つの設定
+
+次の 2 つは、ユーザーごとではなく、サーバーの全員で 1 つ。誰でも変えられる。
+
+| 設定 | 読む | 変える | 変えたとき |
+|---|---|---|---|
+| 監視を一時停止するアプリ（`android:…` だけ、20 件まで） | `GET /api/pause-apps` | `POST /api/pause-apps` `{"add":[…],"remove":[…]}` | 全員に通知（`rule_changed`）し、全員のデバイスに方針を送り直す |
+| 非表示のアプリ（「今日の利用」で初めは隠す） | `GET /api/hidden` | `POST /api/hidden` `{"add":[…],"remove":[…]}` | 通知しない（表示だけの設定） |
+
+どちらも、各ユーザーの状態（`UserStatus` の `pause_apps`・`hidden`）とデバイスの方針（`Policy.pause_apps`）にも入る。前の版のアプリの `PUT /api/users/{id}/pause-apps`（一覧をまるごと送る）は、いまの一覧との差を足し・外しとして受け付ける。
+
+### ほかのアプリから読む（Widfull など）
+
+`GET /api/shared-settings` が、全員で 1 つの設定をまとめて返す。認証はほかの API と同じ（Tailscale の whois）で、CORS は開いている。
+
+```json
+{ "pause_apps": ["android:jp.ne.paypay.android.app"], "hidden": ["android:com.example"] }
+```
+
+項目は足すことはあっても、名前や意味は変えない（読む側は、知らない項目を無視する）。変わったことを知りたいときは、`GET /api/events` の `rule_changed` か、もう一度読む。
+
 ## pinohub 経由のやり取り
 
 デバイスの pinohub がサーバーにつながっているときは、アプリは自分の WebSocket（`/api/ws/device`）を開かずに、同じメッセージを pinohub の `up` で送れる（`src/up.rs`）。デバイスを起こす接続が 1 本で済む。

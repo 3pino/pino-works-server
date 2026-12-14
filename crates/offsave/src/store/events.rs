@@ -57,14 +57,31 @@ pub async fn insert(
     kind: EventKind,
     message: &str,
 ) -> Result<Event, sqlx::Error> {
+    insert_with(pool, user_id, device_id, kind, message, false).await
+}
+
+/// 全員で 1 つの設定を変えたときのイベント。友達かどうかに関係なく、全員の一覧に出る。
+pub async fn insert_shared(pool: &SqlitePool, user_id: &str, kind: EventKind, message: &str) -> Result<Event, sqlx::Error> {
+    insert_with(pool, user_id, None, kind, message, true).await
+}
+
+async fn insert_with(
+    pool: &SqlitePool,
+    user_id: &str,
+    device_id: Option<&str>,
+    kind: EventKind,
+    message: &str,
+    shared: bool,
+) -> Result<Event, sqlx::Error> {
     let id = new_id();
-    sqlx::query("INSERT INTO events (id, user_id, device_id, kind, message, at) VALUES (?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO events (id, user_id, device_id, kind, message, at, shared) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .bind(&id)
         .bind(user_id)
         .bind(device_id)
         .bind(kind_to_str(kind))
         .bind(message)
         .bind(now_ms())
+        .bind(shared)
         .execute(pool)
         .await?;
     let row: EventRow = sqlx::query_as(&format!("{SELECT} WHERE e.id = ?"))
@@ -90,8 +107,8 @@ pub async fn list(
     }
     let ph = placeholders(user_ids.len());
     let sql = match after {
-        Some(_) => format!("{SELECT} WHERE e.user_id IN ({ph}) AND e.id > ? ORDER BY e.id ASC LIMIT ?"),
-        None => format!("{SELECT} WHERE e.user_id IN ({ph}) ORDER BY e.id DESC LIMIT ?"),
+        Some(_) => format!("{SELECT} WHERE (e.user_id IN ({ph}) OR e.shared = 1) AND e.id > ? ORDER BY e.id ASC LIMIT ?"),
+        None => format!("{SELECT} WHERE (e.user_id IN ({ph}) OR e.shared = 1) ORDER BY e.id DESC LIMIT ?"),
     };
     let mut q = sqlx::query_as::<_, EventRow>(&sql);
     for id in user_ids {
