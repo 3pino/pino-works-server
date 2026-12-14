@@ -7,6 +7,7 @@ use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::hub::Hub;
+use crate::push::PushSink;
 use crate::tailscale::Tailscale;
 
 pub struct AppState {
@@ -16,6 +17,8 @@ pub struct AppState {
     pub tailscale: Tailscale,
     /// 監視が外れたが、まだ友達に知らせていない（猶予中の）デバイス。
     pub pending_loss: Mutex<HashSet<String>>,
+    /// pinohub の push（ホストがつなぐ）。無ければ WebSocket だけで送る。
+    pub push: Option<Arc<dyn PushSink>>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -29,6 +32,13 @@ impl AppState {
             hub: Hub::default(),
             tailscale,
             pending_loss: Mutex::default(),
+            push: None,
         }
+    }
+
+    /// 友達へのイベントを、pinohub の push にも送る。
+    pub fn with_push(mut self, push: Option<Arc<dyn PushSink>>) -> Self {
+        self.push = push;
+        self
     }
 }

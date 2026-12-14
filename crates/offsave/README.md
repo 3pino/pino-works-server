@@ -4,6 +4,10 @@ offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 ライブラリだけ。pino-works-server が `/offsave` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。データは `<データ>/offsave/`（`offsave.db`）。
 
+## 友達への通知
+
+イベント（一時解除・連絡の途絶え・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
+
 ## 環境変数（offsave だけのもの）
 
 | 環境変数 | 既定値 | 内容 |

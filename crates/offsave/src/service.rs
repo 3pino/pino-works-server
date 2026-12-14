@@ -11,6 +11,7 @@ use offsave_core::protocol::{
 use offsave_core::time::{HOUR_MS, logical_day, logical_day_of};
 
 use crate::error::{AppError, AppResult};
+use crate::push::{self, PushSink};
 use crate::state::AppState;
 use crate::store::users::UserRow;
 use crate::store::{devices, events, friends, hidden, pause_apps, rules, usage, users};
@@ -28,7 +29,8 @@ pub async fn recipients(state: &AppState, user_id: &str) -> AppResult<Vec<String
     Ok(ids)
 }
 
-/// イベントを記録し、接続中の本人と友達のデバイスに送る。
+/// イベントを記録し、接続中の本人と友達のデバイスに送る。友達には、pinohub の push にも送る
+/// （本人のことは、アプリが通知しないので送らない）。
 pub async fn emit(
     state: &AppState,
     user_id: &str,
@@ -39,7 +41,25 @@ pub async fn emit(
     let event = events::insert(&state.pool, user_id, device_id, kind, message).await?;
     let to = recipients(state, user_id).await?;
     state.hub.push_event(&event, &to);
+    if let Some(sink) = &state.push {
+        push_to_friends(state, sink.as_ref(), &event, &to).await?;
+    }
     Ok(event)
+}
+
+async fn push_to_friends(
+    state: &AppState,
+    sink: &dyn PushSink,
+    event: &Event,
+    to: &[String],
+) -> AppResult<()> {
+    let data = push::push_event(event);
+    for id in to.iter().filter(|id| **id != event.user.id) {
+        if let Some(friend) = users::get(&state.pool, id).await? {
+            sink.send(friend.login_name, data.clone(), push::EVENT_TTL).await;
+        }
+    }
+    Ok(())
 }
 
 /// 「今」のユーザーの時計。

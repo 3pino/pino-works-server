@@ -1031,3 +1031,47 @@ async fn device_token_must_match_user() {
     let req = s.ws_url("/api/ws/device", "alice@t").into_client_request().unwrap();
     assert!(tokio_tungstenite::connect_async(req).await.is_err());
 }
+
+/// 渡されたものを覚えておく push の口（ログイン名・中身・保持する時間）。
+#[derive(Default)]
+struct Recorder(std::sync::Mutex<Vec<(String, Value, Duration)>>);
+
+impl offsave_server::push::PushSink for Recorder {
+    fn send(&self, login_name: String, data: Value, ttl: Duration) -> offsave_server::push::PushFuture {
+        self.0.lock().unwrap().push((login_name, data, ttl));
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test]
+async fn events_go_to_the_friends_pinohub_too() {
+    let rec = std::sync::Arc::new(Recorder::default());
+    let s = DevServer::start_with_push(rec.clone()).await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    make_friends(&alice, &bob).await;
+    let mut alice_phone = alice.device("phone").await;
+    alice_phone.heartbeat(protected()).await;
+    rec.0.lock().unwrap().clear();
+
+    let now = now_ms();
+    alice_phone
+        .send(&DeviceMsg::Unlock { reason: "調べもの".into(), started_at: now, until: now + 60_000 })
+        .await;
+    alice_phone.heartbeat(protected()).await;
+
+    let sent = std::mem::take(&mut *rec.0.lock().unwrap());
+    // 友達（bob）にだけ、1 日保持で。本人（alice）には送らない
+    let unlock: Vec<_> = sent
+        .iter()
+        .filter(|(_, d, _)| d["event"]["kind"] == json!(EventKind::TempUnlock))
+        .collect();
+    assert_eq!(unlock.len(), 1, "{sent:?}");
+    let (login, data, ttl) = unlock[0];
+    assert_eq!(login, "bob@t");
+    assert_eq!(data["type"], "event");
+    assert_eq!(data["event"]["message"], "調べもの");
+    assert_eq!(data["event"]["user"]["login_name"], "alice@t");
+    let _: Event = serde_json::from_value(data["event"].clone()).expect("WebSocket と同じ Event の形");
+    assert_eq!(*ttl, Duration::from_secs(24 * 60 * 60));
+    assert!(sent.iter().all(|(login, _, _)| login != "alice@t"), "{sent:?}");
+}

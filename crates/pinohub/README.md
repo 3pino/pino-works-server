@@ -48,3 +48,13 @@
 | `read` | `user_id`・`last_read_id`（既読の位置が進んだ。表示中の通知を消す） | 1 日 |
 
 `user_id` は disnans のユーザー ID（アプリがアカウントごとに既読の位置を持つため）。サンプルの通知は、ユーザーのすべてのデバイスに送る。
+
+## offsave のメッセージ
+
+`app: "offsave"` の `data`。offsave は、デバイスの WebSocket（`/offsave/api/ws/device`）にも同じイベントを流す（移行の間）。アプリは、イベントの `id` で重複を見分ける。
+
+| `type` | 中身 | 保持 |
+| --- | --- | --- |
+| `event` | `event`（WebSocket の `ServerMsg::Event` と同じ形: `id`・`user`・`kind`・`message`・`at` など） | 1 日 |
+
+宛先は、イベントの本人の友達だけ（本人には送らない。アプリが自分のことは通知しないため）。

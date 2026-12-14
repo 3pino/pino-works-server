@@ -18,7 +18,19 @@ impl DevServer {
         Self::start_with(|_| {}).await
     }
 
+    /// `start` と同じ。友達へのイベントを `push` にも送る。
+    pub async fn start_with_push(push: Arc<dyn crate::push::PushSink>) -> Self {
+        Self::start_full(|_| {}, Some(push)).await
+    }
+
     pub async fn start_with(tweak: impl FnOnce(&mut Config)) -> Self {
+        Self::start_full(tweak, None).await
+    }
+
+    async fn start_full(
+        tweak: impl FnOnce(&mut Config),
+        push: Option<Arc<dyn crate::push::PushSink>>,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("一時ディレクトリ");
         let mut config = Config {
             data_dir: dir.path().to_path_buf(),
@@ -31,7 +43,7 @@ impl DevServer {
         };
         tweak(&mut config);
         let pool = db::connect(&config.db_path()).await.expect("DB");
-        let state = Arc::new(AppState::new(config, pool));
+        let state = Arc::new(AppState::new(config, pool).with_push(push));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = app(state.clone());

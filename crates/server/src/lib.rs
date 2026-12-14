@@ -56,7 +56,7 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         config.dev,
         config.tailscale_socket.clone(),
     )?;
-    let push: Arc<dyn disnans_server::notify::PushSink> = Arc::new(DisnansPush(pinohub.clone()));
+    let push: Arc<dyn disnans_server::notify::PushSink> = Arc::new(AppPush::new(&pinohub, "disnans"));
     let (disnans_router, disnans) =
         disnans_server::build_with_push(disnans_config, Some(push)).await?;
 
@@ -65,7 +65,9 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         config.dev,
         config.tailscale_socket.clone(),
     )?;
-    let (offsave_router, offsave) = offsave_server::build(offsave_config).await?;
+    let push: Arc<dyn offsave_server::push::PushSink> = Arc::new(AppPush::new(&pinohub, "offsave"));
+    let (offsave_router, offsave) =
+        offsave_server::build_with_push(offsave_config, Some(push)).await?;
 
     Ok(Apps {
         disnans,
@@ -77,22 +79,55 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     })
 }
 
-/// disnans' notifications -> pinohub's push (app `disnans`, every device of the user).
-struct DisnansPush(pinohub_server::Pinohub);
+/// An app's notifications -> pinohub's push (to every device of the user, for the app `app`).
+struct AppPush {
+    pinohub: pinohub_server::Pinohub,
+    app: &'static str,
+}
 
-impl disnans_server::notify::PushSink for DisnansPush {
+impl AppPush {
+    fn new(pinohub: &pinohub_server::Pinohub, app: &'static str) -> Self {
+        Self {
+            pinohub: pinohub.clone(),
+            app,
+        }
+    }
+
+    fn send(
+        &self,
+        login_name: String,
+        data: serde_json::Value,
+        ttl: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let pinohub = self.pinohub.clone();
+        let app = self.app;
+        Box::pin(async move {
+            if let Err(err) = pinohub.send(&login_name, app, &data, ttl).await {
+                tracing::warn!("push of a {app} message failed: {err}");
+            }
+        })
+    }
+}
+
+impl disnans_server::notify::PushSink for AppPush {
     fn send(
         &self,
         login_name: String,
         data: serde_json::Value,
         ttl: std::time::Duration,
     ) -> disnans_server::notify::PushFuture {
-        let pinohub = self.0.clone();
-        Box::pin(async move {
-            if let Err(err) = pinohub.send(&login_name, "disnans", &data, ttl).await {
-                tracing::warn!("push of a disnans message failed: {err}");
-            }
-        })
+        AppPush::send(self, login_name, data, ttl)
+    }
+}
+
+impl offsave_server::push::PushSink for AppPush {
+    fn send(
+        &self,
+        login_name: String,
+        data: serde_json::Value,
+        ttl: std::time::Duration,
+    ) -> offsave_server::push::PushFuture {
+        AppPush::send(self, login_name, data, ttl)
     }
 }
 

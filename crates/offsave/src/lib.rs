@@ -9,6 +9,7 @@ pub mod db;
 pub mod error;
 pub mod favicon;
 pub mod hub;
+pub mod push;
 pub mod routes;
 pub mod service;
 pub mod state;
@@ -43,6 +44,14 @@ pub fn app(state: SharedState) -> Router {
 pub async fn build(
     config: Config,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
+    build_with_push(config, None).await
+}
+
+/// [`build`] と同じ。`push` があれば、友達へのイベントを pinohub の push にも送る。
+pub async fn build_with_push(
+    config: Config,
+    push: Option<Arc<dyn push::PushSink>>,
+) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(&config.data_dir).map_err(|e| {
         format!(
             "cannot create the offsave data directory ({}): {e}",
@@ -50,7 +59,7 @@ pub async fn build(
         )
     })?;
     let pool = db::connect(&config.db_path()).await?;
-    let state: SharedState = Arc::new(AppState::new(config, pool));
+    let state: SharedState = Arc::new(AppState::new(config, pool).with_push(push));
     watchdog::spawn(state.clone());
     Ok((app(state.clone()), state))
 }
