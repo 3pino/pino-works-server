@@ -1113,15 +1113,12 @@ async fn a_device_talks_through_pinohub_and_gets_policy_changes_there() {
         })
     };
 
-    // The reply is the same ServerMsg as on the WebSocket
-    let replies = up::handle(
-        &s.state,
-        "alice@t",
-        "pinohub-phone-0123456789",
-        heartbeat(&token),
-    )
-    .await;
+    // The reply is the same ServerMsg as on the WebSocket, with the request's ref
+    let mut first = heartbeat(&token);
+    first["ref"] = json!(7);
+    let replies = up::handle(&s.state, "alice@t", "pinohub-phone-0123456789", first).await;
     assert_eq!(replies.len(), 1, "{replies:?}");
+    assert_eq!(replies[0]["ref"], 7);
     let ServerMsg::Policy(p) = serde_json::from_value(replies[0].clone()).unwrap() else {
         panic!("a policy: {replies:?}");
     };
@@ -1150,6 +1147,7 @@ async fn a_device_talks_through_pinohub_and_gets_policy_changes_there() {
         panic!("a policy: {data}");
     };
     assert_eq!(p.rules.len(), 1);
+    assert!(data.get("ref").is_none(), "{data}");
 
     // Someone else's token, a wrong token and an unreadable message get an error, nothing more
     for (login, data) in [

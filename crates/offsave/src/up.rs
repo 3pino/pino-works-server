@@ -6,8 +6,11 @@
 //!
 //! ```text
 //! アプリ -> pinohub -> {"type":"up","app":"offsave","data":{"token":"<デバイスのトークン>","msg":{"type":"heartbeat",...}}}
-//! サーバー -> pinohub -> アプリ   {"type":"policy",...}（WebSocket の ServerMsg と同じ形）
+//! サーバー -> pinohub -> アプリ   {"type":"policy",...,"ref":7}（WebSocket の ServerMsg と同じ形）
 //! ```
+//!
+//! - `ref`（任意の数か文字列）を付けると、そのメッセージへの返事に同じ `ref` が付く。ルールの変更で送る方針には
+//!   付かない。アプリは、`ref` の合う方針で、送った利用区間が届いたと分かる
 //!
 //! - 認証は WebSocket と同じ: 接続元の Tailscale のユーザー（pinohub の接続のもの）と、デバイスのトークン
 //! - 友達のイベントは、もともと push で全デバイスに届くので、ここでは追いつきの送り直しをしない
@@ -98,10 +101,29 @@ pub async fn handle(
     pinohub_device: &str,
     data: Value,
 ) -> Vec<Value> {
+    let reference = data
+        .get("ref")
+        .filter(|r| r.is_number() || r.is_string())
+        .cloned();
     let up: Up = match serde_json::from_value(data) {
         Ok(u) => u,
-        Err(e) => return error(format!("メッセージを読めません: {e}")),
+        Err(e) => return with_ref(error(format!("メッセージを読めません: {e}")), reference),
     };
+    with_ref(answer(state, login_name, pinohub_device, up).await, reference)
+}
+
+fn with_ref(mut replies: Vec<Value>, reference: Option<Value>) -> Vec<Value> {
+    if let Some(r) = reference {
+        for reply in &mut replies {
+            if let Value::Object(o) = reply {
+                o.insert("ref".to_owned(), r.clone());
+            }
+        }
+    }
+    replies
+}
+
+async fn answer(state: &SharedState, login_name: &str, pinohub_device: &str, up: Up) -> Vec<Value> {
     let user = match users::by_login(&state.pool, login_name).await {
         Ok(Some(u)) => u,
         Ok(None) => return error("offsave のユーザーではありません"),
