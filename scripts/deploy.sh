@@ -94,7 +94,7 @@ unit="$HOME/.config/systemd/user/pino-works-server.service"
 mkdir -p "$(dirname "$unit")"
 cat >"$unit" <<UNIT
 [Unit]
-Description=3Pino Works Server
+Description=3pino Works Server
 After=network-online.target tailscaled.service
 
 [Service]

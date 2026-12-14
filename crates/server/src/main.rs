@@ -59,7 +59,7 @@ async fn main() -> Result<(), BoxError> {
     tracing::info!(
         version = VERSION,
         auto_update = config.auto_update,
-        "3Pino Works Server started"
+        "3pino Works Server started"
     );
     if config.auto_update {
         update::spawn_update_task(

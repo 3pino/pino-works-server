@@ -126,7 +126,7 @@ fn with_ref(mut replies: Vec<Value>, reference: Option<Value>) -> Vec<Value> {
 async fn answer(state: &SharedState, login_name: &str, pinohub_device: &str, up: Up) -> Vec<Value> {
     let user = match users::by_login(&state.pool, login_name).await {
         Ok(Some(u)) => u,
-        Ok(None) => return error("offsave のユーザーではありません"),
+        Ok(None) => return error("Offsave のユーザーではありません"),
         Err(e) => {
             tracing::warn!("offsave: up: {e}");
             return error("サーバーの内部エラーです");

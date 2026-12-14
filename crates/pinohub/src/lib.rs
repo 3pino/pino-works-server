@@ -1,4 +1,4 @@
-//! pinohub's part of 3Pino Works Server (`/pinohub/...`).
+//! pinohub's part of 3pino Works Server (`/pinohub/...`).
 //!
 //! - **push**: each device's pinohub keeps one WebSocket here (`/api/ws`). The other apps of the
 //!   server hand their messages to [`Pinohub::send`]; pinohub on the device passes them on to the

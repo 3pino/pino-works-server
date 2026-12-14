@@ -71,7 +71,7 @@ cargo test -p disnans-server
   - サーバー都合（送信が詰まって外した、または終了・再起動。WARN）
   切断の行には、継続秒数と接続元の種類（`tailscale` / `ローカル` / `その他`）を添える。
   IP アドレスそのものは出さない。`ローカル` には Tailscale Serve 経由の接続も含む。
-- 起動の記録はホストが出す（`3Pino Works Server started`、`listening on …`）。
+- 起動の記録はホストが出す（`3pino Works Server started`、`listening on …`）。
 
 記録しないもの: トークン・Authorization・クエリ文字列（`dev_user` を含む）。
 

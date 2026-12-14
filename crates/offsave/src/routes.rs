@@ -149,7 +149,7 @@ async fn request_friend(
 ) -> AppResult<Json<Friend>> {
     let other = users::by_login(&state.pool, body.login_name.trim())
         .await?
-        .ok_or_else(|| AppError::not_found("そのユーザーはまだ offsave を使っていません（先に相手がアプリを開く必要があります）"))?;
+        .ok_or_else(|| AppError::not_found("そのユーザーはまだ Offsave を使っていません（先に相手がアプリを開く必要があります）"))?;
     if other.id == user.id {
         return Err(AppError::bad_request("自分は友達にできません"));
     }

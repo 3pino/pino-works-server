@@ -1,4 +1,4 @@
-//! 3Pino Works Server: hosts the servers of the 3pino apps in one process.
+//! 3pino Works Server: hosts the servers of the 3pino apps in one process.
 //!
 //! Each app keeps its own routes, DB and data directory and is mounted under its name
 //! (`/disnans/...`, `/offsave/...`). The host owns the listeners, the automatic update,

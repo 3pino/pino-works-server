@@ -2,7 +2,7 @@
 name = "server-kit"
 version.workspace = true
 edition.workspace = true
-description = "The parts the apps of 3Pino Works Server share: who sent a request (tailscaled's whois, Tailscale Serve's headers)"
+description = "The parts the apps of 3pino Works Server share: who sent a request (tailscaled's whois, Tailscale Serve's headers)"
 
 [dependencies]
 axum = "0.8"

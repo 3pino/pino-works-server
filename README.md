@@ -1,4 +1,4 @@
-# 3Pino Works Server
+# 3pino Works Server
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中だけで動かす。
 

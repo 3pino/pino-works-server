@@ -1,4 +1,4 @@
-//! What the apps of 3Pino Works Server share.
+//! What the apps of 3pino Works Server share.
 //!
 //! - [`tailscale`]: who is behind a peer address (tailscaled's LocalAPI whois, cached)
 //! - [`serve`]: who sent a request through Tailscale Serve (its `Tailscale-User-*` headers, trusted only
