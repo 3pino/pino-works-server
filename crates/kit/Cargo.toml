@@ -2,7 +2,7 @@
 name = "server-kit"
 version.workspace = true
 edition.workspace = true
-description = "The parts the apps of 3pino Works Server share: who sent a request (tailscaled's whois, Tailscale Serve's headers)"
+description = "The parts the apps of 3pino Works Server share: who sent a request, the REST error, opening SQLite, and a test server"
 
 [dependencies]
 axum = "0.8"
@@ -12,5 +12,10 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 percent-encoding = "2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
+
+[features]
+# testing::Listening, for the apps' integration tests (their test-support feature turns it on)
+testing = []

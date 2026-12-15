@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 
-
 use sqlx::SqlitePool;
 
 use crate::error::{AppError, AppResult};
@@ -469,11 +468,7 @@ fn linkable(name: &str) -> bool {
 /// - `[[名前]]` / `![[名前]]`（パスに `/` を含まない）: `attachments/名前` と同じ。共有フォルダに同じ名前があっても添付が勝つ（ambiguous_link は無い）。添付が無ければ `invalid_link`。
 ///
 /// 本文の中の ID（クライアントが直接書いたもの）は、呼び出し側が `claim` で検査する。
-pub async fn to_stored(
-    pool: &SqlitePool,
-    uploader: &str,
-    body: &str,
-) -> AppResult<String> {
+pub async fn to_stored(pool: &SqlitePool, uploader: &str, body: &str) -> AppResult<String> {
     let mut ids: HashMap<String, String> = HashMap::new();
     for (path, wiki) in link_targets(body) {
         if ids.contains_key(&path) {
@@ -502,7 +497,7 @@ pub async fn to_stored(
                 ids.insert(path, id);
             }
             (None, false) => {
-                return Err(AppError::bad_request(
+                return Err(AppError::bad_request_with(
                     "invalid_link",
                     format!("リンク先の添付が見つかりません（attachments/{name}）"),
                 ));
@@ -511,9 +506,11 @@ pub async fn to_stored(
                 ids.insert(path, id);
             }
             (None, true) => {
-                return Err(AppError::bad_request(
+                return Err(AppError::bad_request_with(
                     "invalid_link",
-                    format!("リンク先の添付が見つかりません（[[{name}]]）。添付の名前を確認してください"),
+                    format!(
+                        "リンク先の添付が見つかりません（[[{name}]]）。添付の名前を確認してください"
+                    ),
                 ));
             }
         }

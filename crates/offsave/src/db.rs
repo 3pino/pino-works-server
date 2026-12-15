@@ -1,28 +1,16 @@
 //! SQLite の接続と、ID・時刻の生成。
 
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use offsave_core::Ms;
 use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use ulid::{Generator, Ulid};
 
+/// Opens the DB (server-kit's settings) and applies offsave's migrations.
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str("sqlite://")?
-        .filename(path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(10));
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(8)
-        .connect_with(options)
-        .await?;
+    let pool = server_kit::db::open(path).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     // 1 つのアプリ・サイトを複数のルールに入れられなくしたので、古いデータの重なりを直す
     let fixed = crate::store::rules::dedupe_targets(&pool).await?;

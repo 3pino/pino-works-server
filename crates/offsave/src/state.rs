@@ -3,19 +3,20 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use server_kit::auth::{Auth, Identify};
 use sqlx::SqlitePool;
 
 use crate::config::Config;
 use crate::hub::Hub;
 use crate::push::PushSink;
-use crate::tailscale::Tailscale;
 use crate::up::UpRoutes;
 
 pub struct AppState {
     pub config: Config,
     pub pool: SqlitePool,
     pub hub: Hub,
-    pub tailscale: Tailscale,
+    /// Who sent a request (dev mode, or the host's `Identify`).
+    pub auth: Auth,
     /// 監視が外れたが、まだ友達に知らせていない（猶予中の）デバイス。
     pub pending_loss: Mutex<HashSet<String>>,
     /// pinohub の push（ホストがつなぐ）。無ければ WebSocket だけで送る。
@@ -27,13 +28,14 @@ pub struct AppState {
 pub type SharedState = Arc<AppState>;
 
 impl AppState {
-    pub fn new(config: Config, pool: SqlitePool) -> Self {
-        let tailscale = Tailscale::new(config.tailscale_socket.clone());
+    /// `identify`: the host's (whois); not used in dev mode.
+    pub fn new(config: Config, pool: SqlitePool, identify: Option<Identify>) -> Self {
+        let auth = Auth::new(config.dev, identify);
         Self {
             config,
             pool,
             hub: Hub::default(),
-            tailscale,
+            auth,
             pending_loss: Mutex::default(),
             push: None,
             up_routes: UpRoutes::default(),

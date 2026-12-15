@@ -1,5 +1,5 @@
-//! Settings. The host (pino-works-server) decides the data directory, dev mode and the
-//! tailscaled socket; the disnans-only settings still come from `DISNANS_*` variables.
+//! Settings. The host (pino-works-server) decides the data directory and dev mode (and who sent a
+//! request: its `Identify`); the disnans-only settings still come from `DISNANS_*` variables.
 
 use std::path::PathBuf;
 
@@ -9,22 +9,19 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// 開発モード（ホストの `PINO_DEV=1`）。whois を使わず、ヘッダーかクエリでユーザーを指定する。
     pub dev: bool,
-    /// tailscaled の LocalAPI のソケット（ホストの `PINO_TAILSCALE_SOCKET`）。
-    pub tailscale_socket: PathBuf,
     /// 保存する画像の長辺の最大（`DISNANS_IMAGE_MAX_EDGE`、既定 800px）。
     pub image_max_edge: u32,
 }
 
 impl Config {
-    /// `data_dir`, `dev` and `tailscale_socket` are given by the host; the rest is read from
-    /// `DISNANS_*` environment variables.
-    pub fn from_env(data_dir: PathBuf, dev: bool, tailscale_socket: PathBuf) -> Result<Self, String> {
+    /// `data_dir` and `dev` are given by the host; the rest is read from `DISNANS_*` environment
+    /// variables.
+    pub fn from_env(data_dir: PathBuf, dev: bool) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
 
         Ok(Self {
             data_dir,
             dev,
-            tailscale_socket,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()

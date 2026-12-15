@@ -14,7 +14,6 @@ use axum::response::Response;
 use disnans_shared::{ClientEvent, ServerEvent, User};
 use futures_util::{SinkExt, StreamExt};
 
-use crate::auth::CurrentUser;
 use crate::chat::{self, Actor, SendMessage};
 use crate::db;
 use crate::diag::{self, WsEnd};
@@ -24,6 +23,7 @@ use crate::notify::{self, Notification};
 use crate::sessions;
 use crate::state::SharedState;
 use crate::store::{reads, users};
+use server_kit::auth::CurrentUser;
 
 /// サーバーから WebSocket の ping を送る間隔。
 const PING_INTERVAL: Duration = Duration::from_secs(60);
@@ -32,7 +32,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub async fn handler(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     ws: WebSocketUpgrade,
 ) -> Response {

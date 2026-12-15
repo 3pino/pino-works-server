@@ -104,7 +104,7 @@ pub async fn create(
     // 名前に [ ] | は書けない（リンクの書き方と衝突する）。書き換えず、ここで断る
     if !crate::attachment_names::is_clean(name) {
         let _ = tokio::fs::remove_file(&tmp).await;
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_name",
             "添付の名前には [ ] | は使えません。名前を変えてください",
         ));
@@ -126,13 +126,7 @@ pub async fn create(
                 }
                 name.to_owned()
             }
-            Naming::Unique => {
-                free_name(
-                    &state.pool,
-                    &stored.file_name,
-                )
-                .await?
-            }
+            Naming::Unique => free_name(&state.pool, &stored.file_name).await?,
         };
         let row = FileRow {
             id: id.clone(),

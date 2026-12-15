@@ -15,7 +15,6 @@ use offsave_core::model::valid_key;
 use offsave_core::protocol::{DeviceFlags, DeviceMsg, EventKind, ServerMsg, UNLOCK_MINUTES};
 use tokio::sync::mpsc;
 
-use crate::auth::CurrentUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::hub::Outgoing;
@@ -24,6 +23,7 @@ use crate::state::SharedState;
 use crate::store::devices::{self, DeviceRow};
 use crate::store::users::UserRow;
 use crate::store::{events, icons, usage};
+use server_kit::auth::CurrentUser;
 
 pub const TOKEN_HEADER: &str = "x-device-token";
 /// これだけ何も届かなければ、接続を閉じる（ハートビートは 60 秒ごと）。
@@ -39,7 +39,7 @@ const ICON_REFRESH_MS: Ms = 7 * 86_400_000;
 
 pub async fn device_ws(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> AppResult<Response> {
@@ -49,7 +49,9 @@ pub async fn device_ws(
         .ok_or_else(|| AppError::unauthorized("デバイスのトークンがありません"))?;
     let device = devices::find_by_token(&state.pool, token)
         .await?
-        .ok_or_else(|| AppError::unauthorized("デバイスが登録されていません（削除されたかもしれません）"))?;
+        .ok_or_else(|| {
+            AppError::unauthorized("デバイスが登録されていません（削除されたかもしれません）")
+        })?;
     if device.user_id != user.id {
         return Err(AppError::forbidden("このデバイスは別のユーザーのものです"));
     }
@@ -158,21 +160,37 @@ pub(crate) async fn handle(
             devices::heartbeat(&state.pool, device_id, now, &flags, foreground.as_deref()).await?;
 
             if prev.state == "suspect" {
-                emit(state, &user.id, Some(device_id), EventKind::DeviceOnline,
-                    &format!("{} が再び接続しました", prev.name)).await?;
+                emit(
+                    state,
+                    &user.id,
+                    Some(device_id),
+                    EventKind::DeviceOnline,
+                    &format!("{} が再び接続しました", prev.name),
+                )
+                .await?;
             }
             if prev.state != "new" {
                 let before = prev.flags();
                 if before.protected() && !flags.protected() {
                     // アプリの更新や再起動で、一瞬だけ外れることがある。少し待って、まだ外れているときだけ知らせる
-                    state.pending_loss.lock().unwrap().insert(device_id.to_owned());
+                    state
+                        .pending_loss
+                        .lock()
+                        .unwrap()
+                        .insert(device_id.to_owned());
                     spawn_loss_check(state.clone(), user.id.clone(), device_id.to_owned(), before);
                 } else if !before.protected() && flags.protected() {
                     // 猶予のうちに戻った（「無効」をまだ知らせていない）ときは、どちらも知らせない
                     let quiet = state.pending_loss.lock().unwrap().remove(device_id);
                     if !quiet {
-                        emit(state, &user.id, Some(device_id), EventKind::ProtectionRestored,
-                            &format!("{} の監視が有効になりました", prev.name)).await?;
+                        emit(
+                            state,
+                            &user.id,
+                            Some(device_id),
+                            EventKind::ProtectionRestored,
+                            &format!("{} の監視が有効になりました", prev.name),
+                        )
+                        .await?;
                     }
                 }
             }
@@ -187,7 +205,9 @@ pub(crate) async fn handle(
                     }
                 }
             }
-            out.push(ServerMsg::Policy(build_policy(state, &user, device_id, now).await?));
+            out.push(ServerMsg::Policy(
+                build_policy(state, &user, device_id, now).await?,
+            ));
             Ok(out)
         }
         DeviceMsg::Usage { segments, labels } => {
@@ -207,7 +227,9 @@ pub(crate) async fn handle(
             usage::insert_segments(&state.pool, device_id, &user.id, &valid).await?;
             let labels: Vec<_> = labels
                 .into_iter()
-                .filter(|l| valid_key(&l.key) && !l.label.trim().is_empty() && l.label.chars().count() <= 80)
+                .filter(|l| {
+                    valid_key(&l.key) && !l.label.trim().is_empty() && l.label.chars().count() <= 80
+                })
                 .take(200)
                 .collect();
             if !labels.is_empty() {
@@ -251,7 +273,15 @@ pub(crate) async fn handle(
                     continue;
                 }
                 // 同じアプリのアイコンを毎回書き直さない（古くなったものだけ更新）
-                icons::put(&state.pool, &i.key, "image/png", Some(&png), now, Some(now - ICON_REFRESH_MS)).await?;
+                icons::put(
+                    &state.pool,
+                    &i.key,
+                    "image/png",
+                    Some(&png),
+                    now,
+                    Some(now - ICON_REFRESH_MS),
+                )
+                .await?;
             }
             Ok(vec![])
         }
@@ -264,7 +294,8 @@ pub(crate) async fn handle(
             if reason.is_empty() || reason.chars().count() > 500 {
                 return Err(AppError::bad_request("理由は 1〜500 文字で書いてください"));
             }
-            let max_len: Ms = state.config.unlock_minutes.max(UNLOCK_MINUTES) as Ms * 60_000 + 5_000;
+            let max_len: Ms =
+                state.config.unlock_minutes.max(UNLOCK_MINUTES) as Ms * 60_000 + 5_000;
             if until <= started_at
                 || until - started_at > max_len
                 || started_at > now + 5 * 60_000
@@ -273,8 +304,17 @@ pub(crate) async fn handle(
                 return Err(AppError::bad_request("一時解除の時刻が不正です"));
             }
             // 届いたか分からないため再送されることがある。同じ解除は一度だけ通知する
-            if events::insert_unlock(&state.pool, &user.id, device_id, &reason, started_at, until).await? {
-                emit(state, &user.id, Some(device_id), EventKind::TempUnlock, &reason).await?;
+            if events::insert_unlock(&state.pool, &user.id, device_id, &reason, started_at, until)
+                .await?
+            {
+                emit(
+                    state,
+                    &user.id,
+                    Some(device_id),
+                    EventKind::TempUnlock,
+                    &reason,
+                )
+                .await?;
                 crate::service::refresh_policy(state, &user.id);
             }
             Ok(vec![])
@@ -305,7 +345,10 @@ pub(crate) async fn handle(
 /// 監視が外れているのが猶予（`protection_grace_ms`）を超えて続いていたら、友達に知らせる。
 fn spawn_loss_check(state: SharedState, user_id: String, device_id: String, before: DeviceFlags) {
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(state.config.protection_grace_ms)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(
+            state.config.protection_grace_ms,
+        ))
+        .await;
         // 猶予の間に戻っていれば、もう消えている
         if !state.pending_loss.lock().unwrap().remove(&device_id) {
             return;

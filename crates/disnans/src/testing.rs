@@ -4,8 +4,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
+use server_kit::testing::Listening;
 
 use crate::config::Config;
 use crate::state::SharedState;
@@ -16,7 +15,7 @@ pub struct DevServer {
     pub addr: SocketAddr,
     pub state: SharedState,
     pub dir: tempfile::TempDir,
-    task: JoinHandle<()>,
+    server: Listening,
 }
 
 impl DevServer {
@@ -48,42 +47,25 @@ impl DevServer {
         let config = Config {
             data_dir,
             dev: true,
-            tailscale_socket: dir.path().join("no-such-socket"),
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
         };
-        let (app, state) = crate::build_with_push(config, push).await.unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .await
-            .unwrap();
-        });
+        let (app, state) = crate::build_with_push(config, None, push).await.unwrap();
+        let server = Listening::start(app).await;
         Self {
-            addr,
+            addr: server.addr,
             state,
             dir,
-            task,
+            server,
         }
     }
 
     pub fn url(&self) -> String {
-        format!("http://{}", self.addr)
+        self.server.url("")
     }
 
     /// 止めてから SQLite の接続を閉じる（Windows では、開いたままだと一時ディレクトリを消せない）。
     pub async fn stop(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+        self.server.stop().await;
         self.state.pool.close().await;
-    }
-}
-
-impl Drop for DevServer {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }

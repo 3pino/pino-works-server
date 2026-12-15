@@ -20,16 +20,12 @@ pub mod ws;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-use std::future::Future;
-use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::http::HeaderMap;
 use axum::middleware;
 use axum::routing::{get, post};
 use sqlx::SqlitePool;
@@ -58,24 +54,19 @@ impl Config {
     }
 }
 
-/// A user of the server, as the host identified them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Profile {
-    pub login_name: String,
-    pub display_name: String,
-}
-
-pub type IdentifyFuture = Pin<Box<dyn Future<Output = Result<Option<Profile>, String>> + Send>>;
+/// A user of the server, as the host identified them (server-kit's).
+pub use server_kit::Profile;
 
 /// Who sent a request (the peer address and the headers): the host's whois, or the headers of
 /// Tailscale Serve. `Ok(None)`: not a user of the tailnet. Not used in dev mode.
-pub type Identify = Arc<dyn Fn(SocketAddr, &HeaderMap) -> IdentifyFuture + Send + Sync>;
+pub use server_kit::auth::{Identify, IdentifyFuture};
 
 pub struct AppState {
     pub config: Config,
     pub pool: SqlitePool,
     pub hub: Hub,
-    pub identify: Option<Identify>,
+    /// Who sent a request (dev mode, or the host's [`Identify`]).
+    pub auth: server_kit::auth::Auth,
     /// The apps' handlers of what their devices send up ([`Pinohub::on_up`]).
     pub up: UpHandlers,
 }
@@ -167,11 +158,12 @@ pub async fn build(
         )
     })?;
     let pool = db::connect(&config.db_path()).await?;
+    let auth = server_kit::auth::Auth::new(config.dev, identify);
     let state: SharedState = Arc::new(AppState {
         config,
         pool,
         hub: Hub::default(),
-        identify,
+        auth,
         up: UpHandlers::default(),
     });
     push::spawn_cleanup(state.clone());

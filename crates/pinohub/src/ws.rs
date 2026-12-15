@@ -23,10 +23,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::auth::CurrentUser;
 use crate::push::{self, Delivered, DeviceError};
 use crate::up::{MAX_APP_LEN, UpRequest};
 use crate::{Profile, SharedState};
+use server_kit::auth::CurrentUser;
 
 const PING_INTERVAL: Duration = Duration::from_secs(60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -62,12 +62,14 @@ pub enum ServerMsg<'a> {
         up: bool,
     },
     Msg(&'a Delivered),
-    Error { message: &'a str },
+    Error {
+        message: &'a str,
+    },
 }
 
 pub async fn handler(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<Profile>,
     ws: WebSocketUpgrade,
 ) -> Response {
     ws.on_upgrade(move |socket| run(state, user, socket))

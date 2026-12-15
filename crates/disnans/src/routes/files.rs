@@ -12,17 +12,18 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::attachments::{self, Naming};
-use crate::auth::CurrentUser;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::files;
 use crate::state::SharedState;
 use crate::store::files::{self as file_store, FileRow};
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
 
 /// アップロード（multipart、フィールド名 `file`）。ディスクにストリーミングで書いてから変換する。
 pub(crate) async fn upload(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     mut multipart: Multipart,
 ) -> AppResult<Json<Attachment>> {
     while let Some(mut field) = multipart.next_field().await.map_err(bad_multipart)? {
@@ -74,7 +75,7 @@ pub(crate) async fn upload(
         tracing::info!(id = %row.id, mime = %row.mime, size = row.size, "ファイルを保存しました");
         return Ok(Json(row.into()));
     }
-    Err(AppError::bad_request(
+    Err(AppError::bad_request_with(
         "missing_file",
         "フィールド `file` がありません",
     ))
@@ -95,7 +96,7 @@ pub(crate) async fn get(
 /// 投稿前のアップロードを取り消す（本人のもので、まだどの本文にも投稿されていないもの。それ以外は 403）。
 pub(crate) async fn discard(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
     attachments::discard(&state, &user.id, &id).await?;
@@ -185,7 +186,7 @@ pub(crate) fn content_disposition(mime: &str, file_name: &str) -> HeaderValue {
 }
 
 fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
-    AppError::bad_request(
+    AppError::bad_request_with(
         "invalid_upload",
         format!("アップロードを読めませんでした: {err}"),
     )

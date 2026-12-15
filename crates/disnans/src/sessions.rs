@@ -177,7 +177,7 @@ pub fn emit_plugin(
 /// イベントの名前と payload の大きさを確認する。
 fn validate_event(name: &str, payload: &serde_json::Value) -> AppResult<()> {
     if name.is_empty() || name.chars().count() > MAX_EVENT_NAME_CHARS {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_event_name",
             format!("イベント名は 1〜{MAX_EVENT_NAME_CHARS} 文字にしてください"),
         ));
@@ -199,7 +199,7 @@ pub async fn notify(state: &AppState, plugin_id: &str, req: PluginNotify) -> App
     plugins::validate_id(plugin_id)?;
     let body = req.body.trim();
     if body.is_empty() || body.chars().count() > MAX_NOTIFY_BODY_CHARS {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_body",
             format!("本文は 1〜{MAX_NOTIFY_BODY_CHARS} 文字にしてください"),
         ));
@@ -262,7 +262,7 @@ fn validate_card(card: &Card) -> AppResult<()> {
     if card.title.chars().count() > MAX_CARD_TITLE_CHARS
         || card.text.chars().count() > MAX_CARD_TEXT_CHARS
     {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_card",
             format!(
                 "カードのタイトルは {MAX_CARD_TITLE_CHARS} 文字、本文は {MAX_CARD_TEXT_CHARS} 文字までです"

@@ -5,12 +5,13 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use disnans_shared::{DeviceInfo, DevicePrefs, PutDevice, PutDevicePrefs};
 
-use crate::auth::CurrentUser;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::routes::users::MAX_PREFS_BYTES;
 use crate::state::SharedState;
 use crate::store::devices::{self, DeviceRow};
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
 
 /// デバイス名の最大文字数。
 const MAX_DEVICE_NAME_CHARS: usize = 64;
@@ -23,7 +24,7 @@ fn check_device_id(id: &str) -> AppResult<()> {
     if ok {
         Ok(())
     } else {
-        Err(AppError::bad_request(
+        Err(AppError::bad_request_with(
             "invalid_device_id",
             "デバイス ID が不正です",
         ))
@@ -43,7 +44,7 @@ fn info(row: DeviceRow) -> DeviceInfo {
 /// 自分のデバイスの一覧（新しい順）。
 pub(crate) async fn list(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
 ) -> AppResult<Json<Vec<DeviceInfo>>> {
     let rows = devices::list(&state.pool, &user.id).await?;
     Ok(Json(rows.into_iter().map(info).collect()))
@@ -52,20 +53,20 @@ pub(crate) async fn list(
 /// デバイスを登録する（初回）、または名前を変える。台数の上限は設けない。
 pub(crate) async fn put(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(device_id): Path<String>,
     Json(req): Json<PutDevice>,
 ) -> AppResult<Json<DeviceInfo>> {
     check_device_id(&device_id)?;
     let name = req.name.trim();
     if name.is_empty() {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_device_name",
             "デバイス名を入力してください",
         ));
     }
     if name.chars().count() > MAX_DEVICE_NAME_CHARS {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "device_name_too_long",
             format!("デバイス名は {MAX_DEVICE_NAME_CHARS} 文字までです"),
         ));
@@ -84,7 +85,7 @@ pub(crate) async fn put(
 /// デバイスとその設定を消す。
 pub(crate) async fn delete(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(device_id): Path<String>,
 ) -> AppResult<StatusCode> {
     check_device_id(&device_id)?;
@@ -99,7 +100,7 @@ pub(crate) async fn delete(
 /// このデバイスの設定。デバイスがなければ、設定がなければ `404 not_found`。
 pub(crate) async fn get_prefs(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(device_id): Path<String>,
 ) -> AppResult<Json<DevicePrefs>> {
     check_device_id(&device_id)?;
@@ -124,13 +125,13 @@ pub(crate) async fn get_prefs(
 /// このデバイスの設定をまるごと置き換える。デバイスが登録されていなければ `404`。
 pub(crate) async fn put_prefs(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(device_id): Path<String>,
     Json(req): Json<PutDevicePrefs>,
 ) -> AppResult<Json<DevicePrefs>> {
     check_device_id(&device_id)?;
     if !req.prefs.is_object() {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_prefs",
             "設定は JSON のオブジェクトにしてください",
         ));

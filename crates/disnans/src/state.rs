@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use server_kit::auth::{Auth, Identify};
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -11,7 +12,6 @@ use crate::config::Config;
 use crate::hub::Hub;
 use crate::notify::Notifier;
 use crate::presence::Presence;
-use crate::tailscale::Tailscale;
 
 pub struct AppState {
     pub config: Config,
@@ -22,7 +22,8 @@ pub struct AppState {
     pub calls: Calls,
     /// セッションを開いている人の一覧（メモリだけ）。
     pub presence: Presence,
-    pub tailscale: Tailscale,
+    /// Who sent a request (dev mode, or the host's `Identify`).
+    pub auth: Auth,
     /// 起動した時刻（診断の稼働時間に使う）。
     pub started: Instant,
     /// 書き込みを1つずつ行うためのロック。
@@ -40,8 +41,9 @@ impl AppState {
         pool: SqlitePool,
         hub: Arc<Hub>,
         notifier: Arc<dyn Notifier>,
+        identify: Option<Identify>,
     ) -> Self {
-        let tailscale = Tailscale::new(config.tailscale_socket.clone());
+        let auth = Auth::new(config.dev, identify);
         Self {
             config,
             pool,
@@ -49,7 +51,7 @@ impl AppState {
             notifier,
             calls: Calls::new(),
             presence: Presence::default(),
-            tailscale,
+            auth,
             started: Instant::now(),
             write_lock: Mutex::new(()),
         }

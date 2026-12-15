@@ -49,7 +49,7 @@ pub(crate) async fn search(
     let query = q.q.unwrap_or_default();
     let query = query.trim();
     if query.chars().count() > MAX_QUERY_CHARS {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "query_too_long",
             format!("検索語は {MAX_QUERY_CHARS} 文字までです"),
         ));

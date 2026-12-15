@@ -1,29 +1,17 @@
 //! SQLite の接続と、ID・時刻の生成。
 
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use disnans_shared::Timestamp;
 use sqlx::SqlitePool;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use ulid::{Generator, Ulid};
 
 /// DB を開き（なければ作り）、マイグレーションを適用する。
+/// （開き方は server-kit のもの。他のアプリと同じ）
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str("sqlite://")?
-        .filename(path)
-        .create_if_missing(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
-        .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(10));
-
-    let pool = SqlitePoolOptions::new()
-        .max_connections(8)
-        .connect_with(options)
-        .await?;
+    let pool = server_kit::db::open(path).await?;
 
     let migrator = sqlx::migrate!("./migrations");
     // 移行で消えるものがあるかもしれないので、適用の前に DB をまるごと残す（data/backup/）

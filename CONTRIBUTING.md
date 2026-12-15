@@ -5,7 +5,7 @@
 | 場所 | 内容 |
 | --- | --- |
 | `crates/server` | `pino-works-server`（バイナリ）。設定・待ち受け・自動更新・`/api/health`。各アプリを名前の下に載せる |
-| `crates/kit` | `server-kit`（ライブラリ）。アプリどうしで共通の部分: 利用者の特定（tailscaled の whois、Tailscale Serve のヘッダー。`identify`） |
+| `crates/kit` | `server-kit`（ライブラリ）。アプリどうしで共通の部分: 利用者の特定（tailscaled の whois、Tailscale Serve のヘッダー、開発用の `X-Dev-User`。`auth`）、エラーの応答（`AppError`）、DB を開く（`db::open`）、試験用の待ち受け（`testing`） |
 | `crates/disnans` | `disnans-server`（ライブラリ）。disnans の API・WebDAV・DB |
 | `crates/offsave` | `offsave-server`（ライブラリ）。offsave の API・DB |
 | `crates/pinohub` | `pinohub-server`（ライブラリ）。デバイスへの配達（push）と、クリップボード・ファイルの共有。ほかのアプリは `Pinohub::send` でデバイスに送る |
@@ -17,7 +17,7 @@
 
 プロトコルを変えるときは、アプリ側を先にリリースし、ここの固定（`tag`）を上げて `cargo update -p disnans-shared`（または `-p offsave-core`）する。
 
-アプリを足すときは、`crates/<アプリ>` にライブラリを置き、`build` で `(Router, 状態)` を返す。`crates/server/src/lib.rs` の `build` と `Apps::router` で `/<アプリ>` に載せる。データは `<PINO_DATA_DIR>/<アプリ>/`。
+アプリを足すときは、`crates/<アプリ>` にライブラリを置き、`build(config, identify)` で `(Router, 状態)` を返す。`identify` は host が 1 つ作って全アプリに渡す（dev では `None`）。アプリは `server_kit::auth::Auth` で利用者を特定し、DB の表と移行（migrations）は自分で持つ。`crates/server/src/lib.rs` の `build` と `Apps::router` で `/<アプリ>` に載せる。データは `<PINO_DATA_DIR>/<アプリ>/`。
 
 ## 動かす
 

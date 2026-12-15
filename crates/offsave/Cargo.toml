@@ -28,7 +28,7 @@ ulid = "1"
 tempfile = { version = "3", optional = true }
 
 [features]
-test-support = ["dep:tempfile"]
+test-support = ["dep:tempfile", "server-kit/testing"]
 
 [dev-dependencies]
 offsave-server = { path = ".", features = ["test-support"] }

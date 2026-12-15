@@ -7,24 +7,24 @@
 
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use futures_util::TryStreamExt;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::auth::CurrentUser;
 use crate::db::{new_id, now_ms};
 use crate::error::{AppError, AppResult};
 use crate::push::{self, MAX_TTL};
 use crate::{Profile, SharedState};
+use server_kit::auth::CurrentUser;
 
 /// The app name of pinohub's own messages.
 pub const APP: &str = "pinohub";
@@ -111,7 +111,7 @@ pub struct UserOut {
 /// The other users (the friends a clip can go to), by name.
 pub async fn users(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
 ) -> AppResult<Json<Vec<UserOut>>> {
     let rows = sqlx::query(
         "SELECT login_name, display_name FROM users WHERE login_name != ? ORDER BY display_name, login_name",
@@ -132,7 +132,7 @@ pub async fn users(
 /// The user and their devices.
 pub async fn me(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
 ) -> AppResult<Json<serde_json::Value>> {
     let rows = sqlx::query("SELECT id, name, platform, last_seen FROM devices WHERE login_name = ? ORDER BY last_seen DESC")
         .bind(&me.login_name)
@@ -159,7 +159,7 @@ pub async fn me(
 /// Sends a test message to the user's devices.
 pub async fn test(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
 ) -> AppResult<Json<serde_json::Value>> {
     let seq = push::send(
         &state,
@@ -185,7 +185,7 @@ pub struct ListQuery {
 /// The history: clips sent by or to the user, newest first.
 pub async fn list(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
     Query(q): Query<ListQuery>,
 ) -> AppResult<Json<Vec<Clip>>> {
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
@@ -204,7 +204,7 @@ pub async fn list(
 
 pub async fn get_one(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
     Path(id): Path<String>,
 ) -> AppResult<Json<Clip>> {
     Ok(Json(find(&state.pool, &id, &me).await?))
@@ -228,7 +228,7 @@ pub struct CreateQuery {
 /// Keeps a clip (the body is its content, streamed to disk) and tells its users.
 pub async fn create(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
     Query(q): Query<CreateQuery>,
     body: Body,
 ) -> AppResult<Json<Clip>> {
@@ -352,7 +352,7 @@ async fn write_body(path: &std::path::Path, body: Body) -> std::io::Result<u64> 
 /// The content, with its type and name.
 pub async fn data(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
     let clip = find(&state.pool, &id, &me).await?;
@@ -388,7 +388,7 @@ pub async fn data(
 /// Removes a clip for everyone (only its sender can).
 pub async fn delete(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<Profile>,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
     let clip = find(&state.pool, &id, &me).await?;

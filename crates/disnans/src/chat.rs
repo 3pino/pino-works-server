@@ -41,12 +41,7 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     dedup_keep_order(&mut attachment_ids);
     // 長さは送られた本文（表示の形）で見る。添付の埋め込みは末尾に足す（旧クライアントの attachment_ids）
     validate_body(&req.body, !attachment_ids.is_empty())?;
-    let stored = crate::links::to_stored(
-        &state.pool,
-        &actor.user.id,
-        &req.body,
-    )
-    .await?;
+    let stored = crate::links::to_stored(&state.pool, &actor.user.id, &req.body).await?;
     let body = crate::links::append_links(&stored, &attachment_ids);
 
     let _guard = state.write_lock().await;
@@ -56,7 +51,10 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
             let target = messages::get_row(&state.pool, reply_to)
                 .await?
                 .ok_or_else(|| {
-                    AppError::bad_request("reply_not_found", "返信先のメッセージが見つかりません")
+                    AppError::bad_request_with(
+                        "reply_not_found",
+                        "返信先のメッセージが見つかりません",
+                    )
                 })?;
             Some(target.author_id)
         }
@@ -121,9 +119,7 @@ pub async fn post_bot_message(
     req: PluginPostMessage,
 ) -> AppResult<Message> {
     validate_body(&req.body, false)?;
-    let body =
-        crate::links::to_stored(&state.pool, &user.id, &req.body)
-            .await?;
+    let body = crate::links::to_stored(&state.pool, &user.id, &req.body).await?;
     let name = match req.name.as_deref().map(str::trim) {
         None | Some("") => plugin.name.clone(),
         Some(name) => name.chars().take(MAX_BOT_NAME_CHARS).collect(),
@@ -159,25 +155,20 @@ pub async fn edit_message(
     let _guard = state.write_lock().await;
     let row = own_message(state, actor, message_id).await?;
     if row.bot_plugin.is_some() {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "bot_not_editable",
             "ボットのメッセージは編集できません",
         ));
     }
     if sessions::is_card(&state.pool, message_id).await? {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "card_not_editable",
             "カードのメッセージは編集できません",
         ));
     }
     // 添付も本文の中にあるので、本文が空なら空のメッセージ
     validate_body(&body, false)?;
-    let stored = crate::links::to_stored(
-        &state.pool,
-        &actor.user.id,
-        &body,
-    )
-    .await?;
+    let stored = crate::links::to_stored(&state.pool, &actor.user.id, &body).await?;
 
     let old_ids = crate::links::ids_in(&row.body);
     let new_ids = crate::links::ids_in(&stored);
@@ -387,7 +378,7 @@ async fn claim_or_fail(
     let ids = crate::links::ids_in(body);
     match file_store::claim(conn, &ids, fresh, message_id, uploader_id, at).await? {
         None => Ok(()),
-        Some(bad) if fresh.contains(&bad) => Err(AppError::bad_request(
+        Some(bad) if fresh.contains(&bad) => Err(AppError::bad_request_with(
             "invalid_attachment",
             format!("添付できないファイルです（{bad}）"),
         )),
@@ -396,7 +387,7 @@ async fn claim_or_fail(
 }
 
 fn invalid_link(id: &str) -> AppError {
-    AppError::bad_request(
+    AppError::bad_request_with(
         "invalid_link",
         format!("本文の添付が見つからないか、付けられません（{id}）"),
     )
@@ -415,8 +406,8 @@ async fn names_of(conn: &mut sqlx::SqliteConnection, ids: &[String]) -> AppResul
 fn validate_body(body: &str, has_attachments: bool) -> AppResult<()> {
     match disnans_shared::limits::validate_body(body, has_attachments) {
         Ok(()) => Ok(()),
-        Err(BodyError::Empty) => Err(AppError::bad_request("empty_message", "本文が空です")),
-        Err(BodyError::TooLong) => Err(AppError::bad_request(
+        Err(BodyError::Empty) => Err(AppError::bad_request_with("empty_message", "本文が空です")),
+        Err(BodyError::TooLong) => Err(AppError::bad_request_with(
             "body_too_long",
             format!("本文は {MAX_BODY_CHARS} 文字までです"),
         )),
@@ -426,7 +417,10 @@ fn validate_body(body: &str, has_attachments: bool) -> AppResult<()> {
 fn validate_emoji(emoji: &str) -> AppResult<&str> {
     let emoji = emoji.trim();
     if emoji.is_empty() || emoji.chars().count() > MAX_EMOJI_CHARS {
-        return Err(AppError::bad_request("invalid_emoji", "絵文字が不正です"));
+        return Err(AppError::bad_request_with(
+            "invalid_emoji",
+            "絵文字が不正です",
+        ));
     }
     Ok(emoji)
 }

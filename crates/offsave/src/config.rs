@@ -1,5 +1,5 @@
-//! Settings. The host (pino-works-server) decides the data directory, dev mode and the
-//! tailscaled socket; the offsave-only settings still come from `OFFSAVE_*` variables.
+//! Settings. The host (pino-works-server) decides the data directory and dev mode (and who sent a
+//! request: its `Identify`); the offsave-only settings still come from `OFFSAVE_*` variables.
 
 use std::path::PathBuf;
 
@@ -9,8 +9,6 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// 開発モード（ホストの `PINO_DEV=1`）。whois を使わず、ヘッダーかクエリでユーザーを指定する。
     pub dev: bool,
-    /// tailscaled の LocalAPI のソケット（ホストの `PINO_TAILSCALE_SOCKET`）。
-    pub tailscale_socket: PathBuf,
     /// 新しいユーザーのタイムゾーンの既定（`OFFSAVE_DEFAULT_TZ`）。
     pub default_timezone: String,
     /// ハートビートがこの時間（ミリ秒）途絶えたら「疑い」にする（`OFFSAVE_SUSPECT_AFTER_SECS`、既定 600 秒）。
@@ -23,9 +21,9 @@ pub struct Config {
 }
 
 impl Config {
-    /// `data_dir`, `dev` and `tailscale_socket` are given by the host; the rest is read from
-    /// `OFFSAVE_*` environment variables.
-    pub fn from_env(data_dir: PathBuf, dev: bool, tailscale_socket: PathBuf) -> Result<Self, String> {
+    /// `data_dir` and `dev` are given by the host; the rest is read from `OFFSAVE_*` environment
+    /// variables.
+    pub fn from_env(data_dir: PathBuf, dev: bool) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
 
         let suspect_secs = match var("OFFSAVE_SUSPECT_AFTER_SECS") {
@@ -47,7 +45,6 @@ impl Config {
         Ok(Self {
             data_dir,
             dev,
-            tailscale_socket,
             default_timezone: var("OFFSAVE_DEFAULT_TZ").unwrap_or_else(|| "Asia/Tokyo".into()),
             suspect_after_ms: suspect_secs * 1000,
             protection_grace_ms: grace_secs * 1000,

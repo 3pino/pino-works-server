@@ -133,7 +133,7 @@ impl Calls {
             .iter()
             .any(|c| members.get(c).is_some_and(|m| m.user_id != actor.user.id))
         {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "peer_in_use",
                 "その接続 ID はすでに使われています",
             ));
@@ -228,13 +228,13 @@ impl Calls {
             .find(|(_, m)| m.peer == peer)
             .map(|(c, _)| *c)
         else {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "peer_not_found",
                 "その参加者は通話にいません",
             ));
         };
         if target == conn {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "invalid_kick",
                 "自分を通話から外すことはできません",
             ));
@@ -255,7 +255,7 @@ impl Calls {
     ) -> AppResult<()> {
         let conn = require_conn(actor)?;
         if name.is_empty() || name.chars().count() > MAX_EVENT_NAME_CHARS {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "invalid_event_name",
                 format!("イベント名は 1〜{MAX_EVENT_NAME_CHARS} 文字にしてください"),
             ));
@@ -310,12 +310,12 @@ pub fn spawn_sweep_task(state: SharedState) {
 
 fn require_conn(actor: &Actor<'_>) -> AppResult<ConnId> {
     actor.conn.ok_or_else(|| {
-        AppError::bad_request("ws_only", "通話は WebSocket の接続からだけ操作できます")
+        AppError::bad_request_with("ws_only", "通話は WebSocket の接続からだけ操作できます")
     })
 }
 
 fn not_in_call() -> AppError {
-    AppError::bad_request("not_in_call", "通話に参加していません")
+    AppError::bad_request_with("not_in_call", "通話に参加していません")
 }
 
 fn validate_peer(peer: &str) -> AppResult<()> {
@@ -327,7 +327,7 @@ fn validate_peer(peer: &str) -> AppResult<()> {
     if ok {
         Ok(())
     } else {
-        Err(AppError::bad_request(
+        Err(AppError::bad_request_with(
             "invalid_peer",
             format!(
                 "接続 ID は英数字・ハイフン・アンダースコアの 1〜{MAX_PEER_CHARS} 文字にしてください"
@@ -340,7 +340,7 @@ fn validate_status(mut status: CallStatus) -> AppResult<CallStatus> {
     if let Some(device) = &status.device
         && device.chars().count() > MAX_DEVICE_CHARS
     {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_status",
             "デバイスの種類が長すぎます",
         ));

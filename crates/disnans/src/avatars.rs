@@ -45,7 +45,7 @@ pub fn too_large() -> AppError {
 /// 一時ファイルの画像をアバターにして `dest` に書く。時間がかかるので `spawn_blocking` の中で呼ぶこと。
 fn convert(tmp: &Path, dest: &Path) -> AppResult<()> {
     let invalid = || {
-        AppError::bad_request(
+        AppError::bad_request_with(
             "invalid_image",
             "画像を読めませんでした（JPEG / PNG / WebP / GIF などにしてください）",
         )

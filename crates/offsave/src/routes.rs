@@ -10,7 +10,6 @@ use offsave_core::protocol::{
 use offsave_core::time::{logical_day, parse_date};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::CurrentUser;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::service::{self, can_view, clock_of, emit, recipients};
@@ -19,6 +18,7 @@ use crate::store::friends::RequestResult;
 use crate::store::users::UserRow;
 use crate::store::{devices, events, friends, hidden, pause_apps, rules, users};
 use crate::timeutil::valid_timezone;
+use server_kit::auth::CurrentUser;
 
 /// Accessibility を拒むアプリの上限数
 const MAX_PAUSE_APPS: usize = 20;
@@ -57,7 +57,7 @@ struct MeResponse {
     settings: UserSettings,
 }
 
-async fn me(CurrentUser(user): CurrentUser) -> Json<MeResponse> {
+async fn me(CurrentUser(user): CurrentUser<UserRow>) -> Json<MeResponse> {
     Json(MeResponse {
         user: user.to_user(),
         settings: user.settings(),
@@ -66,20 +66,33 @@ async fn me(CurrentUser(user): CurrentUser) -> Json<MeResponse> {
 
 async fn update_settings(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Json(body): Json<UserSettings>,
 ) -> AppResult<Json<UserSettings>> {
     if !valid_timezone(&body.timezone) {
-        return Err(AppError::bad_request("タイムゾーンが不正です（例: Asia/Tokyo）"));
+        return Err(AppError::bad_request(
+            "タイムゾーンが不正です（例: Asia/Tokyo）",
+        ));
     }
     if body.day_boundary_min >= 1440 {
-        return Err(AppError::bad_request("日付の境界は 0〜1439 分で指定してください"));
+        return Err(AppError::bad_request(
+            "日付の境界は 0〜1439 分で指定してください",
+        ));
     }
     if body.week_start > 6 {
-        return Err(AppError::bad_request("週の始まりは 0（月）〜6（日）で指定してください"));
+        return Err(AppError::bad_request(
+            "週の始まりは 0（月）〜6（日）で指定してください",
+        ));
     }
     let before = user.settings();
-    users::update_settings(&state.pool, &user.id, &body.timezone, body.day_boundary_min, body.week_start).await?;
+    users::update_settings(
+        &state.pool,
+        &user.id,
+        &body.timezone,
+        body.day_boundary_min,
+        body.week_start,
+    )
+    .await?;
     // 週の始まりは、表示だけの設定（制限に関係しない）なので、友達には知らせない
     if before.timezone != body.timezone || before.day_boundary_min != body.day_boundary_min {
         emit(
@@ -105,7 +118,7 @@ async fn update_settings(
 /// 友達にできる人（offsave を使っていて、まだ友達でも申請中でもない人）。名前の検索に使う。
 async fn list_people(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
 ) -> AppResult<Json<Vec<User>>> {
     let related: std::collections::HashSet<String> = friends::list(&state.pool, &user.id)
         .await?
@@ -124,7 +137,7 @@ async fn list_people(
 
 async fn list_friends(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
 ) -> AppResult<Json<Vec<Friend>>> {
     let list = friends::list(&state.pool, &user.id).await?;
     Ok(Json(
@@ -144,7 +157,7 @@ struct FriendRequest {
 
 async fn request_friend(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Json(body): Json<FriendRequest>,
 ) -> AppResult<Json<Friend>> {
     let other = users::by_login(&state.pool, body.login_name.trim())
@@ -153,14 +166,19 @@ async fn request_friend(
     if other.id == user.id {
         return Err(AppError::bad_request("自分は友達にできません"));
     }
-    let (result_state, event_kind) = match friends::request(&state.pool, &user.id, &other.id).await? {
+    let (result_state, event_kind) = match friends::request(&state.pool, &user.id, &other.id)
+        .await?
+    {
         RequestResult::Requested => (FriendState::PendingOut, None),
         RequestResult::Accepted => (FriendState::Accepted, Some(EventKind::FriendAdded)),
         RequestResult::AlreadyFriends => return Err(AppError::conflict("すでに友達です")),
         RequestResult::AlreadyRequested => return Err(AppError::conflict("すでに申請しています")),
     };
     if let Some(kind) = event_kind {
-        let msg = format!("{} と {} が友達になりました", user.display_name, other.display_name);
+        let msg = format!(
+            "{} と {} が友達になりました",
+            user.display_name, other.display_name
+        );
         emit(&state, &user.id, None, kind, &msg).await?;
         emit(&state, &other.id, None, kind, &msg).await?;
         crate::service::refresh_policy(&state, &user.id);
@@ -174,7 +192,7 @@ async fn request_friend(
 
 async fn accept_friend(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Path(other_id): Path<String>,
 ) -> AppResult<Json<Friend>> {
     let other = users::get(&state.pool, &other_id)
@@ -183,7 +201,10 @@ async fn accept_friend(
     if !friends::accept(&state.pool, &user.id, &other.id).await? {
         return Err(AppError::not_found("承認できる申請がありません"));
     }
-    let msg = format!("{} と {} が友達になりました", user.display_name, other.display_name);
+    let msg = format!(
+        "{} と {} が友達になりました",
+        user.display_name, other.display_name
+    );
     emit(&state, &user.id, None, EventKind::FriendAdded, &msg).await?;
     emit(&state, &other.id, None, EventKind::FriendAdded, &msg).await?;
     Ok(Json(Friend {
@@ -195,7 +216,7 @@ async fn accept_friend(
 /// 申請の取り消し・拒否・友達の解消（一方的にできる）。
 async fn remove_friend(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Path(other_id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let other = users::get(&state.pool, &other_id)
@@ -207,12 +228,21 @@ async fn remove_friend(
         None => return Err(AppError::not_found("関係がありません")),
     };
     if was_accepted {
-        let msg = format!("{} が {} との友達を解消しました", user.display_name, other.display_name);
+        let msg = format!(
+            "{} が {} との友達を解消しました",
+            user.display_name, other.display_name
+        );
         // 解消した本人と相手の両方に残す（解消後なので、それぞれ自分宛てに記録する）
-        let e1 = events::insert(&state.pool, &user.id, None, EventKind::FriendRemoved, &msg).await?;
-        let e2 = events::insert(&state.pool, &other.id, None, EventKind::FriendRemoved, &msg).await?;
-        state.hub.push_event(&e1, &[user.id.clone(), other.id.clone()]);
-        state.hub.push_event(&e2, &[user.id.clone(), other.id.clone()]);
+        let e1 =
+            events::insert(&state.pool, &user.id, None, EventKind::FriendRemoved, &msg).await?;
+        let e2 =
+            events::insert(&state.pool, &other.id, None, EventKind::FriendRemoved, &msg).await?;
+        state
+            .hub
+            .push_event(&e1, &[user.id.clone(), other.id.clone()]);
+        state
+            .hub
+            .push_event(&e2, &[user.id.clone(), other.id.clone()]);
         crate::service::refresh_policy(&state, &user.id);
         crate::service::refresh_policy(&state, &other.id);
     }
@@ -236,15 +266,19 @@ struct DeviceRegistered {
 
 async fn register_device(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Json(body): Json<DeviceRegistration>,
 ) -> AppResult<Json<DeviceRegistered>> {
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 60 {
-        return Err(AppError::bad_request("デバイス名は 1〜60 文字にしてください"));
+        return Err(AppError::bad_request(
+            "デバイス名は 1〜60 文字にしてください",
+        ));
     }
     if !matches!(body.platform.as_str(), "android" | "windows" | "linux") {
-        return Err(AppError::bad_request("platform は android / windows / linux のいずれかです"));
+        return Err(AppError::bad_request(
+            "platform は android / windows / linux のいずれかです",
+        ));
     }
     let (row, token) = devices::create(&state.pool, &user.id, name, &body.platform).await?;
     emit(
@@ -263,7 +297,7 @@ async fn register_device(
 
 async fn remove_device(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<UserRow>,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let device = devices::get(&state.pool, &id)
@@ -304,7 +338,7 @@ const SITE_ICON_MISS_TTL_MS: i64 = 86_400_000;
 /// アイコン。アプリ（`android:...`）はデバイスが送ったもの、サイト（`domain:...`）はサーバーが取ったファビアイコン。無ければ 404。
 async fn get_icon(
     State(state): State<SharedState>,
-    CurrentUser(_me): CurrentUser,
+    CurrentUser(_me): CurrentUser<UserRow>,
     Query(q): Query<IconQuery>,
 ) -> AppResult<axum::response::Response> {
     use axum::http::{HeaderValue, StatusCode, header};
@@ -316,7 +350,11 @@ async fn get_icon(
     let mut row = crate::store::icons::get(&state.pool, &q.key).await?;
     if let Some(domain) = q.key.strip_prefix("domain:") {
         let fresh = row.as_ref().is_some_and(|r| {
-            let ttl = if r.data.is_some() { SITE_ICON_TTL_MS } else { SITE_ICON_MISS_TTL_MS };
+            let ttl = if r.data.is_some() {
+                SITE_ICON_TTL_MS
+            } else {
+                SITE_ICON_MISS_TTL_MS
+            };
             now - r.updated_at < ttl
         });
         if !fresh {
@@ -335,9 +373,19 @@ async fn get_icon(
     Ok((
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream"))),
-            (header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400")),
-            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_str(&mime)
+                    .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+            ),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, max-age=86400"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
         ],
         data,
     )
@@ -354,7 +402,7 @@ async fn target_user(state: &SharedState, id: &str) -> AppResult<UserRow> {
 
 async fn user_status(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
 ) -> AppResult<Json<UserStatus>> {
     if !can_view(&state, &me.id, &id).await? {
@@ -382,19 +430,24 @@ fn one_week() -> u32 {
 /// 利用の履歴（日ごと・時間ごと）。本人と友達だけが見られる。
 async fn user_usage(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<UsageQuery>,
 ) -> AppResult<Json<offsave_core::protocol::UsageHistory>> {
     if !can_view(&state, &me.id, &id).await? {
         return Err(AppError::forbidden("友達だけが見られます"));
     }
-    let from = parse_date(&q.from).ok_or_else(|| AppError::bad_request("日付は YYYY-MM-DD で指定してください"))?;
+    let from = parse_date(&q.from)
+        .ok_or_else(|| AppError::bad_request("日付は YYYY-MM-DD で指定してください"))?;
     if q.days > 31 {
-        return Err(AppError::bad_request("一度に見られるのは 31 日ぶんまでです"));
+        return Err(AppError::bad_request(
+            "一度に見られるのは 31 日ぶんまでです",
+        ));
     }
     let target = target_user(&state, &id).await?;
-    Ok(Json(service::usage_history(&state, &target, from, q.days, q.hourly, now_ms()).await?))
+    Ok(Json(
+        service::usage_history(&state, &target, from, q.days, q.hourly, now_ms()).await?,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -410,7 +463,7 @@ struct PagesQuery {
 /// サイトで見ていたページ（題名ごとの秒数）。本人と友達だけが見られる。
 async fn user_pages(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
     Query(q): Query<PagesQuery>,
 ) -> AppResult<Json<Vec<offsave_core::protocol::PageUsage>>> {
@@ -420,7 +473,8 @@ async fn user_pages(
     if !q.key.starts_with("domain:") || !valid_key(&q.key) {
         return Err(AppError::bad_request("サイトの識別子を指定してください"));
     }
-    let day = parse_date(&q.date).ok_or_else(|| AppError::bad_request("日付は YYYY-MM-DD で指定してください"))?;
+    let day = parse_date(&q.date)
+        .ok_or_else(|| AppError::bad_request("日付は YYYY-MM-DD で指定してください"))?;
     if q.hour.is_some_and(|h| h > 23) {
         return Err(AppError::bad_request("時間は 0〜23 で指定してください"));
     }
@@ -433,7 +487,8 @@ async fn user_pages(
         ),
         None => (d.start, d.end),
     };
-    let mut pages = crate::store::usage::page_usage(&state.pool, &target.id, &q.key, lo, hi).await?;
+    let mut pages =
+        crate::store::usage::page_usage(&state.pool, &target.id, &q.key, lo, hi).await?;
     pages.truncate(100);
     Ok(Json(pages))
 }
@@ -472,10 +527,13 @@ async fn check_targets_free(state: &SharedState, owner_id: &str, rule: &Rule) ->
             continue;
         }
         for t in &rule.targets {
-            let clash = t
-                .keys
-                .iter()
-                .any(|k| other.rule.targets.iter().any(|o| o.keys.iter().any(|ok| offsave_core::model::keys_overlap(ok, k))));
+            let clash = t.keys.iter().any(|k| {
+                other.rule.targets.iter().any(|o| {
+                    o.keys
+                        .iter()
+                        .any(|ok| offsave_core::model::keys_overlap(ok, k))
+                })
+            });
             if clash {
                 return Err(AppError::bad_request(format!(
                     "「{}」は、ルール「{}」にすでに入っています（1 つのアプリ・サイトは、1 つのルールにしか入れられません）",
@@ -497,7 +555,9 @@ async fn require_access(
 ) -> AppResult<()> {
     if me.id == owner_id {
         return if friend_only {
-            Err(AppError::forbidden("自分では変えられません（友達に頼んでください）"))
+            Err(AppError::forbidden(
+                "自分では変えられません（友達に頼んでください）",
+            ))
         } else {
             Ok(())
         };
@@ -509,7 +569,12 @@ async fn require_access(
     }
 }
 
-async fn rule_changed(state: &SharedState, owner: &UserRow, by: &UserRow, what: &str) -> AppResult<()> {
+async fn rule_changed(
+    state: &SharedState,
+    owner: &UserRow,
+    by: &UserRow,
+    what: &str,
+) -> AppResult<()> {
     emit(
         state,
         &owner.id,
@@ -525,7 +590,7 @@ async fn rule_changed(state: &SharedState, owner: &UserRow, by: &UserRow, what: 
 /// ルールを足す。自分に足せるのは「厳しくする」ためなので、本人でもよい。
 async fn create_rule(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(owner_id): Path<String>,
     Json(body): Json<RuleInput>,
 ) -> AppResult<Json<Rule>> {
@@ -534,13 +599,19 @@ async fn create_rule(
     let mut rule = body.into_rule()?;
     check_targets_free(&state, &owner.id, &rule).await?;
     rule.id = rules::insert(&state.pool, &owner.id, &me.id, &rule).await?;
-    rule_changed(&state, &owner, &me, &format!("ルール「{}」を追加しました", rule.display_name())).await?;
+    rule_changed(
+        &state,
+        &owner,
+        &me,
+        &format!("ルール「{}」を追加しました", rule.display_name()),
+    )
+    .await?;
     Ok(Json(rule))
 }
 
 async fn update_rule(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
     Json(body): Json<RuleInput>,
 ) -> AppResult<Json<Rule>> {
@@ -555,18 +626,25 @@ async fn update_rule(
     rule.id = id.clone();
     if is_owner {
         // 本人は、ルールを緩めない変更だけできる
-        rule.check_not_looser_than(&stored.rule).map_err(AppError::forbidden)?;
+        rule.check_not_looser_than(&stored.rule)
+            .map_err(AppError::forbidden)?;
     }
     let owner = target_user(&state, &stored.owner_id).await?;
     check_targets_free(&state, &owner.id, &rule).await?;
     rules::update(&state.pool, &id, &rule).await?;
-    rule_changed(&state, &owner, &me, &format!("ルール「{}」を変更しました", rule.display_name())).await?;
+    rule_changed(
+        &state,
+        &owner,
+        &me,
+        &format!("ルール「{}」を変更しました", rule.display_name()),
+    )
+    .await?;
     Ok(Json(rule))
 }
 
 async fn delete_rule(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let stored = rules::get(&state.pool, &id)
@@ -575,7 +653,13 @@ async fn delete_rule(
     require_access(&state, &me, &stored.owner_id, true).await?;
     let owner = target_user(&state, &stored.owner_id).await?;
     rules::delete(&state.pool, &id).await?;
-    rule_changed(&state, &owner, &me, &format!("ルール「{}」を削除しました", stored.rule.display_name())).await?;
+    rule_changed(
+        &state,
+        &owner,
+        &me,
+        &format!("ルール「{}」を削除しました", stored.rule.display_name()),
+    )
+    .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -589,14 +673,16 @@ struct OverrideInput {
 
 async fn create_override(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(owner_id): Path<String>,
     Json(body): Json<OverrideInput>,
 ) -> AppResult<Json<offsave_core::model::Override>> {
     require_access(&state, &me, &owner_id, true).await?;
     let owner = target_user(&state, &owner_id).await?;
     if parse_date(&body.date).is_none() {
-        return Err(AppError::bad_request("日付は YYYY-MM-DD で指定してください"));
+        return Err(AppError::bad_request(
+            "日付は YYYY-MM-DD で指定してください",
+        ));
     }
     let today = logical_day(now_ms(), &clock_of(&owner, now_ms())).date;
     if body.date < today {
@@ -608,8 +694,21 @@ async fn create_override(
             return Err(AppError::bad_request("そのルールはありません"));
         }
     }
-    let id = rules::insert_override(&state.pool, &owner.id, &me.id, &body.date, body.rule_id.as_deref()).await?;
-    rule_changed(&state, &owner, &me, &format!("{} の制限を外しました", body.date)).await?;
+    let id = rules::insert_override(
+        &state.pool,
+        &owner.id,
+        &me.id,
+        &body.date,
+        body.rule_id.as_deref(),
+    )
+    .await?;
+    rule_changed(
+        &state,
+        &owner,
+        &me,
+        &format!("{} の制限を外しました", body.date),
+    )
+    .await?;
     Ok(Json(offsave_core::model::Override {
         id,
         date: body.date,
@@ -625,25 +724,38 @@ struct PauseAppsInput {
 /// 前の版のアプリ向け: 一覧をまるごと送ってくる。いまの全員の一覧との差を、足し・外しとして扱う。
 async fn set_pause_apps(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(owner_id): Path<String>,
     Json(body): Json<PauseAppsInput>,
 ) -> AppResult<Json<Vec<String>>> {
     require_access(&state, &me, &owner_id, false).await?;
     let before = pause_apps::list(&state.pool).await?;
-    let add: Vec<String> = body.keys.iter().filter(|k| !before.contains(k)).cloned().collect();
-    let remove: Vec<String> = before.iter().filter(|k| !body.keys.contains(k)).cloned().collect();
-    change_pause_apps_by(&state, &me, add, remove).await.map(Json)
+    let add: Vec<String> = body
+        .keys
+        .iter()
+        .filter(|k| !before.contains(k))
+        .cloned()
+        .collect();
+    let remove: Vec<String> = before
+        .iter()
+        .filter(|k| !body.keys.contains(k))
+        .cloned()
+        .collect();
+    change_pause_apps_by(&state, &me, add, remove)
+        .await
+        .map(Json)
 }
 
 /// 監視を一時停止するアプリ（Accessibility を拒むアプリ。決済アプリなど）。これが前面にある間だけ、デバイスは監視を一時停止する。
 /// 一覧は全員で 1 つ。サーバーの利用者なら誰でも足し・外しでき、そのたびに全員に通知する。
 async fn change_pause_apps(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Json(body): Json<HiddenInput>,
 ) -> AppResult<Json<Vec<String>>> {
-    change_pause_apps_by(&state, &me, body.add, body.remove).await.map(Json)
+    change_pause_apps_by(&state, &me, body.add, body.remove)
+        .await
+        .map(Json)
 }
 
 async fn change_pause_apps_by(
@@ -655,8 +767,13 @@ async fn change_pause_apps_by(
     add.sort();
     add.dedup();
     // この仕組みは Android のアプリだけ。サイトや他 OS の識別子は受け付けない
-    if add.iter().any(|k| !k.starts_with("android:") || !valid_key(k)) {
-        return Err(AppError::bad_request("Android のアプリ（android:…）だけ指定できます"));
+    if add
+        .iter()
+        .any(|k| !k.starts_with("android:") || !valid_key(k))
+    {
+        return Err(AppError::bad_request(
+            "Android のアプリ（android:…）だけ指定できます",
+        ));
     }
     if remove.iter().any(|k| !valid_key(k)) {
         return Err(AppError::bad_request("識別子が正しくありません"));
@@ -665,22 +782,34 @@ async fn change_pause_apps_by(
     let after = before.iter().filter(|k| !remove.contains(k)).count()
         + add.iter().filter(|k| !before.contains(k)).count();
     if after > MAX_PAUSE_APPS {
-        return Err(AppError::bad_request(format!("{MAX_PAUSE_APPS} 件までです")));
+        return Err(AppError::bad_request(format!(
+            "{MAX_PAUSE_APPS} 件までです"
+        )));
     }
     let (added, removed) = pause_apps::change(&state.pool, &me.id, &add, &remove).await?;
     if !added.is_empty() || !removed.is_empty() {
         let mut parts = Vec::new();
         if !added.is_empty() {
-            parts.push(format!("「{}」を足しました", app_names(state, &added).await?));
+            parts.push(format!(
+                "「{}」を足しました",
+                app_names(state, &added).await?
+            ));
         }
         if !removed.is_empty() {
-            parts.push(format!("「{}」を外しました", app_names(state, &removed).await?));
+            parts.push(format!(
+                "「{}」を外しました",
+                app_names(state, &removed).await?
+            ));
         }
         service::emit_shared(
             state,
             &me.id,
             EventKind::RuleChanged,
-            &format!("{} が、監視を一時停止するアプリに{}", me.display_name, parts.join("。また、")),
+            &format!(
+                "{} が、監視を一時停止するアプリに{}",
+                me.display_name,
+                parts.join("。また、")
+            ),
         )
         .await?;
     }
@@ -728,7 +857,7 @@ struct HiddenInput {
 /// サーバーの利用者なら誰でも変えられる。友達には通知しない。
 async fn change_hidden(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Json(body): Json<HiddenInput>,
 ) -> AppResult<Json<Vec<String>>> {
     if body.add.iter().chain(&body.remove).any(|k| !valid_key(k)) {
@@ -750,7 +879,7 @@ async fn list_hidden(State(state): State<SharedState>) -> AppResult<Json<Vec<Str
 
 async fn delete_override(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
     let row = rules::get_override(&state.pool, &id)
@@ -759,7 +888,13 @@ async fn delete_override(
     require_access(&state, &me, &row.owner_id, true).await?;
     let owner = target_user(&state, &row.owner_id).await?;
     rules::delete_override(&state.pool, &id).await?;
-    rule_changed(&state, &owner, &me, &format!("{} の制限の解除を取り消しました", row.date)).await?;
+    rule_changed(
+        &state,
+        &owner,
+        &me,
+        &format!("{} の制限の解除を取り消しました", row.date),
+    )
+    .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -773,7 +908,7 @@ struct EventsQuery {
 /// 自分と友達についてのイベント（新しい順）。
 async fn list_events(
     State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser,
+    CurrentUser(me): CurrentUser<UserRow>,
     Query(q): Query<EventsQuery>,
 ) -> AppResult<Json<Vec<Event>>> {
     let to = recipients(&state, &me.id).await?;

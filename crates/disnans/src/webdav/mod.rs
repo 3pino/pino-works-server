@@ -4,8 +4,6 @@
 //! 設計は `docs/api/shared-folder.md`。プロトコルの処理は dav-server クレートに任せる。
 
 pub mod fs;
-/// Who sent a request through Tailscale Serve (shared with the other apps: server-kit)
-pub use server_kit::serve as identity;
 pub mod names;
 pub mod tree;
 pub mod usage;
@@ -18,7 +16,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use dav_server::{DavHandler, DavMethodSet, memls::MemLs};
 
-use crate::auth::{self, CurrentUser};
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
+
+use crate::auth;
 use crate::state::SharedState;
 use crate::trash;
 
@@ -149,7 +150,7 @@ pub fn router(state: SharedState) -> Router<SharedState> {
     // ロックの表は全員で共有する（MemLs は複製しても中身は同じ表を指す）
     let locks = *MemLs::new();
     let state_for_auth = state.clone();
-    let serve = move |CurrentUser(user): CurrentUser, mut req: Request| {
+    let serve = move |CurrentUser(user): CurrentUser<User>, mut req: Request| {
         let dav = handler(&state, &user.id, locks.clone());
         let state = state.clone();
         async move {
@@ -195,8 +196,10 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                         // 拒否が後から掛かると、中身が消えたまま失敗する）。Overwrite: F にして、同名は 412 で止める
                         let root_file_over = mount_relative(&dest).is_some_and(|rel| {
                             rel.len() == 1
-                                && std::fs::symlink_metadata(state.config.shared_dir().join(&rel[0]))
-                                    .is_ok_and(|m| !m.is_dir())
+                                && std::fs::symlink_metadata(
+                                    state.config.shared_dir().join(&rel[0]),
+                                )
+                                .is_ok_and(|m| !m.is_dir())
                         });
                         if touches || root_file_over {
                             req.headers_mut()

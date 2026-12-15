@@ -19,12 +19,13 @@ use disnans_shared::{SharedEntry, SharedKind, SharedListing, SharedOp, SharedSiz
 use futures_util::StreamExt;
 
 use super::files;
-use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use crate::pdf_thumb;
 use crate::state::SharedState;
 use crate::webdav::fs::{Listed, SharedFs, rel};
 use crate::webdav::tree::ATTACHMENTS_DIR;
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
 
 /// 区切りの列（空の要素は捨てる）。
 fn segments(path: &str) -> Vec<String> {
@@ -102,7 +103,7 @@ async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<SharedListing> {
 /// 共有フォルダの直下の一覧。
 pub(crate) async fn list_root(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
 ) -> AppResult<Json<SharedListing>> {
     let fs = SharedFs::new(&state, &user.id);
     Ok(Json(listing(&fs, &[]).await?))
@@ -121,7 +122,7 @@ static PDF_THUMB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_n
 /// フォルダなら一覧、ファイルなら中身（`?thumb=1` なら、PDF のサムネイル）。
 pub(crate) async fn get(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(path): Path<String>,
     Query(query): Query<GetQuery>,
     req: Request,
@@ -201,7 +202,7 @@ async fn pdf_thumb(
 /// 本文を、そのパスのファイルにする（作成・上書き）。一時ファイルに書いてから差し替える。
 pub(crate) async fn put(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(path): Path<String>,
     body: Body,
 ) -> AppResult<Json<SharedEntry>> {
@@ -225,8 +226,8 @@ pub(crate) async fn put(
     })?;
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
-        let chunk =
-            chunk.map_err(|_| AppError::bad_request("invalid_body", "本文を読めませんでした"))?;
+        let chunk = chunk
+            .map_err(|_| AppError::bad_request_with("invalid_body", "本文を読めませんでした"))?;
         file.write_bytes(chunk).await.map_err(map_err)?;
     }
     // ここで名前が差し替わる（途中で切れたら一時ファイルは消える）
@@ -239,7 +240,7 @@ pub(crate) async fn put(
 /// 削除。フォルダは中身ごと消す。
 pub(crate) async fn delete(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(path): Path<String>,
 ) -> AppResult<StatusCode> {
     let fs = SharedFs::new(&state, &user.id);
@@ -250,7 +251,7 @@ pub(crate) async fn delete(
 /// フォルダの作成・移動・コピー。結果の項目を返す。
 pub(crate) async fn ops(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Json(op): Json<SharedOp>,
 ) -> AppResult<Json<SharedEntry>> {
     let fs = SharedFs::new(&state, &user.id);
@@ -312,7 +313,7 @@ fn refuse_reserved(to: &[String]) -> AppResult<()> {
 /// 大きさ（ルート）。仮想の `attachments/` は、DB の添付を 1 回だけ数える。
 pub(crate) async fn size_root(
     State(state): State<SharedState>,
-    CurrentUser(_user): CurrentUser,
+    CurrentUser(_user): CurrentUser<User>,
 ) -> AppResult<Json<SharedSize>> {
     Ok(Json(size_of(&state, &[]).await?))
 }
@@ -320,7 +321,7 @@ pub(crate) async fn size_root(
 /// フォルダ・ファイル・添付の大きさ。
 pub(crate) async fn size(
     State(state): State<SharedState>,
-    CurrentUser(_user): CurrentUser,
+    CurrentUser(_user): CurrentUser<User>,
     Path(path): Path<String>,
 ) -> AppResult<Json<SharedSize>> {
     Ok(Json(size_of(&state, &segments(&path)).await?))

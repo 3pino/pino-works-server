@@ -8,15 +8,15 @@
 //! (authentication looks at the peer address).
 
 pub mod config;
+pub mod legacy;
 pub mod update;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::routing::get;
 use serde_json::json;
 
@@ -48,26 +48,26 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         data_dir: config.pinohub_dir(),
         dev: config.dev,
     };
-    let identify = (!config.dev).then(|| identify(config));
-    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify).await?;
+    // One identify for every app (one whois cache); none in dev mode
+    let identify = (!config.dev).then(|| {
+        server_kit::auth::tailscale_identify(Arc::new(server_kit::tailscale::Tailscale::new(
+            config.tailscale_socket.clone(),
+        )))
+    });
+    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify.clone()).await?;
 
-    let disnans_config = disnans_server::config::Config::from_env(
-        config.disnans_dir(),
-        config.dev,
-        config.tailscale_socket.clone(),
-    )?;
-    let push: Arc<dyn disnans_server::notify::PushSink> = Arc::new(AppPush::new(&pinohub, "disnans"));
+    let disnans_config =
+        disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
+    let push: Arc<dyn disnans_server::notify::PushSink> =
+        Arc::new(AppPush::new(&pinohub, "disnans"));
     let (disnans_router, disnans) =
-        disnans_server::build_with_push(disnans_config, Some(push)).await?;
+        disnans_server::build_with_push(disnans_config, identify.clone(), Some(push)).await?;
 
-    let offsave_config = offsave_server::config::Config::from_env(
-        config.offsave_dir(),
-        config.dev,
-        config.tailscale_socket.clone(),
-    )?;
+    let offsave_config =
+        offsave_server::config::Config::from_env(config.offsave_dir(), config.dev)?;
     let push: Arc<dyn offsave_server::push::PushSink> = Arc::new(AppPush::new(&pinohub, "offsave"));
     let (offsave_router, offsave) =
-        offsave_server::build_with_push(offsave_config, Some(push)).await?;
+        offsave_server::build_with_push(offsave_config, identify, Some(push)).await?;
     // offsave's app sends its device messages through pinohub when it can (`up`)
     let offsave_up = offsave.clone();
     pinohub.on_up(
@@ -176,28 +176,6 @@ impl offsave_server::push::PushSink for AppPush {
     ) -> offsave_server::push::PushFuture {
         AppPush::send_to_device(self, login_name, device, data, ttl)
     }
-}
-
-/// Who sent a request to pinohub: the headers of Tailscale Serve (from the loopback listener),
-/// else whois, as disnans does.
-fn identify(config: &Config) -> pinohub_server::Identify {
-    let tailscale = Arc::new(server_kit::tailscale::Tailscale::new(
-        config.tailscale_socket.clone(),
-    ));
-    Arc::new(move |addr: SocketAddr, headers: &HeaderMap| {
-        let served = server_kit::serve::serve_profile(addr.ip(), headers);
-        let tailscale = tailscale.clone();
-        Box::pin(async move {
-            let p = match served {
-                Some(p) => Some(p),
-                None => tailscale.whois(addr).await?,
-            };
-            Ok(p.map(|p| pinohub_server::Profile {
-                login_name: p.login_name,
-                display_name: p.display_name,
-            }))
-        })
-    })
 }
 
 impl Apps {

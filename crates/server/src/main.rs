@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use axum::Router;
 use pino_works_server::config::Config;
+use pino_works_server::legacy;
 use pino_works_server::update::{self, RESTART_EXIT_CODE, Restart};
 use pino_works_server::{BoxError, VERSION};
 use tokio::net::TcpListener;
@@ -41,10 +42,18 @@ async fn main() -> Result<(), BoxError> {
         listeners.push((local, "unified, loopback for Tailscale Serve", unified));
     }
     for addr in &config.legacy_disnans {
-        listeners.push((*addr, "legacy disnans", apps.disnans_router.clone()));
+        listeners.push((
+            *addr,
+            "legacy disnans",
+            legacy::note_use(apps.disnans_router.clone(), "legacy disnans"),
+        ));
     }
     for addr in &config.legacy_offsave {
-        listeners.push((*addr, "legacy offsave", apps.offsave_router.clone()));
+        listeners.push((
+            *addr,
+            "legacy offsave",
+            legacy::note_use(apps.offsave_router.clone(), "legacy offsave"),
+        ));
     }
     let mut bound = Vec::new();
     for (addr, label, router) in listeners {

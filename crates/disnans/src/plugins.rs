@@ -55,7 +55,7 @@ pub fn is_valid_id(id: &str) -> bool {
 /// ID の形式が正しくなければ `invalid_plugin_id`。
 pub fn validate_id(id: &str) -> AppResult<()> {
     if !is_valid_id(id) {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_plugin_id",
             "プラグイン ID は英小文字・数字・ハイフンの 2〜32 文字にしてください",
         ));
@@ -90,7 +90,7 @@ pub fn parse_visibility(value: &str) -> AppResult<PluginVisibility> {
     match value.trim() {
         "public" => Ok(PluginVisibility::Public),
         "private" => Ok(PluginVisibility::Private),
-        _ => Err(AppError::bad_request(
+        _ => Err(AppError::bad_request_with(
             "invalid_visibility",
             "visibility は public か private にしてください",
         )),
@@ -115,13 +115,13 @@ impl Package {
     /// ファイルを足す。名前が不正・重複している、合計が上限を超えたときは失敗する。
     pub fn add(&mut self, file_name: &str, data: Vec<u8>) -> AppResult<()> {
         let Some(&name) = FILE_NAMES.iter().find(|n| **n == file_name) else {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "invalid_file_name",
                 format!("配布できないファイルです（{file_name}）。{ALLOWED_FILES_TEXT} だけです"),
             ));
         };
         if self.files.iter().any(|(n, _)| *n == name) {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "duplicate_file",
                 format!("{name} が2つあります"),
             ));
@@ -156,7 +156,7 @@ impl Package {
         visibility: PluginVisibility,
     ) -> AppResult<(PluginInfo, Files)> {
         let Some(manifest) = self.file("manifest.json") else {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "missing_file",
                 "manifest.json がありません",
             ));
@@ -168,7 +168,7 @@ impl Package {
         };
         for name in required {
             if self.file(name).is_none() {
-                return Err(AppError::bad_request(
+                return Err(AppError::bad_request_with(
                     "missing_file",
                     format!("{name} がありません"),
                 ));
@@ -183,7 +183,7 @@ impl Package {
                 PluginKind::Plugin => "プラグイン",
                 PluginKind::Theme => "テーマ",
             };
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "invalid_file_name",
                 format!(
                     "{kind}には {name} を置けません（{} だけです）",
@@ -221,7 +221,7 @@ impl Package {
 
 /// `icon.svg` の中身を確認する（64 KB まで、UTF-8、`<svg` を含む）。
 fn validate_icon_svg(data: &[u8]) -> AppResult<()> {
-    let invalid = |message: String| AppError::bad_request("invalid_icon", message);
+    let invalid = |message: String| AppError::bad_request_with("invalid_icon", message);
     if data.len() > MAX_ICON_BYTES {
         return Err(invalid(format!(
             "icon.svg は {} KB までです",
@@ -287,7 +287,7 @@ struct Manifest {
 }
 
 fn parse_manifest(data: &[u8]) -> AppResult<Manifest> {
-    let invalid = |message: String| AppError::bad_request("invalid_manifest", message);
+    let invalid = |message: String| AppError::bad_request_with("invalid_manifest", message);
     let raw: RawManifest = serde_json::from_slice(data)
         .map_err(|e| invalid(format!("manifest.json を読めません: {e}")))?;
 

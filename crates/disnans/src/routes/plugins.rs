@@ -6,18 +6,19 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use disnans_shared::{Message, PluginInfo, PluginNotify, PluginPostMessage, PluginVisibility};
 
-use crate::auth::CurrentUser;
 use crate::chat;
 use crate::error::{AppError, AppResult};
 use crate::plugins::{self, Package};
 use crate::sessions;
 use crate::state::SharedState;
 use crate::store::plugins as plugin_store;
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
 
 /// みんなのものと、自分だけのもの。
 pub(crate) async fn list(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
 ) -> AppResult<Json<Vec<PluginInfo>>> {
     Ok(Json(
         plugin_store::list_visible(&state.pool, &user.id).await?,
@@ -28,7 +29,7 @@ pub(crate) async fn list(
 /// フィールド `visibility`（`public` / `private`）で範囲を選ぶ。省略すると `public`。
 pub(crate) async fn upload(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     mut multipart: Multipart,
 ) -> AppResult<Json<PluginInfo>> {
     let mut package = Package::default();
@@ -48,7 +49,7 @@ pub(crate) async fn upload(
             .unwrap_or_default()
             .to_owned();
         if plugins::content_type(&file_name).is_none() {
-            return Err(AppError::bad_request(
+            return Err(AppError::bad_request_with(
                 "invalid_file_name",
                 format!(
                     "配布できないファイルです（{file_name}）。{} だけです",
@@ -72,7 +73,7 @@ pub(crate) async fn upload(
 
 pub(crate) async fn remove(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
     plugins::remove(&state, &user, &id).await?;
@@ -83,7 +84,7 @@ pub(crate) async fn remove(
 /// 他の人の自分だけのものは、ないものとして扱う（404）。
 pub(crate) async fn file(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path((id, name)): Path<(String, String)>,
 ) -> AppResult<Response> {
     let not_found = || AppError::not_found("ファイルが見つかりません");
@@ -135,7 +136,7 @@ pub(crate) async fn notify(
 /// プラグインがボットとしてメッセージを投稿する。
 pub(crate) async fn post_message(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Path(id): Path<String>,
     Json(req): Json<PluginPostMessage>,
 ) -> AppResult<Json<Message>> {
@@ -152,7 +153,7 @@ fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return plugins::too_large();
     }
-    AppError::bad_request(
+    AppError::bad_request_with(
         "invalid_upload",
         format!("アップロードを読めませんでした: {err}"),
     )

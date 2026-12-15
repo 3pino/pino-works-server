@@ -7,12 +7,12 @@ use axum::response::{IntoResponse, Response};
 use disnans_shared::{ServerEvent, UpdateMe, User};
 use tokio::io::AsyncWriteExt;
 
-use crate::auth::CurrentUser;
 use crate::avatars;
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
 use crate::store::{prefs, users};
+use server_kit::auth::CurrentUser;
 
 /// 表示名の最大文字数。
 const MAX_DISPLAY_NAME_CHARS: usize = 32;
@@ -20,18 +20,18 @@ const MAX_DISPLAY_NAME_CHARS: usize = 32;
 /// 設定（`/api/me/prefs`）の JSON の最大バイト数。
 pub(crate) const MAX_PREFS_BYTES: usize = 64 * 1024;
 
-pub(crate) async fn me(CurrentUser(user): CurrentUser) -> Json<User> {
+pub(crate) async fn me(CurrentUser(user): CurrentUser<User>) -> Json<User> {
     Json(user)
 }
 
 pub(crate) async fn update_me(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Json(req): Json<UpdateMe>,
 ) -> AppResult<Json<User>> {
     let name = req.display_name.trim();
     if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_display_name",
             format!("表示名は 1〜{MAX_DISPLAY_NAME_CHARS} 文字にしてください"),
         ));
@@ -50,7 +50,7 @@ pub(crate) async fn update_me(
 /// 自分の設定。まだ保存していなければ空のオブジェクト。
 pub(crate) async fn get_prefs(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
 ) -> AppResult<Json<serde_json::Value>> {
     let saved = prefs::get(&state.pool, &user.id).await?;
     // 壊れたものが入っていても、空として扱う（次の保存で直る）
@@ -64,11 +64,11 @@ pub(crate) async fn get_prefs(
 /// 自分の設定をまるごと置き換え、自分のすべての接続（他のデバイス）に `prefs.updated` を送る。
 pub(crate) async fn put_prefs(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Json(value): Json<serde_json::Value>,
 ) -> AppResult<Json<serde_json::Value>> {
     if !value.is_object() {
-        return Err(AppError::bad_request(
+        return Err(AppError::bad_request_with(
             "invalid_prefs",
             "設定は JSON のオブジェクトにしてください",
         ));
@@ -100,7 +100,7 @@ pub(crate) async fn list(State(state): State<SharedState>) -> AppResult<Json<Vec
 /// アバターの設定（multipart、フィールド名 `file`）。一時ファイルに書いてから変換する。
 pub(crate) async fn upload_avatar(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     mut multipart: Multipart,
 ) -> AppResult<Json<User>> {
     while let Some(mut field) = multipart.next_field().await.map_err(bad_multipart)? {
@@ -131,7 +131,7 @@ pub(crate) async fn upload_avatar(
         }
         return Ok(Json(avatars::set(&state, &user, tmp).await?));
     }
-    Err(AppError::bad_request(
+    Err(AppError::bad_request_with(
         "missing_file",
         "フィールド `file` がありません",
     ))
@@ -140,7 +140,7 @@ pub(crate) async fn upload_avatar(
 /// 自分で設定したアバターを消し、Tailscale のプロフィール画像に戻す。
 pub(crate) async fn delete_avatar(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
 ) -> AppResult<Json<User>> {
     Ok(Json(avatars::clear(&state, &user).await?))
 }
@@ -177,7 +177,7 @@ fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return avatars::too_large();
     }
-    AppError::bad_request(
+    AppError::bad_request_with(
         "invalid_upload",
         format!("アップロードを読めませんでした: {err}"),
     )

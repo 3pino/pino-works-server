@@ -37,11 +37,27 @@ disnans v0.2.89・offsave v0.3.12 から、アプリが起動のときに、保�
 
 どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。disnans の CLI だけを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
 
-全員のアプリが移ったら、`PINO_LEGACY_*` を外し、Tailscale Serve の `/dav` を統合に向ける。
+### 旧いアドレスを閉じる条件
+
+旧いアドレス（8080・8090）に来た人は、ログに 1 時間に 1 回まで残る（v0.3.8 から。Tailscale Serve の `/dav` 経由は Tailscale のログイン名、それ以外は送り元の IP）。
+
+```sh
+ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | grep "legacy address still in use"'
+```
+
+次の 3 つがそろったら、`PINO_LEGACY_*`（`scripts/deploy.sh` の service の `Environment=`）を外し、Tailscale Serve の `/dav` を統合に向ける。
+
+1. 使っている人全員の disnans が v0.2.89 以上、offsave が v0.3.12 以上（書き換えの入った版）
+2. 共有で入った人にも、Tailscale の ACL で 8100 を許可している
+3. 上のログが 14 日続けて出ていない（disnans の CLI だけの人も、ここに出る）
 
 ```sh
 tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav
 ```
+
+### serverMove.ts を消す条件
+
+旧いアドレスを閉じたあとも、しばらく開いていなかったデバイスは、起動のときに `serverMove.ts` で移る（新しい URL の `/api/me` だけを見るので、旧いアドレスが閉じていても動く）。旧いアドレスを閉じてから 3 か月たったら、disnans・offsave の `app/src/lib/serverMove.ts` とその呼び出しを消す。それより後に初めて開いたデバイスは、設定で接続先を入れ直す。
 
 ## 3. アプリのリポジトリの片付け（済み）
 

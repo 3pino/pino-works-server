@@ -26,8 +26,6 @@ pub mod routes;
 pub mod sessions;
 pub mod state;
 pub mod store;
-/// The whois of tailscaled (shared with the other apps: server-kit)
-pub use server_kit::tailscale;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod trash;
@@ -37,6 +35,7 @@ pub mod ws;
 use std::sync::Arc;
 
 use axum::Router;
+use server_kit::auth::Identify;
 
 use crate::config::Config;
 use crate::hub::Hub;
@@ -47,15 +46,18 @@ use crate::state::{AppState, SharedState};
 ///
 /// サーバーは `into_make_service_with_connect_info::<SocketAddr>()` で動かすこと
 /// （認証に接続元のアドレスを使う）。
+/// `identify`: who sent a request (the host's whois); not used in dev mode.
 pub async fn build(
     config: Config,
+    identify: Option<Identify>,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
-    build_with_push(config, None).await
+    build_with_push(config, identify, None).await
 }
 
 /// [`build`] と同じ。`push` があれば、通知と既読の位置を pinohub の push にも送る。
 pub async fn build_with_push(
     config: Config,
+    identify: Option<Identify>,
     push: Option<Arc<dyn notify::PushSink>>,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
     std::fs::create_dir_all(config.files_dir())?;
@@ -73,7 +75,7 @@ pub async fn build_with_push(
         notifier = notifier.with_push(sink, pool.clone());
     }
     let notifier = Arc::new(notifier);
-    let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier));
+    let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier, identify));
 
     std::fs::create_dir_all(state.config.shared_dir())?;
     std::fs::create_dir_all(state.config.trash_dir())?;

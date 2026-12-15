@@ -12,16 +12,17 @@ use axum::response::{IntoResponse, Response};
 use disnans_shared::{SharedTrashListing, SharedTrashOp};
 
 use super::shared::entry;
-use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
 use crate::trash;
 use crate::webdav::fs::{SharedFs, rel};
 use crate::webdav::tree::ATTACHMENTS_DIR;
+use disnans_shared::User;
+use server_kit::auth::CurrentUser;
 
 pub(crate) async fn list(
     State(state): State<SharedState>,
-    CurrentUser(_user): CurrentUser,
+    CurrentUser(_user): CurrentUser<User>,
 ) -> AppResult<Json<SharedTrashListing>> {
     Ok(Json(SharedTrashListing {
         entries: trash::list(&state).await?,
@@ -37,7 +38,7 @@ fn segments(path: &str) -> Vec<String> {
 
 pub(crate) async fn ops(
     State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser,
+    CurrentUser(user): CurrentUser<User>,
     Json(op): Json<SharedTrashOp>,
 ) -> AppResult<Response> {
     match op {
@@ -71,7 +72,7 @@ pub(crate) async fn ops(
 
 pub(crate) async fn purge(
     State(state): State<SharedState>,
-    CurrentUser(_user): CurrentUser,
+    CurrentUser(_user): CurrentUser<User>,
     Path(id): Path<String>,
 ) -> AppResult<StatusCode> {
     trash::purge(&state, &id).await?;
