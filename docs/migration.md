@@ -45,6 +45,8 @@ disnans v0.2.89・offsave v0.3.12 から、アプリが起動のときに、保�
 ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | grep "legacy address still in use"'
 ```
 
+2026-12-15 に、次の 3 つがそろったら外すと決めた（確認は済み。そろったら作業する）。
+
 次の 3 つがそろったら、`PINO_LEGACY_*`（`scripts/deploy.sh` の service の `Environment=`）を外し、Tailscale Serve の `/dav` を統合に向ける。
 
 1. 使っている人全員の disnans が v0.2.89 以上、offsave が v0.3.12 以上（書き換えの入った版）
