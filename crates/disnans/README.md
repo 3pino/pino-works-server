@@ -5,7 +5,7 @@ disnans のサーバー（axum + SQLite）。API は disnans の [API](https://g
 ライブラリだけ。pino-works-server が `/disnans` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。
 下の URL は、disnans の中のパス（統合の待ち受けでは `/disnans` を前に付ける。旧い待ち受けではそのまま）。
 
-## 環境変数（disnans だけのもの）
+## 環境変数（Disnans だけのもの）
 
 | 変数 | 既定値 | 内容 |
 |---|---|---|
