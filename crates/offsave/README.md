@@ -1,12 +1,12 @@
 # offsave-server
 
-offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [offsave](https://github.com/3pino/offsave)。
+Offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [Offsave](https://github.com/3pino/offsave)。
 
 ライブラリだけ。pino-works-server が `/offsave` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。データは `<データ>/offsave/`（`offsave.db`）。
 
 ## 友達への通知
 
-イベント（一時解除・連絡の途絶え・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
+イベント（一時解除・連絡の途絶え・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの Pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
 
 ## 全員で 1 つの設定
 
@@ -31,10 +31,10 @@ offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 ## Pinohub 経由のやり取り
 
-デバイスの pinohub がサーバーにつながっているときは、アプリは自分の WebSocket（`/api/ws/device`）を開かずに、同じメッセージを pinohub の `up` で送れる（`src/up.rs`）。デバイスを起こす接続が 1 本で済む。
+デバイスの Pinohub がサーバーにつながっているときは、アプリは自分の WebSocket（`/api/ws/device`）を開かずに、同じメッセージを Pinohub の `up` で送れる（`src/up.rs`）。デバイスを起こす接続が 1 本で済む。
 
-- `up` の `data`: `{"token":"<デバイスのトークン>","msg":<DeviceMsg>}`。認証は WebSocket と同じ（pinohub の接続の Tailscale のユーザーと、デバイスのトークン）
-- 返事（`ServerMsg`）は、pinohub の push で、送ってきたデバイスだけに届く（3 分保持）
+- `up` の `data`: `{"token":"<デバイスのトークン>","msg":<DeviceMsg>}`。認証は WebSocket と同じ（Pinohub の接続の Tailscale のユーザーと、デバイスのトークン）
+- 返事（`ServerMsg`）は、Pinohub の push で、送ってきたデバイスだけに届く（3 分保持）
 - `data` に `ref`（数か文字列）を付けると、その返事に同じ `ref` が付く。ルールの変更で送る方針には付かないので、アプリは、`ref` の合う方針で、送った利用区間が届いたと分かる
 - 友達がルールを変えたときの方針も、最後の 10 分に `up` を送ってきたデバイスへ push で送る（WebSocket でつながっているデバイスには、WebSocket で）
 - 友達のイベントは push で全デバイスに届くので、ハートビートの追いつき（`last_event_id`）は使わない

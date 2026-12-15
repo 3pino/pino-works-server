@@ -24,18 +24,18 @@
 ssh cucum-ubu24 'systemctl --user disable --now pino-works-server.service && systemctl --user enable --now disnans.service offsave.service'
 ```
 
-移行のあとに書かれたデータは、旧いデータの場所には無い。必要なら、止めた状態で `~/pino-works-server/data/disnans` を `~/disnans/data` へ（offsave も同じく）写してから起動する。
+移行のあとに書かれたデータは、旧いデータの場所には無い。必要なら、止めた状態で `~/pino-works-server/data/disnans` を `~/disnans/data` へ（Offsave も同じく）写してから起動する。
 
 ## 2. アプリの接続先（クライアント）
 
-disnans v0.2.89・offsave v0.3.12 から、アプリが起動のときに、保存済みの前の形の URL を統合の URL に書き換える（各アプリの `app/src/lib/serverMove.ts`）。新しい URL の `/api/me` が通ったときだけ書き換え、通らなければ 6 時間あけてやり直す。Tailscale の ACL で、共有で入った人に 8100 を許可していないと、その人は移らない。
+Disnans v0.2.89・Offsave v0.3.12 から、アプリが起動のときに、保存済みの前の形の URL を統合の URL に書き換える（各アプリの `app/src/lib/serverMove.ts`）。新しい URL の `/api/me` が通ったときだけ書き換え、通らなければ 6 時間あけてやり直す。Tailscale の ACL で、共有で入った人に 8100 を許可していないと、その人は移らない。
 
 | アプリ | 今 | 移行後 |
 | --- | --- | --- |
-| disnans | `http://<IP>:8080` | `http://<IP>:8100/disnans` |
-| offsave | `http://<IP>:8090` | `http://<IP>:8100/offsave` |
+| Disnans | `http://<IP>:8080` | `http://<IP>:8100/disnans` |
+| Offsave | `http://<IP>:8090` | `http://<IP>:8100/offsave` |
 
-どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。disnans の CLI だけを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
+どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。Disnans の CLI だけを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
 
 ### 旧いアドレスを閉じる条件
 
@@ -49,9 +49,9 @@ ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | gre
 
 次の 3 つがそろったら、`PINO_LEGACY_*`（`scripts/deploy.sh` の service の `Environment=`）を外し、Tailscale Serve の `/dav` を統合に向ける。
 
-1. 使っている人全員の disnans が v0.2.89 以上、offsave が v0.3.12 以上（書き換えの入った版）
+1. 使っている人全員の Disnans が v0.2.89 以上、Offsave が v0.3.12 以上（書き換えの入った版）
 2. 共有で入った人にも、Tailscale の ACL で 8100 を許可している
-3. 上のログが 14 日続けて出ていない（disnans の CLI だけの人も、ここに出る）
+3. 上のログが 14 日続けて出ていない（Disnans の CLI だけの人も、ここに出る）
 
 ```sh
 tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav
@@ -64,4 +64,4 @@ tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/
 ## 3. アプリのリポジトリの片付け（済み）
 
 - disnans・offsave から `crates/server` とサーバーのリリースを消した（disnans v0.2.89・offsave v0.3.12）
-- disnans の CLI の結合テストは、このリポジトリの `crates/disnans` を git（タグ）で読む。Android の通話の相互接続試験は、このリポジトリのリリースのバイナリを使う
+- Disnans の CLI の結合テストは、このリポジトリの `crates/disnans` を git（タグ）で読む。Android の通話の相互接続試験は、このリポジトリのリリースのバイナリを使う

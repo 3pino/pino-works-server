@@ -1,9 +1,9 @@
 # disnans-server
 
-disnans のサーバー（axum + SQLite）。API は disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
+Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
 
 ライブラリだけ。pino-works-server が `/disnans` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。
-下の URL は、disnans の中のパス（統合の待ち受けでは `/disnans` を前に付ける。旧い待ち受けではそのまま）。
+下の URL は、Disnans の中のパス（統合の待ち受けでは `/disnans` を前に付ける。旧い待ち受けではそのまま）。
 
 ## 環境変数（Disnans だけのもの）
 
@@ -129,11 +129,11 @@ cargo test -p disnans-server
 - 取る時: ホストの自動更新で入れ替える直前、と、前回から 24 時間たったとき（起動の数分後から 10 分ごとに確認）。
 - 残す数: 20 組。古い組の DB とフォルダは消す。
 - 含まないもの: 一時ファイル（`.disnans-tmp-*`）。アバターとプラグインも含む（どちらも書き換えず、一時ファイルから差し替える）。
-- 注意: 外から（エディタなどで）直接ファイルの中身を書き換えると、バックアップも変わる。disnans の経路で書けば安全。
+- 注意: 外から（エディタなどで）直接ファイルの中身を書き換えると、バックアップも変わる。Disnans の経路で書けば安全。
 
 ## 自動更新
 
-ホスト（pino-works-server）が行う。詳しくはホストの [README](../../README.md)。disnans に関わるのは次の 2 つ。
+ホスト（pino-works-server）が行う。詳しくはホストの [README](../../README.md)。Disnans に関わるのは次の 2 つ。
 
 - 入れ替える直前に、上のバックアップを取る（`DISNANS_BACKUP=0` なら取らない）。
 - 入れ替えたら、WebSocket の接続を閉じる。**通話は再起動で一瞬切れる**。通話中でも入れ替える（ユーザーの決定）。再起動は数秒程度。

@@ -6,8 +6,8 @@
 | --- | --- |
 | `crates/server` | `pino-works-server`（バイナリ）。設定・待ち受け・自動更新・`/api/health`。各アプリを名前の下に載せる |
 | `crates/kit` | `server-kit`（ライブラリ）。アプリどうしで共通の部分: 利用者の特定（tailscaled の whois、Tailscale Serve のヘッダー、開発用の `X-Dev-User`。`auth`）、エラーの応答（`AppError`）、DB を開く（`db::open`）、試験用の待ち受け（`testing`） |
-| `crates/disnans` | `disnans-server`（ライブラリ）。disnans の API・WebDAV・DB |
-| `crates/offsave` | `offsave-server`（ライブラリ）。offsave の API・DB |
+| `crates/disnans` | `disnans-server`（ライブラリ）。Disnans の API・WebDAV・DB |
+| `crates/offsave` | `offsave-server`（ライブラリ）。Offsave の API・DB |
 | `crates/pinohub` | `pinohub-server`（ライブラリ）。デバイスへの配達（push）と、クリップボード・ファイルの共有。ほかのアプリは `Pinohub::send` でデバイスに送る |
 
 アプリとクライアントが共有する型は、アプリのリポジトリの crate を、タグで固定して読む（`Cargo.toml` の `[workspace.dependencies]`）。
