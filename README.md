@@ -34,9 +34,9 @@
 
 | 変数 | 既定値 | 内容 |
 | --- | --- | --- |
-| `PINO_BIND` | `127.0.0.1:8100` | 統合の待ち受け（`/disnans/…`・`/offsave/…`・`/pinohub/…`・`/api/health`）。本番では Tailscale の IP |
+| `PINO_BIND` | `127.0.0.1:8100` | 統合の待ち受け（`/pinohub/…`・`/disnans/…`・`/offsave/…`・`/api/health`）。本番では Tailscale の IP |
 | `PINO_LOCAL_BIND` | なし | ループバックの待ち受け（例 `127.0.0.1:8100`。中身は `PINO_BIND` と同じ）。Tailscale Serve 用。ループバック以外は起動時に拒否 |
-| `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `disnans/`・`offsave/`・`pinohub/` を作る |
+| `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `pinohub/`・`disnans/`・`offsave/` を作る |
 | `PINO_DEV` | なし | `1` で開発モード（whois を使わない。`X-Dev-User` か `?dev_user=` でユーザーを決める） |
 | `PINO_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock`（なければ snap 版の `/var/snap/tailscale/common/socket/tailscaled.sock`） | tailscaled の LocalAPI のソケット |
 | `PINO_AUTO_UPDATE` | なし | `1` で自動更新（下記。Linux x86_64 だけ） |
