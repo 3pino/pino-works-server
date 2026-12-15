@@ -163,7 +163,7 @@ impl Calls {
         }
     }
 
-    /// 参加中であることの印（call.alive）。送信者の最終生存時刻を更新するだけで、ほかへは配らない。
+    /// 参加中であることの印（call.alive）。送信者の最終生存時刻を更新するだけで、他へは配らない。
     pub fn alive(&self, actor: &Actor<'_>) -> AppResult<()> {
         let conn = require_conn(actor)?;
         let mut members = self.lock();
@@ -245,7 +245,7 @@ impl Calls {
         Ok(())
     }
 
-    /// 参加者から、ほかの参加者全員へ中継する（保存しない）。
+    /// 参加者から、他の参加者全員へ中継する（保存しない）。
     pub fn emit(
         &self,
         hub: &Hub,

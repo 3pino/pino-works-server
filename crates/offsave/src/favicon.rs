@@ -6,7 +6,7 @@
 //! - 名前を引いたアドレスが 1 つでも公開されていないもの（ループバック・プライベート・Tailscale の CGNAT など）なら取らない
 //! - 引いたアドレスに接続を固定する（取る直前と接続のあいだに、別のアドレスに差し替えられないように）
 //! - リダイレクトは自分で最大 3 回までたどり、行き先も同じ確認をする
-//! - 画像と確かめられた（先頭のバイト列）ものだけ受け取る。SVG は受け取らない。大きさは 128KB まで
+//! - 画像と確認できた（先頭のバイト列）ものだけ受け取る。SVG は受け取らない。大きさは 128KB まで
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::OnceLock;
@@ -150,7 +150,7 @@ async fn resolve_public(host: &str) -> Option<SocketAddr> {
     addrs.first().copied()
 }
 
-/// 1 つの URL を取る（リダイレクトは、行き先も確かめながら自分でたどる）。取れた最終の URL と本文を返す。
+/// 1 つの URL を取る（リダイレクトは、行き先も確認しながら自分でたどる）。取れた最終の URL と本文を返す。
 async fn get(mut url: Url, limit: usize) -> Option<(Url, Vec<u8>)> {
     for _ in 0..=MAX_REDIRECTS {
         let host = match url.host()? {

@@ -79,8 +79,8 @@ pub(crate) async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 配布されたファイル。クライアントは `?v=<hash>` を付けて取るので、キャッシュは毎回確かめさせる。
-/// ほかの人の自分だけのものは、ないものとして扱う（404）。
+/// 配布されたファイル。クライアントは `?v=<hash>` を付けて取るので、キャッシュは毎回確認させる。
+/// 他の人の自分だけのものは、ないものとして扱う（404）。
 pub(crate) async fn file(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser,

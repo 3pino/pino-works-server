@@ -192,7 +192,7 @@ async fn has_unfinished(pool: &SqlitePool) -> sqlx::Result<bool> {
 async fn settle(state: &SharedState) -> AppResult<()> {
     if has_unfinished(&state.pool).await? {
         let _guard = state.write_lock().await;
-        // ロックを待つ間に、別の操作が終わっているかもしれないので、改めて確かめる
+        // ロックを待つ間に、別の操作が終わっているかもしれないので、改めて確認する
         if has_unfinished(&state.pool).await? {
             reconcile(state).await?;
         }
@@ -685,7 +685,7 @@ async fn recover_shared(state: &SharedState, row: &Row) -> Result<(), RecoverErr
             tracing::info!(trash = %row.id, "復元の途中の項目を完了しました");
         }
         (PURGING, _, _) => finish_purge(state, row).await?,
-        // 元にも trash にも無い、両方にある、ほかの状態: 決められないので消さない
+        // 元にも trash にも無い、両方にある、他の状態: 決められないので消さない
         _ => {
             return Err(RecoverError::Stuck(format!(
                 "状態 {} で、項目（trash: {item_here}, 元: {orig_here}）が一つに決まりません",
@@ -789,7 +789,7 @@ async fn recover_attachment(state: &SharedState, row: &Row) -> Result<(), Recove
 //
 // 名前は `<ULID 26 文字>--<元の名前>`（同じ名前が複数あっても、ID で区別できる。ID は時刻で始まる部分が
 // 同じことが多いので、先頭の数文字は使わない）。名前が 255 バイトを超えるときは、元の名前を切り詰めるが、
-// 拡張子（16 バイト以下）は残す。どの行の名前かは、先頭の ID で行を引き、名前が一致するかを確かめて決める。
+// 拡張子（16 バイト以下）は残す。どの行の名前かは、先頭の ID で行を引き、名前が一致するかを確認して決める。
 
 /// 仮想の名前（共有フォルダのルート直下）。
 pub const NAMESPACE: &str = ".trash";

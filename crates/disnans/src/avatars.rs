@@ -19,7 +19,7 @@ use crate::store::users;
 /// アップロードできる画像の大きさの上限（変換前）。
 pub const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 
-/// ファイル ID の形式（ULID）。パスに使うので厳密に確かめる。
+/// ファイル ID の形式（ULID）。パスに使うので厳密に確認する。
 pub fn is_valid_file_id(id: &str) -> bool {
     id.len() == 26
         && id

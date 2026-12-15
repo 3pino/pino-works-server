@@ -66,7 +66,7 @@ fn rewrite_line<E>(
                 Some(k) if k > 0 => i = i + 1 + k + 1,
                 _ => i += 1,
             },
-            // `<code>…</code>` の中は読まない（core の html と同じ）。ほかのタグは中身を読む（書式の中のパスも同じ）
+            // `<code>…</code>` の中は読まない（core の html と同じ）。他のタグは中身を読む（書式の中のパスも同じ）
             b'<' => match html_code_end(line, i) {
                 Some(end) => i = end,
                 None => i += 1,
@@ -513,7 +513,7 @@ pub async fn to_stored(
             (None, true) => {
                 return Err(AppError::bad_request(
                     "invalid_link",
-                    format!("リンク先の添付が見つかりません（[[{name}]]）。添付の名前を確かめてください"),
+                    format!("リンク先の添付が見つかりません（[[{name}]]）。添付の名前を確認してください"),
                 ));
             }
         }

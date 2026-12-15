@@ -289,7 +289,7 @@ mod tests {
 
         assert!(!dst.join(".disnans-tmp-1").exists());
         assert_eq!(std::fs::read(dst.join("sub/b.txt")).unwrap(), b"b");
-        // テスト内で直接書き換え、両方に反映されることで同じ実体（ハードリンク）と確かめる。
+        // テスト内で直接書き換え、両方に反映されることで同じ実体（ハードリンク）と確認する。
         std::fs::write(src.join("a.txt"), b"linked").unwrap();
         assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"linked");
         std::fs::write(src.join("a.txt"), b"old").unwrap();

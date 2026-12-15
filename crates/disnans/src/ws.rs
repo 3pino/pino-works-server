@@ -49,7 +49,7 @@ async fn replay_recent(state: &SharedState, user: &User, conn: ConnId) {
     }
 }
 
-/// 通知の元のメッセージを、もう既読かどうか（既読の位置がそれ以降なら既読）。確かめられなければ既読扱いにして送らない。
+/// 通知の元のメッセージを、もう既読かどうか（既読の位置がそれ以降なら既読）。確認できなければ既読扱いにして送らない。
 async fn is_read(state: &SharedState, user: &User, n: &Notification) -> bool {
     let Some(message_id) = &n.message_id else {
         return false;

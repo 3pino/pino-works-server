@@ -78,7 +78,7 @@ pub async fn update(state: &AppState, id: &str, req: UpdateSession) -> AppResult
             StatusCode::CONFLICT,
             "version_conflict",
             format!(
-                "ほかの人が先に更新しました（現在の version は {}）",
+                "他の人が先に更新しました（現在の version は {}）",
                 row.version
             ),
         ));
@@ -174,7 +174,7 @@ pub fn emit_plugin(
     Ok(())
 }
 
-/// イベントの名前と payload の大きさを確かめる。
+/// イベントの名前と payload の大きさを確認する。
 fn validate_event(name: &str, payload: &serde_json::Value) -> AppResult<()> {
     if name.is_empty() || name.chars().count() > MAX_EVENT_NAME_CHARS {
         return Err(AppError::bad_request(

@@ -101,7 +101,7 @@ pub async fn backfill(pool: &SqlitePool) -> sqlx::Result<usize> {
     Ok(count)
 }
 
-/// 書き直す計画: 生きている添付のうち、禁止の文字を含む名前を `clean` で直し、ほかと重ならない名前にする。
+/// 書き直す計画: 生きている添付のうち、禁止の文字を含む名前を `clean` で直し、他と重ならない名前にする。
 /// 戻り値は (ID, 新しい名前, 新しいキー)。直す必要がなければ空。
 pub async fn plan_cleanup(pool: &SqlitePool) -> sqlx::Result<Vec<(String, String, String)>> {
     let rows: Vec<(String, String)> = sqlx::query_as(

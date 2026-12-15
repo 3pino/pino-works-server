@@ -144,7 +144,7 @@ async fn trash_delete(state: &SharedState, rel: &[String]) -> TrashRequest {
     }
 }
 
-/// `/dav` 以下のルーター。ほかの `/api` と同じく、利用者を特定してから通す。
+/// `/dav` 以下のルーター。他の `/api` と同じく、利用者を特定してから通す。
 pub fn router(state: SharedState) -> Router<SharedState> {
     // ロックの表は全員で共有する（MemLs は複製しても中身は同じ表を指す）
     let locks = *MemLs::new();

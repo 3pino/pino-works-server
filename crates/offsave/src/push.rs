@@ -1,4 +1,4 @@
-//! pinohub の push への口。友達へのイベントを、ユーザーのデバイスの pinohub に渡す（Google の FCM の代わり）。
+//! pinohub の push 送信インターフェース。友達へのイベントを、ユーザーのデバイスの pinohub に渡す（Google の FCM の代わり）。
 //!
 //! 今は 2 つの経路に同時に送る。
 //!
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 pub type PushFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// pinohub の push への口（ホストが pinohub の `Pinohub::send` につなぐ）。
+/// pinohub の push 送信トレイト（ホストが pinohub の `Pinohub::send` につなぐ）。
 /// ログイン名のユーザーのすべてのデバイスに、`data` を `ttl` の間だけ保持して送る。
 pub trait PushSink: Send + Sync {
     fn send(&self, login_name: String, data: Value, ttl: Duration) -> PushFuture;

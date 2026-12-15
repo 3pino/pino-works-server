@@ -51,7 +51,7 @@ impl Hub {
         Self::default()
     }
 
-    /// 接続を登録する。`first` は、ほかのどのイベントよりも先に届けたいイベント（`hello`）。
+    /// 接続を登録する。`first` は、他のどのイベントよりも先に届けたいイベント（`hello`）。
     pub fn register(
         &self,
         user_id: &str,
@@ -82,7 +82,7 @@ impl Hub {
         self.lock().remove(&id);
     }
 
-    /// すべての接続を外す。送信の口が閉じ、書き込みのタスクが終わって WebSocket の close を送る（再起動の前に使う）。
+    /// すべての接続を外す。送信チャネルが閉じ、書き込みのタスクが終わって WebSocket の close を送る（再起動の前に使う）。
     pub fn close_all(&self) {
         self.lock().clear();
     }

@@ -99,14 +99,14 @@ pub trait Notifier: Send + Sync {
     /// 1人のユーザーの、1つのデバイス（IP アドレス）だけに通知を送る（サンプル通知用）。
     fn notify_device(&self, user_id: &str, ip: IpAddr, notification: &Notification);
 
-    /// 接続し直したユーザーに再送する、直近の通知（古い順）。既読かどうかは呼び出し側で確かめる。
+    /// 接続し直したユーザーに再送する、直近の通知（古い順）。既読かどうかは呼び出し側で確認する。
     fn recent(&self, user_id: &str) -> Vec<Notification>;
 
     /// 1人のユーザーの既読の位置が進んだ（表示中の通知を消すため、push で知らせる。WebSocket には別に流れる）。
     fn read(&self, _user_id: &str, _last_read_id: &str) {}
 }
 
-/// push の送り先（口と、ユーザー ID からログイン名を引く DB）。
+/// push の送り先（`PushSink` と、ユーザー ID からログイン名を引く DB）。
 struct PushTarget {
     sink: Arc<dyn PushSink>,
     pool: SqlitePool,
@@ -434,14 +434,14 @@ mod tests {
     fn notifies_reply_target_unless_self_or_already_notified() {
         let users = [user("A", "alice"), user("B", "bob"), user("C", "carol")];
         let msg = message("A", "了解");
-        // メインチャットなので、返信先（B）のほかに C にも一般の通知が届く
+        // メインチャットなので、返信先（B）の他に C にも一般の通知が届く
         let p = plan(&msg, &users, Some("B"), Sender::User);
         let targets: Vec<_> = p
             .iter()
             .map(|(u, n)| (u.as_str(), n.title.as_str()))
             .collect();
         assert_eq!(targets, vec![("B", "alice replied to you"), ("C", "alice")]);
-        // 自分への返信でも、本人には送らない（ほかの人には届く）
+        // 自分への返信でも、本人には送らない（他の人には届く）
         let p = plan(&msg, &users, Some("A"), Sender::User);
         assert!(p.iter().all(|(u, _)| u != "A"));
         assert_eq!(p.len(), 2);

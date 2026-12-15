@@ -156,7 +156,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
             Err(DeviceError::OtherUser) => {
                 let _ = sink
                     .send(text(&ServerMsg::Error {
-                        message: "このデバイスの ID は、ほかの利用者のものです",
+                        message: "このデバイスの ID は、他の利用者のものです",
                     }))
                     .await;
                 return;

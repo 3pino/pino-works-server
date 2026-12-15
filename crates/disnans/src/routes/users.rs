@@ -61,7 +61,7 @@ pub(crate) async fn get_prefs(
     Ok(Json(value))
 }
 
-/// 自分の設定をまるごと置き換え、自分のすべての接続（ほかのデバイス）に `prefs.updated` を送る。
+/// 自分の設定をまるごと置き換え、自分のすべての接続（他のデバイス）に `prefs.updated` を送る。
 pub(crate) async fn put_prefs(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser,

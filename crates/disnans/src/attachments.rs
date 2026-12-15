@@ -74,7 +74,7 @@ async fn process(
     result
 }
 
-/// 空いている別名を、DB で確かめながら選ぶ。
+/// 空いている別名を、DB で確認しながら選ぶ。
 async fn free_name(pool: &SqlitePool, base: &str) -> sqlx::Result<String> {
     let mut candidate = base.to_owned();
     let mut n = 2usize;
@@ -334,7 +334,7 @@ pub async fn discard(state: &SharedState, user_id: &str, id: &str) -> AppResult<
             .filter(|r| r.deleted_at.is_none())
             .ok_or_else(not_found)?;
         if current.uploader_id != user_id {
-            return Err(AppError::forbidden("ほかの人のファイルは消せません"));
+            return Err(AppError::forbidden("他の人のファイルは消せません"));
         }
         if current.message_id.is_some() || current.library {
             return Err(AppError::forbidden(

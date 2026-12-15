@@ -195,7 +195,7 @@ pub async fn claim(
     Ok(None)
 }
 
-/// 本文が `id` を参照している、ほかのメッセージ（古い順に最初の一件）。`exclude` は数えない。
+/// 本文が `id` を参照している、他のメッセージ（古い順に最初の一件）。`exclude` は数えない。
 pub async fn referencing_message(
     conn: &mut SqliteConnection,
     id: &str,
@@ -216,7 +216,7 @@ pub async fn referencing_message(
 
 /// 本文から外れた添付（`message` の本文からリンクが消えた、またはメッセージが消えた）の後始末。
 pub enum Unlinked {
-    /// ほかの本文にまだある。紐付けを移した（または変わらない）。
+    /// 他の本文にまだある。紐付けを移した（または変わらない）。
     Moved,
     /// どの本文にも無い。投稿されていた生きた添付は `attachments/` に残した（`library`）。
     Kept,

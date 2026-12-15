@@ -280,7 +280,7 @@ impl SharedFs {
             .broadcast(&ServerEvent::FilesChanged { path: rel(segs) });
     }
 
-    /// 実際のファイルの場所。区切りごとに名前を確かめ、リンクがあれば拒否する。
+    /// 実際のファイルの場所。区切りごとに名前を確認し、リンクがあれば拒否する。
     /// 書き込みなら拒否は 403（`write`）、読み取りなら 404（存在を隠す）。
     pub(crate) fn real_path(&self, segs: &[String], write: bool) -> FsResult<PathBuf> {
         let refuse = if write {
@@ -303,7 +303,7 @@ impl SharedFs {
         Ok(p)
     }
 
-    /// 新しいフォルダ・ファイルの場所（名前と親のフォルダだけ確かめる。既にあるかは作成側で決まる）。
+    /// 新しいフォルダ・ファイルの場所（名前と親のフォルダだけ確認する。既にあるかは作成側で決まる）。
     fn new_target(&self, segs: &[String]) -> FsResult<(PathBuf, PathBuf)> {
         let (name, parent_segs) = segs.split_last().ok_or(FsError::Forbidden)?;
         if !valid_name(name) {
@@ -318,7 +318,7 @@ impl SharedFs {
         Ok((target, parent))
     }
 
-    /// 書き込み先（名前・親のフォルダ・リンクでないこと・フォルダでないこと）を確かめる。
+    /// 書き込み先（名前・親のフォルダ・リンクでないこと・フォルダでないこと）を確認する。
     fn writable_target(&self, segs: &[String]) -> FsResult<(PathBuf, PathBuf)> {
         let (target, parent) = self.new_target(segs)?;
         if let Ok(m) = std::fs::symlink_metadata(&target)
@@ -702,7 +702,7 @@ impl SharedFs {
     /// `attachments/` と共有フォルダの間は動かせない（コピーする）。
     /// `overwrite` が false で同名のものがあれば `Exists`。
     pub async fn rename(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
-        // ゴミ箱の項目は、元の場所へだけ戻せる（ほかの場所への移動は拒否）
+        // ゴミ箱の項目は、元の場所へだけ戻せる（他の場所への移動は拒否）
         if let Area::Trash(rest) = self.area_of(from).await {
             return self.restore_from_trash(&rest, to).await;
         }
@@ -740,7 +740,7 @@ impl SharedFs {
                     }
                     dst
                 };
-                // 同名があれば失敗する（上書きは overwrite のファイルだけ）。確かめと移動は一度に行う
+                // 同名があれば失敗する（上書きは overwrite のファイルだけ）。確認と移動は一度に行う
                 if src_meta.is_dir() || !overwrite {
                     crate::noreplace::rename_no_replace(&src, &dst).map_err(|e| io_err(&e))?;
                 } else {
@@ -755,7 +755,7 @@ impl SharedFs {
         }
     }
 
-    /// ゴミ箱の項目を、元の場所（`original_path`）へ戻す。ほかの場所は 403。
+    /// ゴミ箱の項目を、元の場所（`original_path`）へ戻す。他の場所は 403。
     async fn restore_from_trash(&self, rest: &[String], to: &[String]) -> FsResult<()> {
         let [alias] = rest else {
             return Err(FsError::Forbidden);

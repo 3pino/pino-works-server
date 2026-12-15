@@ -465,7 +465,7 @@ impl RuleInput {
     }
 }
 
-/// 1 つのアプリ・サイトは、1 つのルールにしか入れられない。`rule` の対象が、同じ人のほかのルールと重なっていないかを確かめる。
+/// 1 つのアプリ・サイトは、1 つのルールにしか入れられない。`rule` の対象が、同じ人の他のルールと重なっていないかを確認する。
 async fn check_targets_free(state: &SharedState, owner_id: &str, rule: &Rule) -> AppResult<()> {
     for other in rules::list(&state.pool, owner_id).await? {
         if other.rule.id == rule.id {
@@ -701,7 +701,7 @@ async fn list_pause_apps(State(state): State<SharedState>) -> AppResult<Json<Vec
     Ok(Json(pause_apps::list(&state.pool).await?))
 }
 
-/// 全員で 1 つの設定。ほかのアプリ（Widfull など）が読むための入口。形は README の「全員で 1 つの設定」。
+/// 全員で 1 つの設定。他のアプリ（Widfull など）が読むための API。形は README の「全員で 1 つの設定」。
 #[derive(Serialize)]
 struct SharedSettings {
     pause_apps: Vec<String>,

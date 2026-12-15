@@ -104,7 +104,7 @@ pub fn plugin_dir(config: &Config, id: &str) -> PathBuf {
 /// (ファイル名, 中身) の一覧。
 type Files = Vec<(&'static str, Vec<u8>)>;
 
-/// アップロードされたファイル一式。名前は `FILE_NAMES` のどれか（`add` で確かめる）。
+/// アップロードされたファイル一式。名前は `FILE_NAMES` のどれか（`add` で確認する）。
 #[derive(Default)]
 pub struct Package {
     files: Files,
@@ -137,7 +137,7 @@ impl Package {
         Ok(())
     }
 
-    /// あと何バイト足せるか（読み込み中に上限を確かめるのに使う）。
+    /// あと何バイト足せるか（読み込み中に上限を確認するのに使う）。
     pub fn remaining(&self) -> usize {
         MAX_PLUGIN_PACKAGE_BYTES - self.total
     }
@@ -149,7 +149,7 @@ impl Package {
             .map(|(_, d)| d.as_slice())
     }
 
-    /// manifest と、種類ごとの必須のファイル・置けないファイルを確かめ、`PluginInfo` を組み立てる。
+    /// manifest と、種類ごとの必須のファイル・置けないファイルを確認し、`PluginInfo` を組み立てる。
     fn into_info(
         mut self,
         user: &User,
@@ -219,7 +219,7 @@ impl Package {
     }
 }
 
-/// `icon.svg` の中身を確かめる（64 KB まで、UTF-8、`<svg` を含む）。
+/// `icon.svg` の中身を確認する（64 KB まで、UTF-8、`<svg` を含む）。
 fn validate_icon_svg(data: &[u8]) -> AppResult<()> {
     let invalid = |message: String| AppError::bad_request("invalid_icon", message);
     if data.len() > MAX_ICON_BYTES {
@@ -357,8 +357,8 @@ fn hash(files: &[(&str, Vec<u8>)]) -> String {
 
 /// 配布・更新する。ファイルは一時ディレクトリに書いてから入れ替え、途中で失敗しても前のものが残るようにする。
 ///
-/// 同じ ID のものがあれば上書きする。ただし、ほかの人の自分だけのものは上書きできない（`409 plugin_id_taken`）。
-/// 範囲は配布し直すたびに選び直せる（みんなのものを自分だけにすると、ほかの人からは削除されたように見える）。
+/// 同じ ID のものがあれば上書きする。ただし、他の人の自分だけのものは上書きできない（`409 plugin_id_taken`）。
+/// 範囲は配布し直すたびに選び直せる（みんなのものを自分だけにすると、他の人からは削除されたように見える）。
 pub async fn install(
     state: &AppState,
     user: &User,
@@ -401,7 +401,7 @@ pub async fn install(
             StatusCode::CONFLICT,
             "plugin_id_taken",
             format!(
-                "ID「{}」はほかの人が使っています。manifest.json の id を変えてください",
+                "ID「{}」は他の人が使っています。manifest.json の id を変えてください",
                 info.id
             ),
         ));
@@ -434,7 +434,7 @@ pub async fn install(
         PluginVisibility::Public => state.hub.broadcast(&updated),
         PluginVisibility::Private => {
             state.hub.send_to_user(&user.id, &updated);
-            // みんなのものを自分だけにしたら、ほかの人からは消える
+            // みんなのものを自分だけにしたら、他の人からは消える
             if prev.is_some_and(|p| p.visibility == PluginVisibility::Public) {
                 state.hub.broadcast_except_user(
                     &ServerEvent::PluginRemoved {
@@ -448,7 +448,7 @@ pub async fn install(
     Ok(info)
 }
 
-/// 削除する。セッションとカードは残す。自分だけのものは持ち主だけが消せる（ほかの人には 404）。
+/// 削除する。セッションとカードは残す。自分だけのものは持ち主だけが消せる（他の人には 404）。
 pub async fn remove(state: &AppState, user: &User, id: &str) -> AppResult<()> {
     validate_id(id)?;
     let _guard = state.write_lock().await;

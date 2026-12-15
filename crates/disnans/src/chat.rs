@@ -231,7 +231,7 @@ pub async fn edit_message(
     Ok(())
 }
 
-/// メッセージを消す。本文だけが参照していた添付も消す（ほかの本文が参照していれば残す）。
+/// メッセージを消す。本文だけが参照していた添付も消す（他の本文が参照していれば残す）。
 pub async fn delete_message(
     state: &AppState,
     actor: &Actor<'_>,

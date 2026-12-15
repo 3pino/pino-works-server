@@ -75,10 +75,10 @@ pub async fn dedupe_targets(pool: &SqlitePool) -> Result<usize, sqlx::Error> {
             }
             changed += 1;
             if targets.is_empty() {
-                tracing::warn!(rule = %rule.id, "対象がすべてほかのルールと重なっていたので、ルールを削除します");
+                tracing::warn!(rule = %rule.id, "対象がすべて他のルールと重なっていたので、ルールを削除します");
                 delete(pool, &rule.id).await?;
             } else {
-                tracing::warn!(rule = %rule.id, "ほかのルールと重なっていた対象を外しました");
+                tracing::warn!(rule = %rule.id, "他のルールと重なっていた対象を外しました");
                 rule.targets = targets;
                 update(pool, &rule.id, &rule).await?;
             }
