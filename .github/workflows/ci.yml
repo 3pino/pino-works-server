@@ -21,6 +21,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
+      # disnans makes the first-page thumbnail of a PDF with pdftoppm (the tests skip it without poppler)
+      - run: sudo apt-get install -y poppler-utils
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 

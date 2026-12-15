@@ -11,8 +11,8 @@
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use dav_server::fs::{DavFile, FsError, OpenOptions};
 use disnans_shared::{SharedEntry, SharedKind, SharedListing, SharedOp, SharedSize};
@@ -21,6 +21,7 @@ use futures_util::StreamExt;
 use super::files;
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
+use crate::pdf_thumb;
 use crate::state::SharedState;
 use crate::webdav::fs::{Listed, SharedFs, rel};
 use crate::webdav::tree::ATTACHMENTS_DIR;
@@ -107,11 +108,22 @@ pub(crate) async fn list_root(
     Ok(Json(listing(&fs, &[]).await?))
 }
 
-/// フォルダなら一覧、ファイルなら中身。
+/// `GET /api/shared/{パス}` のクエリ。
+#[derive(serde::Deserialize)]
+pub(crate) struct GetQuery {
+    /// あれば、中身の代わりに、PDF の 1 ページ目のサムネイル（WebP）。PDF でない・作れないなら 404。
+    thumb: Option<String>,
+}
+
+/// PDF のサムネイルを同時に作る数（一覧を開いた直後に、まとめて作らないように）。
+static PDF_THUMB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+/// フォルダなら一覧、ファイルなら中身（`?thumb=1` なら、PDF のサムネイル）。
 pub(crate) async fn get(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser,
     Path(path): Path<String>,
+    Query(query): Query<GetQuery>,
     req: Request,
 ) -> AppResult<Response> {
     let fs = SharedFs::new(&state, &user.id);
@@ -121,6 +133,16 @@ pub(crate) async fn get(
         return Ok(Json(listing(&fs, &segs).await?).into_response());
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
+    if query.thumb.is_some() {
+        return pdf_thumb(
+            &state,
+            target.path,
+            found.meta.modified_ms(),
+            found.meta.len,
+            req,
+        )
+        .await;
+    }
     let (mime, disposition) = match &target.mime {
         Some(m) => (m.clone(), files::content_disposition(m, &found.name)),
         None => {
@@ -129,6 +151,51 @@ pub(crate) async fn get(
         }
     };
     files::serve(target.path, &mime, disposition, req).await
+}
+
+/// PDF の 1 ページ目のサムネイル。置き場（`thumbs/`）に無ければ作る（ファイルが変わると置き場の名前も変わる）。
+async fn pdf_thumb(
+    state: &SharedState,
+    real: std::path::PathBuf,
+    modified_ms: i64,
+    size: u64,
+    req: Request,
+) -> AppResult<Response> {
+    let dir = state.config.thumbs_dir();
+    let cache = pdf_thumb::cache_path(&dir, &real, modified_ms, size);
+    if !tokio::fs::try_exists(&cache).await? {
+        let _slot = PDF_THUMB_SLOTS
+            .acquire()
+            .await
+            .map_err(AppError::internal)?;
+        // 待っている間に、同じファイルの分を他の要求が作っていることがある
+        if !tokio::fs::try_exists(&cache).await? {
+            let scratch = state.config.tmp_dir();
+            let (src, dest) = (real.clone(), cache.clone());
+            let made = tokio::task::spawn_blocking(move || {
+                if !pdf_thumb::is_pdf(&src) {
+                    return Err("PDF ではありません".to_owned());
+                }
+                pdf_thumb::render(&src, &dest, &scratch)?;
+                pdf_thumb::remove_stale(&dir, &src, &dest);
+                Ok(())
+            })
+            .await
+            .map_err(AppError::internal)?;
+            if let Err(err) = made {
+                tracing::debug!("PDF のサムネイルを作れませんでした: {err}");
+                return Err(AppError::not_found("サムネイルを作れません"));
+            }
+        }
+    }
+    let mut res =
+        files::serve(cache, "image/webp", HeaderValue::from_static("inline"), req).await?;
+    // URL はファイルで決まる（中身では決まらない）ので、毎回確認させる（変わっていなければ 304）
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(res)
 }
 
 /// 本文を、そのパスのファイルにする（作成・上書き）。一時ファイルに書いてから差し替える。
@@ -234,7 +301,7 @@ fn refuse_root(state: &SharedState, segs: &[String], is_dir: bool) -> AppResult<
 
 /// 移動・コピーの先が予約名なら、理由つきで断る。
 fn refuse_reserved(to: &[String]) -> AppResult<()> {
-        match to {
+    match to {
         [name] if crate::webdav::names::reserved_root(name) => {
             Err(AppError::forbidden(crate::webdav::names::RESERVED_REASON))
         }

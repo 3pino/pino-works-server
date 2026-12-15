@@ -45,6 +45,11 @@ impl Config {
         self.data_dir.join("files")
     }
 
+    /// 共有フォルダの PDF のサムネイルの置き場（作り直せるので、消えても困らない）。
+    pub fn thumbs_dir(&self) -> PathBuf {
+        self.data_dir.join("thumbs")
+    }
+
     /// 配布されたプラグインのファイル（`plugins/<id>/`）。
     pub fn plugins_dir(&self) -> PathBuf {
         self.data_dir.join("plugins")

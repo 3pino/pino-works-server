@@ -19,6 +19,7 @@ pub mod image_proc;
 pub mod links;
 pub mod noreplace;
 pub mod notify;
+pub mod pdf_thumb;
 pub mod plugins;
 pub mod presence;
 pub mod routes;
@@ -60,6 +61,7 @@ pub async fn build_with_push(
     std::fs::create_dir_all(config.files_dir())?;
     std::fs::create_dir_all(config.plugins_dir())?;
     std::fs::create_dir_all(config.avatars_dir())?;
+    std::fs::create_dir_all(config.thumbs_dir())?;
     // 前回の途中で残った一時ファイルは捨てる
     let _ = std::fs::remove_dir_all(config.tmp_dir());
     std::fs::create_dir_all(config.tmp_dir())?;
@@ -78,6 +80,7 @@ pub async fn build_with_push(
     // 途中で止まったゴミ箱の操作を先に回復する（終わるまで、ルートも周期の処理も始めない）
     trash::recover(&state).await?;
     files::spawn_cleanup_task(state.clone());
+    files::spawn_pdf_thumb_backfill(state.clone());
     calls::spawn_sweep_task(state.clone());
     // 内蔵のバックアップ（既定で有効。DISNANS_BACKUP=0 で止める）
     if backup::enabled() {

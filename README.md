@@ -14,7 +14,7 @@
 
 ## 動かす（管理者）
 
-必要なもの: Tailscale。本番は [scripts/deploy.sh](scripts/deploy.sh) で、リリースのバイナリを systemd のユーザーサービスとして入れる。
+必要なもの: Tailscale。PDF のサムネイルを作るなら poppler-utils（`pdftoppm`。詳しくは [crates/disnans/README.md](crates/disnans/README.md)）。本番は [scripts/deploy.sh](scripts/deploy.sh) で、リリースのバイナリを systemd のユーザーサービスとして入れる。
 
 1. サーバー機で Tailscale を動かし、参加者にノード共有する（これが招待になる）
 2. Tailscale の IP で待ち受けて起動する

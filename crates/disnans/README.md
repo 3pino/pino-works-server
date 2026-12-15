@@ -12,6 +12,13 @@ disnans のサーバー（axum + SQLite）。API は disnans の [API](https://g
 | `DISNANS_IMAGE_MAX_EDGE` | `800` | 保存する静止画の長辺の最大ピクセル数（これより大きい画像は縮小する） |
 | `DISNANS_BACKUP` | なし | `0` で内蔵のバックアップ（`<データ>/disnans/backup/`）を止める |
 
+## PDF のサムネイル
+
+PDF の 1 ページ目を、長辺 480px の WebP にする。poppler-utils（`pdftoppm`）が必要（無いと作らない。警告を 1 回出す）。PDF かどうかは拡張子や種類ではなく、中身（先頭 1KB の `%PDF-`）で決める。外のプログラムなので、一回 20 秒で打ち切る。作れなかったときはサムネイル無し（画面が従来の方法に戻る）。
+
+- **添付**: アップロードのときに作り、画像と同じ置き場（`files/<ID>.thumb`・`has_thumb`）へ。`GET /api/files/{id}/thumb`。この機能より前にアップロードされたものは、起動のあとに 1 件ずつ作る。本体の種類・名前は変えない。
+- **共有フォルダ**: `GET /api/shared/{パス}?thumb=1` で頼まれたときに作り、`<データ>/thumbs/` に置く。置き場の名前は、場所と更新日時・大きさで決まる（ファイルが変わると名前も変わり、古い版は消す）。180 日を超えたものは捨てる（要るものは作り直す）。PDF でない・作れないなら 404。同時に作るのは 2 つまで。
+
 ## 開発
 
 ```sh
@@ -143,6 +150,7 @@ cargo test -p disnans-server
 | `src/chat.rs` | メッセージ・リアクションの操作 |
 | `src/notify.rs` | 通知（`Notifier` で送り方を抽象化。今は WebSocket だけ） |
 | `src/files.rs` / `src/image_proc.rs` | ファイルの保存、画像の WebP 変換、未投稿ファイルの掃除 |
+| `src/pdf_thumb.rs` | PDF の 1 ページ目のサムネイル（`pdftoppm`。置き場の名前・古い版の掃除） |
 | `src/plugins.rs` | プラグインの配布・更新・削除（manifest の検証、ファイルの入れ替え、アナウンス） |
 | `src/sessions.rs` | プラグインのセッションとカード、一時的なイベントの中継、プラグインからの通知 |
 | `src/store/` | DB の読み書き |

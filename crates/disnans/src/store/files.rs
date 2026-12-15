@@ -352,6 +352,26 @@ pub async fn set_content(
     Ok(())
 }
 
+/// サムネイルが無い、PDF らしい名前・種類の添付（生きているもの）。PDF かどうかは、呼び出し側が中身で決める。
+pub async fn pdf_without_thumb(pool: &SqlitePool) -> sqlx::Result<Vec<FileRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM files
+         WHERE deleted_at IS NULL AND has_thumb = 0
+           AND (mime = 'application/pdf' OR lower(file_name) LIKE '%.pdf')"
+    ))
+    .fetch_all(pool)
+    .await
+}
+
+/// サムネイルを作ったことを記録する。
+pub async fn set_has_thumb(conn: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE files SET has_thumb = 1 WHERE id = ? AND deleted_at IS NULL")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// 別名だけ変える（ID と中身は同じ）。
 pub async fn set_name(conn: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE files SET file_name = ?, alias_key = ? WHERE id = ?")

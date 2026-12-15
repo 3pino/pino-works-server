@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::db;
 use crate::image_proc::{self, Kind};
+use crate::pdf_thumb;
 use crate::state::SharedState;
 use crate::store::files as file_store;
 
@@ -99,14 +100,28 @@ pub fn store_upload(
                 has_thumb,
             })
         }
-        _ => Ok(Stored {
-            file_name,
-            mime,
-            size,
-            width: None,
-            height: None,
-            has_thumb: false,
-        }),
+        _ => {
+            // PDF は、1 ページ目のサムネイルを作る（中身で決める。作れなくても保存は続ける）
+            let has_thumb = pdf_thumb::is_pdf(dest)
+                && {
+                    let scratch = thumb.parent().unwrap_or(Path::new("."));
+                    match pdf_thumb::render(dest, thumb, scratch) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!(file_name = %file_name, "PDF のサムネイルを作れませんでした: {err}");
+                            false
+                        }
+                    }
+                };
+            Ok(Stored {
+                file_name,
+                mime,
+                size,
+                width: None,
+                height: None,
+                has_thumb,
+            })
+        }
     }
 }
 
@@ -182,6 +197,60 @@ pub async fn cleanup_orphans(state: &SharedState) -> Result<usize, sqlx::Error> 
     Ok(ids.len())
 }
 
+/// 共有フォルダの PDF のサムネイルの置き場で、これより古いものは捨てる（要るものは、次に頼まれたとき作り直す）。
+const THUMB_CACHE_TTL: Duration = Duration::from_secs(180 * 24 * 60 * 60);
+
+/// サムネイルの無い PDF の添付（このサムネイルを作る前にアップロードされたもの）に、サムネイルを作る。作った数を返す。
+///
+/// 新しい PDF はアップロードのときに作る。これは、起動のあとに 1 回、順に（1 件ずつ）行う。
+pub async fn backfill_pdf_thumbs(state: &SharedState) -> Result<usize, sqlx::Error> {
+    let mut made = 0;
+    for row in file_store::pdf_without_thumb(&state.pool).await? {
+        let src = file_path(&state.config, &row.id);
+        let scratch = state.config.tmp_dir();
+        let part = scratch.join(format!("{}.backfill.webp", row.id));
+        let ok = {
+            let (src, part, scratch) = (src.clone(), part.clone(), scratch.clone());
+            tokio::task::spawn_blocking(move || {
+                pdf_thumb::is_pdf(&src) && pdf_thumb::render(&src, &part, &scratch).is_ok()
+            })
+            .await
+            .unwrap_or(false)
+        };
+        if !ok {
+            let _ = tokio::fs::remove_file(&part).await;
+            continue;
+        }
+        // 置き換え・削除と競わないよう、確認してから置くのは write_lock の中で行う
+        let _guard = state.write_lock().await;
+        let unchanged = file_store::get(&state.pool, &row.id)
+            .await?
+            .is_some_and(|c| c.deleted_at.is_none() && !c.has_thumb && c.size == row.size);
+        if unchanged
+            && tokio::fs::rename(&part, thumb_path(&state.config, &row.id))
+                .await
+                .is_ok()
+        {
+            file_store::set_has_thumb(&mut *state.pool.acquire().await?, &row.id).await?;
+            made += 1;
+        } else {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+    }
+    Ok(made)
+}
+
+/// `backfill_pdf_thumbs` を、起動のあとに 1 回行うタスクを起こす。
+pub fn spawn_pdf_thumb_backfill(state: SharedState) {
+    tokio::spawn(async move {
+        match backfill_pdf_thumbs(&state).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("PDF のサムネイルを {n} 件作りました"),
+            Err(err) => tracing::error!("PDF のサムネイルの作成に失敗しました: {err}"),
+        }
+    });
+}
+
 /// `cleanup_orphans` を定期的に実行するタスクを起こす。
 pub fn spawn_cleanup_task(state: SharedState) {
     tokio::spawn(async move {
@@ -193,6 +262,9 @@ pub fn spawn_cleanup_task(state: SharedState) {
                 Ok(n) => tracing::info!("投稿されなかったファイルを {n} 件削除しました"),
                 Err(err) => tracing::error!("投稿されなかったファイルの削除に失敗しました: {err}"),
             }
+            let dir = state.config.thumbs_dir();
+            let _ =
+                tokio::task::spawn_blocking(move || pdf_thumb::sweep(&dir, THUMB_CACHE_TTL)).await;
         }
     });
 }
