@@ -672,7 +672,7 @@ async fn recover_shared(state: &SharedState, row: &Row) -> Result<(), RecoverErr
         (PENDING, false, true) => {
             delete_row(&state.pool, &row.id).await?;
             let _ = std::fs::remove_dir(&dir);
-            tracing::info!(trash = %row.id, "ゴミ箱へ入れる途中だったので、元のまま戻しました");
+            tracing::info!(trash = %row.id, "ゴミ箱へ移す途中だったので、元のまま戻しました");
         }
         // 戻す途中: 項目が trash にあれば戻していない、元にあれば戻し終えている
         (RESTORING, true, false) => {
@@ -747,11 +747,11 @@ async fn recover_attachment(state: &SharedState, row: &Row) -> Result<(), Recove
                     .execute(&mut *tx)
                     .await?;
                 tx.commit().await?;
-                tracing::info!(trash = %row.id, "添付をゴミ箱へ入れる途中だったので、完了しました");
+                tracing::info!(trash = %row.id, "添付をゴミ箱へ移す途中だったので、完了しました");
             } else if in_files_blob {
                 delete_row(&state.pool, &row.id).await?;
                 let _ = std::fs::remove_dir(&dir);
-                tracing::info!(trash = %row.id, "添付をゴミ箱へ入れる前だったので、元のまま残しました");
+                tracing::info!(trash = %row.id, "添付をゴミ箱へ移す前だったので、元のまま残しました");
             } else {
                 return Err(RecoverError::Stuck("添付の本体が見つからない".into()));
             }

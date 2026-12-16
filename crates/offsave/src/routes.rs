@@ -536,7 +536,7 @@ async fn check_targets_free(state: &SharedState, owner_id: &str, rule: &Rule) ->
             });
             if clash {
                 return Err(AppError::bad_request(format!(
-                    "「{}」は、ルール「{}」にすでに入っています（1 つのアプリ・サイトは、1 つのルールにしか入れられません）",
+                    "「{}」は、ルール「{}」にすでに含まれています（1 つのアプリ・サイトは、1 つのルールにしか追加できません）",
                     t.label,
                     other.rule.display_name()
                 )));

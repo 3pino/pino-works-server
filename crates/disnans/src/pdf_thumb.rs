@@ -86,7 +86,7 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
                 && !WARNED.swap(true, Ordering::Relaxed)
             {
                 tracing::warn!(
-                    "{PROGRAM} がありません。PDF のサムネイルは作りません（poppler-utils を入れてください）"
+                    "{PROGRAM} がありません。PDF のサムネイルは作りません（poppler-utils をインストールしてください）"
                 );
             }
             format!("{PROGRAM} を動かせません: {e}")

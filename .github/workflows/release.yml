@@ -60,14 +60,15 @@ jobs:
               "https://uploads.github.com/repos/${{ github.repository }}/releases/$RELEASE_ID/assets?name=$f" > /dev/null
           done
 
+  # No latest.json (not a Tauri app); the draft is published by its id (3pino/works release-publish). A beta is a pre-release
   publish:
     needs: [create-release, server]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
-      - name: Publish the draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >
-          gh api -X PATCH "repos/${{ github.repository }}/releases/${{ needs.create-release.outputs.release_id }}"
-          -F draft=false -f make_latest=true > /dev/null
+      - uses: 3pino/works/.github/actions/release-publish@claude/ci-release
+        with:
+          app: pino-works-server
+          version: ${{ needs.create-release.outputs.version }}
+          release-id: ${{ needs.create-release.outputs.release_id }}
+          latest-json: false
