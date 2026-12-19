@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.95#967cf6e147828101635d935797ad9a5331b428e2"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.96#8acb8b51e0de3b68fb2a952cd11a65f5cbd6bac7"
 dependencies = [
  "semver",
  "serde",
@@ -1472,8 +1472,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.17"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.17#4284130f7efe8859b61dc2c75b4472bfebd063e7"
+version = "0.3.18"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.18#6fa3814f94cd685071651dfb1085f2fef8b3119b"
 dependencies = [
  "serde",
  "serde_json",
@@ -3121,7 +3121,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
