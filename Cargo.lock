@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.93#b85592e4976a75afafb662379e97fa97445dafa8"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.94#d8dd350e98306f94f6c40a483e08e51d31a91421"
 dependencies = [
  "semver",
  "serde",
@@ -511,7 +511,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1472,8 +1472,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.15"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.15#d8950e18f05efbe9e6da2317cc5d316314c5f3c1"
+version = "0.3.16"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.16#440810505358f968f0b516e05d5c360eefd02d50"
 dependencies = [
  "serde",
  "serde_json",
@@ -1765,7 +1765,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2000,7 +2000,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2558,7 +2558,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3121,7 +3121,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
