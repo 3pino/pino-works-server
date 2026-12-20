@@ -80,7 +80,7 @@ pub async fn load(pool: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<Message
     let mut attachments = files::attachments_for_bodies(pool, &bodies).await?;
     let mut reactions = reactions_for(pool, &ids_json).await?;
     let mut cards = sessions::cards_for(pool, &ids_json).await?;
-    let mut previews = reply_previews_for(pool, &rows).await?;
+    let previews = reply_previews_for(pool, &rows).await?;
 
     let mut by_id: HashMap<String, MessageRow> =
         rows.into_iter().map(|r| (r.id.clone(), r)).collect();
@@ -102,7 +102,7 @@ pub async fn load(pool: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<Message
                 .map(|(plugin, name)| BotInfo { plugin, name }),
             id: row.id,
             author_id: row.author_id,
-            reply_preview: row.reply_to.as_ref().and_then(|to| previews.remove(to)),
+            reply_preview: row.reply_to.as_ref().and_then(|to| previews.get(to).cloned()),
             reply_to: row.reply_to,
             body: crate::links::render(&row.body, &names),
             created_at: row.created_at,

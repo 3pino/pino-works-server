@@ -64,6 +64,27 @@ async fn reply_carries_preview_and_notifies_target() {
 }
 
 #[tokio::test]
+async fn history_keeps_preview_for_every_reply_to_the_same_message() {
+    let server = TestServer::start().await;
+    let mut alice = server.ws(ALICE).await;
+    let mut bob = server.ws(BOB).await;
+
+    let original = alice.post("元の発言").await;
+    let first = bob
+        .post_with(msg("返信1", Some(&original.id), true))
+        .await;
+    let second = bob
+        .post_with(msg("返信2", Some(&original.id), true))
+        .await;
+
+    let list = server.messages("").await;
+    for id in [&first.id, &second.id] {
+        let m = list.iter().find(|m| &m.id == id).unwrap();
+        assert_eq!(m.reply_preview.as_ref().map(|p| p.body.as_str()), Some("元の発言"));
+    }
+}
+
+#[tokio::test]
 async fn silent_sends_no_notification() {
     let server = TestServer::start().await;
     let mut alice = server.ws(ALICE).await;
