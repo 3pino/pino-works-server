@@ -107,7 +107,7 @@ fn copy_all(files: &Path, stage: &Path, rows: Vec<SourceRow>) -> Result<usize, S
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let expected: HashSet<&str> = entries.iter().map(|e| basename(e)).collect();
+    let expected: HashSet<&str> = entries.iter().map(basename).collect();
     for item in fs::read_dir(&dir)? {
         let item = item?;
         if !item
