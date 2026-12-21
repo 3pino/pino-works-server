@@ -8,7 +8,7 @@
 2. `~/disnans/data` と `~/offsave/data` を、`~/pino-works-server/data/disnans`・`data/offsave` に写す（ハードリンクを保つ。元はそのまま残す）
 3. `pino-works-server.service` を入れて起動する
 
-待ち受けは次の通り。旧いアドレスも同じ中身を返すので、今の版のアプリはそのまま動く。
+待ち受けは次の通り。旧アドレスも同じ中身を返すので、今の版のアプリはそのまま動く。
 
 | アドレス | 中身 |
 | --- | --- |
@@ -24,7 +24,7 @@
 ssh cucum-ubu24 'systemctl --user disable --now pino-works-server.service && systemctl --user enable --now disnans.service offsave.service'
 ```
 
-移行のあとに書かれたデータは、旧いデータの場所には無い。必要なら、止めた状態で `~/pino-works-server/data/disnans` を `~/disnans/data` へ（Offsave も同じく）写してから起動する。
+移行のあとに書かれたデータは、古いデータの場所には無い。必要なら、止めた状態で `~/pino-works-server/data/disnans` を `~/disnans/data` へ（Offsave も同じく）写してから起動する。
 
 ## 2. アプリの接続先（クライアント）
 
@@ -37,9 +37,9 @@ Disnans v0.2.89・Offsave v0.3.12 から、アプリが起動のときに、保�
 
 どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。Disnans の CLI だけを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
 
-### 旧いアドレスを閉じる条件
+### 旧アドレスを閉じる条件
 
-旧いアドレス（8080・8090）に来た人は、ログに 1 時間に 1 回まで残る（v0.3.8 から。Tailscale Serve の `/dav` 経由は Tailscale のログイン名、それ以外は送り元の IP）。
+旧アドレス（8080・8090）に来た人は、ログに 1 時間に 1 回まで残る（v0.3.8 から。Tailscale Serve の `/dav` 経由は Tailscale のログイン名、それ以外は送り元の IP）。
 
 ```sh
 ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | grep "legacy address still in use"'
@@ -53,13 +53,15 @@ ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | gre
 2. 共有で入った人にも、Tailscale の ACL で 8100 を許可している
 3. 上のログが 14 日続けて出ていない（Disnans の CLI だけの人も、ここに出る）
 
+2026-12-21 にログを見たところ、最後の記録は 12-18（Tailscale Serve の `/dav`）。その前は 12-17 に Offsave・自分のデバイス、共有で入った 1 人は 12-16 で止まっている。このまま出なければ、3 つ目は 2027-01-01 以降にそろう。
+
 ```sh
 tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav
 ```
 
 ### serverMove.ts を消す条件
 
-旧いアドレスを閉じたあとも、しばらく開いていなかったデバイスは、起動のときに `serverMove.ts` で移る（新しい URL の `/api/me` だけを見るので、旧いアドレスが閉じていても動く）。旧いアドレスを閉じてから 3 か月たったら、disnans・offsave の `app/src/lib/serverMove.ts` とその呼び出しを消す。それより後に初めて開いたデバイスは、設定で接続先を入れ直す。
+旧アドレスを閉じたあとも、しばらく開いていなかったデバイスは、起動のときに `serverMove.ts` で移る（新しい URL の `/api/me` だけを見るので、旧アドレスが閉じていても動く）。旧アドレスを閉じてから 3 か月たったら、disnans・offsave の `app/src/lib/serverMove.ts` とその呼び出しを消す。それより後に初めて開いたデバイスは、設定で接続先を入れ直す。
 
 ## 3. アプリのリポジトリの片付け（済み）
 

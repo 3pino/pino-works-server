@@ -3,7 +3,7 @@
 Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
 
 ライブラリだけ。pino-works-server が `/disnans` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。
-下の URL は、Disnans の中のパス（統合の待ち受けでは `/disnans` を前に付ける。旧い待ち受けではそのまま）。
+下の URL は、Disnans の中のパス（統合の待ち受けでは `/disnans` を前に付ける。古い待ち受けではそのまま）。
 
 ## 環境変数（Disnans だけのもの）
 
@@ -103,10 +103,10 @@ cargo test -p disnans-server
 
 `/dav/` で、全員が同じ共有フォルダを WebDAV として使う（エクスプローラーやファイルマネージャーからネットワークドライブとしてつなぐ）。規則（メソッド・名前の検査・`attachments/`・書き込みの方式・CORS）は [共有フォルダの API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md)。
 
-応答の中のパス（`href`）は `/dav/…` になる。そのため、外からは `/dav` で見えるようにする（Tailscale Serve で `/dav` を、統合の `/disnans/dav` か、旧い待ち受けの `/dav` につなぐ）。統合の `/disnans/dav` を直に開いても、一覧のリンクが合わない。ここは運用（認証・Tailscale Serve・OS 側の制限）だけ。
+応答の中のパス（`href`）は `/dav/…` になる。そのため、外からは `/dav` で見えるようにする（Tailscale Serve で `/dav` を、統合の `/disnans/dav` か、古い待ち受けの `/dav` につなぐ）。統合の `/disnans/dav` を直に開いても、一覧のリンクが合わない。ここは運用（認証・Tailscale Serve・OS 側の制限）だけ。
 
 - 認証は `/api` と同じ（whois）。Tailscale Serve 経由では接続元がループバックになるため、その場合だけ `Tailscale-User-Login` / `-Name` / `-Profile-Pic` を使う。RFC 2047 の Q 符号化も復号する。外部からの同名ヘッダーは無視する。サーバーのホスト上のプロセスは信頼する前提。タグ付きノードのように利用者の情報が無い場合の接続は保証しない。
-- Serve の例: `tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav`（`PINO_LOCAL_BIND=127.0.0.1:8100` が要る）。移行の間は、旧い待ち受け（`PINO_LEGACY_DISNANS_BIND` に `127.0.0.1:8080`）で、今までの `http://127.0.0.1:8080/dav` もそのまま使える。TLS は Serve で終端する。ポートは既存のサービスと衝突しないものを選ぶ。
+- Serve の例: `tailscale serve --bg --https=8445 --set-path /dav http://127.0.0.1:8100/disnans/dav`（`PINO_LOCAL_BIND=127.0.0.1:8100` が要る）。移行の間は、古い待ち受け（`PINO_LEGACY_DISNANS_BIND` に `127.0.0.1:8080`）で、今までの `http://127.0.0.1:8080/dav` もそのまま使える。TLS は Serve で終端する。ポートは既存のサービスと衝突しないものを選ぶ。
   - Windows: `\\<ホストのTailscale名>@SSL@8445\dav`
   - Linux: `davs://<ホストのTailscale名>:8445/dav`
   - Windows WebClient には OS 側の転送サイズ制限などがあり、大きなファイルやプレビューの動作はファイラーに依存する。CLI の `disnans files` も使える。Basic 認証を新設したり、レジストリを自動変更したりはしない。

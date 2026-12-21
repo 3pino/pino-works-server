@@ -27,7 +27,7 @@ curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/disnans/api/me
 curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/offsave/api/me
 ```
 
-アプリの開発版のクライアントを、旧い URL の形（根に `/api`）のまま使うときは、`PINO_LEGACY_DISNANS_BIND=127.0.0.1:8080`・`PINO_LEGACY_OFFSAVE_BIND=127.0.0.1:8090` を足す。
+アプリの開発版のクライアントを、古い URL の形（根に `/api`）のまま使うときは、`PINO_LEGACY_DISNANS_BIND=127.0.0.1:8080`・`PINO_LEGACY_OFFSAVE_BIND=127.0.0.1:8090` を足す。
 
 ## 確かめる
 
@@ -41,7 +41,7 @@ cargo test --workspace
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。
 
 ```sh
-npx --yes -p github:3pino/works#v0.19.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
+npx --yes -p github:3pino/works#v0.20.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
 git commit -am "v0.1.1" && git push
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここから release.yml が動く
 ```
