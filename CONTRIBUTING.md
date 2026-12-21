@@ -1,5 +1,7 @@
 # 開発
 
+最終更新: ver.0.3.9
+
 ## 構成
 
 | 場所 | 内容 |
@@ -35,6 +37,16 @@ curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/offsave/api/me
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Disnans の添付移行を試す
+
+停止中に取得した `disnans.db` と `files/` のコピーを用意します。DB はチェックポイント済みのもの、または `VACUUM INTO` で取得したものを使います。出力先は公開していない別のディレクトリを用意します。
+
+```sh
+pino-works-server stage-disnans-attachments /path/to/snapshot /path/to/stage
+```
+
+出力先の `attachments/` に共有済みの添付、`attachment-paths.json` に ID と移行先が出ます。同じスナップショットで再実行できます。既存のコピーと内容が異なれば停止します。元データとサーバーの保存先は変えません。
 
 ## リリース
 

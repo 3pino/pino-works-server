@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,9 +18,26 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    if matches!(std::env::args().nth(1).as_deref(), Some("--version" | "-V")) {
-        println!("{}", update::version_line(VERSION));
-        return Ok(());
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--version" | "-V") => {
+            println!("{}", update::version_line(VERSION));
+            return Ok(());
+        }
+        Some("stage-disnans-attachments") => {
+            let (Some(snapshot), Some(output), None) = (args.next(), args.next(), args.next())
+            else {
+                return Err(
+                    "Usage: pino-works-server stage-disnans-attachments <snapshot> <stage>".into(),
+                );
+            };
+            let count =
+                disnans_server::attachment_stage::stage(Path::new(&snapshot), Path::new(&output))
+                    .await?;
+            println!("Verified {count} staged Disnans attachments");
+            return Ok(());
+        }
+        _ => {}
     }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
