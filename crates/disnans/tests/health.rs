@@ -1,4 +1,4 @@
-//! 診断用 `GET /api/health`（認証なし。版・稼働秒数・DB の応答・接続数だけ）。
+//! 診断用 `GET /api/health`（認証なし）。
 
 mod common;
 
@@ -17,6 +17,7 @@ async fn health_is_public_and_reports_only_diagnostics() {
     assert_eq!(body["db"]["ok"], true);
     assert!(body["db"]["ms"].as_u64().is_some());
     assert_eq!(body["ws_connections"], 0);
+    assert_eq!(body["shared_storage"], "not_configured");
     // 個人情報（利用者・接続元）は含めない
     let text = body.to_string();
     assert!(!text.contains("dev@local"), "{text}");

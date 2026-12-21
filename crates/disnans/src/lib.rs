@@ -24,6 +24,7 @@ pub mod plugins;
 pub mod presence;
 pub mod routes;
 pub mod sessions;
+pub mod shared_storage;
 pub mod state;
 pub mod store;
 #[cfg(feature = "test-support")]
@@ -60,6 +61,13 @@ pub async fn build_with_push(
     identify: Option<Identify>,
     push: Option<Arc<dyn notify::PushSink>>,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
+    use shared_storage::StorageStatus;
+
+    match config.shared_storage_status().await {
+        StorageStatus::Ready => tracing::info!("Disnans shared storage marker verified"),
+        StorageStatus::Unavailable => tracing::warn!("Disnans shared storage marker not verified"),
+        StorageStatus::NotConfigured => {}
+    }
     std::fs::create_dir_all(config.files_dir())?;
     std::fs::create_dir_all(config.plugins_dir())?;
     std::fs::create_dir_all(config.avatars_dir())?;

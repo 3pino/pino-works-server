@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::shared_storage::{SharedStorage, StorageStatus};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// DB とアップロードされたファイルを置くディレクトリ（ホストの `<データ>/disnans`）。
@@ -11,6 +13,8 @@ pub struct Config {
     pub dev: bool,
     /// 保存する画像の長辺の最大（`DISNANS_IMAGE_MAX_EDGE`、既定 800px）。
     pub image_max_edge: u32,
+    /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`. Diagnostics only until migration.
+    pub shared_storage: Option<SharedStorage>,
 }
 
 impl Config {
@@ -22,6 +26,10 @@ impl Config {
         Ok(Self {
             data_dir,
             dev,
+            shared_storage: SharedStorage::from_vars(
+                var("DISNANS_SHARED_DIR"),
+                var("DISNANS_SHARED_ID"),
+            )?,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()
@@ -31,6 +39,10 @@ impl Config {
                 None => crate::image_proc::DEFAULT_MAX_EDGE,
             },
         })
+    }
+
+    pub async fn shared_storage_status(&self) -> StorageStatus {
+        SharedStorage::status(self.shared_storage.as_ref()).await
     }
 
     pub fn db_path(&self) -> PathBuf {

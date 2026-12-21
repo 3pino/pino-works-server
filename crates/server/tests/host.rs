@@ -84,6 +84,7 @@ async fn health_reports_the_version_and_every_app() {
     assert_eq!(body["apps"]["disnans"], true);
     assert_eq!(body["apps"]["offsave"], true);
     assert_eq!(body["apps"]["pinohub"], true);
+    assert_eq!(body["storage"]["disnans_shared"], "not_configured");
 
     // The apps' own health stays under their names
     let (status, _) = get_json(&format!("{base}/disnans/api/health"), "x").await;

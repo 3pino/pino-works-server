@@ -199,11 +199,12 @@ impl Apps {
     }
 }
 
-/// Liveness of the whole server: the version and whether each app's DB answers. No auth.
+/// Server version, app database liveness and storage diagnostics. No auth.
 async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value>) {
     let disnans = db_ok(&apps.disnans.pool).await;
     let offsave = db_ok(&apps.offsave.pool).await;
     let pinohub = db_ok(&apps.pinohub.state().pool).await;
+    let shared_storage = apps.disnans.config.shared_storage_status().await;
     let ok = disnans && offsave && pinohub;
     let status = if ok {
         StatusCode::OK
@@ -216,6 +217,7 @@ async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value
             "ok": ok,
             "version": VERSION,
             "apps": { "disnans": disnans, "offsave": offsave, "pinohub": pinohub },
+            "storage": { "disnans_shared": shared_storage },
         })),
     )
 }
