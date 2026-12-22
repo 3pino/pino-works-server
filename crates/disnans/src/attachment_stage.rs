@@ -40,6 +40,14 @@ pub async fn stage(snapshot: &Path, stage: &Path) -> Result<usize, StageError> {
         return Err("Snapshot and staging directories must be disjoint".into());
     }
     let files = checked_dir(&snapshot.join("files"))?;
+    let mut conn = open_snapshot(&snapshot).await?;
+    let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut conn).await?;
+    conn.close().await?;
+
+    tokio::task::spawn_blocking(move || copy_all(&files, &stage, rows)).await?
+}
+
+pub(crate) async fn open_snapshot(snapshot: &Path) -> Result<SqliteConnection, StageError> {
     let db = snapshot.join("disnans.db");
     regular(&db)?;
     for sidecar in ["disnans.db-wal", "disnans.db-journal"] {
@@ -50,17 +58,13 @@ pub async fn stage(snapshot: &Path, stage: &Path) -> Result<usize, StageError> {
             Err(e) => return Err(e.into()),
         }
     }
-    let mut conn = SqliteConnection::connect_with(
+    Ok(SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(db)
             .read_only(true)
             .immutable(true),
     )
-    .await?;
-    let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut conn).await?;
-    conn.close().await?;
-
-    tokio::task::spawn_blocking(move || copy_all(&files, &stage, rows)).await?
+    .await?)
 }
 
 /// Check, then bind the prepared files to the disposable rehearsal DB. Never write to the share.
@@ -207,7 +211,7 @@ fn basename(entry: &Entry) -> &str {
     entry.path.strip_prefix("attachments/").unwrap()
 }
 
-fn publish(
+pub(crate) fn publish(
     stage: &Path,
     dest: &Path,
     write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
@@ -467,6 +471,7 @@ mod tests {
 
         let marker = share.join(crate::shared_storage::MARKER);
         fs::write(&marker, "disk-test\n").unwrap();
+        fs::create_dir(share.join(crate::trash::NAMESPACE)).unwrap();
         let shared_storage = crate::shared_storage::SharedStorage::from_vars(
             Some(share.to_str().unwrap().into()),
             Some("disk-test".into()),

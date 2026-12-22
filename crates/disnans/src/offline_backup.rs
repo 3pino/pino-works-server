@@ -48,10 +48,20 @@ async fn create_with_storage(
     if !storage.check() {
         return Err("Shared storage marker is unavailable".into());
     }
-    for folder in ["files", "trash"] {
-        checked_dir(&data.join(folder))?;
-    }
+    checked_dir(&data.join("files"))?;
     checked_dir(&share.join("attachments"))?;
+    let trash = share.join(crate::trash::NAMESPACE);
+    let external_trash = match fs::symlink_metadata(&trash) {
+        Ok(_) => {
+            checked_dir(&trash)?;
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            checked_dir(&data.join("trash"))?;
+            false
+        }
+        Err(e) => return Err(e.into()),
+    };
     let source_db = data.join("disnans.db");
     regular(&source_db)?;
     let scratch = parent.join(format!(".disnans-backup-{}", crate::db::new_id()));
@@ -66,6 +76,9 @@ async fn create_with_storage(
         let disk_check = storage.clone();
         tokio::task::spawn_blocking(move || -> Result<(), BackupError> {
             for folder in FOLDERS {
+                if external_trash && folder == "trash" {
+                    continue;
+                }
                 let source = data.join(folder);
                 let dest = data_copy.join(folder);
                 match fs::symlink_metadata(&source) {

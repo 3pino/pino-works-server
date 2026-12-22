@@ -334,7 +334,12 @@ async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> 
         // ルート: 実際のフォルダ（attachments は除く）＋ 仮想の attachments（1 フォルダ・DB の添付）
         None => {
             let shared_dir = state.config.shared_dir();
-            let real = tokio::task::spawn_blocking(move || usage(&shared_dir, &[ATTACHMENTS_DIR]))
+            let skip: &[&str] = if state.config.shared_read_only {
+                &[ATTACHMENTS_DIR, crate::trash::NAMESPACE]
+            } else {
+                &[ATTACHMENTS_DIR]
+            };
+            let real = tokio::task::spawn_blocking(move || usage(&shared_dir, skip))
                 .await
                 .map_err(AppError::internal)?
                 .map_err(|_| map_err(FsError::GeneralFailure))?;

@@ -190,6 +190,10 @@ async fn has_unfinished(pool: &SqlitePool) -> sqlx::Result<bool> {
 
 /// 途中の行があれば、ロックの中で一度だけ回復する（途中の操作とは競わない。DB が戻っていれば再起動なしで ready になる）。
 async fn settle(state: &SharedState) -> AppResult<()> {
+    // Rehearsal checks a staged snapshot. GET must not replay writes against the share.
+    if state.config.shared_read_only {
+        return Ok(());
+    }
     if has_unfinished(&state.pool).await? {
         let _guard = state.write_lock().await;
         // ロックを待つ間に、別の操作が終わっているかもしれないので、改めて確認する
@@ -805,6 +809,10 @@ static CONFLICT_WARNED: AtomicBool = AtomicBool::new(false);
 /// その場合は実際の項目をそのまま見せ、何も隠さず・動かさず・消さない。
 /// 読めない項目が一つでもあれば、安全側（使えない）にする。警告は状態が変わったときだけ出す。
 pub async fn namespace_active(state: &SharedState) -> bool {
+    if state.config.shared_read_only {
+        // The staged real directory is reserved. Never serve its raw ID directories.
+        return true;
+    }
     let dir = state.config.shared_dir();
     let conflict = tokio::task::spawn_blocking(move || {
         let Ok(rd) = std::fs::read_dir(&dir) else {

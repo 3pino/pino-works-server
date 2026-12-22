@@ -26,6 +26,7 @@ pub mod plugins;
 pub mod presence;
 pub mod routes;
 pub mod sessions;
+pub mod share_stage;
 pub mod shared_storage;
 pub mod state;
 pub mod store;

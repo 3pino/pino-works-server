@@ -37,6 +37,19 @@ async fn main() -> Result<(), BoxError> {
             println!("Verified {count} staged Disnans attachments");
             return Ok(());
         }
+        Some("stage-disnans-share") => {
+            let (Some(snapshot), Some(output), None) = (args.next(), args.next(), args.next())
+            else {
+                return Err(
+                    "Usage: pino-works-server stage-disnans-share <snapshot> <stage>".into(),
+                );
+            };
+            let count =
+                disnans_server::share_stage::stage(Path::new(&snapshot), Path::new(&output))
+                    .await?;
+            println!("Verified staged Disnans share and {count} attachments");
+            return Ok(());
+        }
         Some("backup-disnans-shared") => {
             let (Some(data), Some(generation), None) = (args.next(), args.next(), args.next())
             else {

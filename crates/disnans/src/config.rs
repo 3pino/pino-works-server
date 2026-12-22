@@ -53,7 +53,19 @@ impl Config {
     }
 
     pub async fn shared_storage_status(&self) -> StorageStatus {
-        SharedStorage::status(self.shared_storage.as_ref()).await
+        let status = SharedStorage::status(self.shared_storage.as_ref()).await;
+        if status == StorageStatus::Ready && self.shared_read_only {
+            let root = self.shared_dir();
+            for folder in ["attachments", crate::trash::NAMESPACE] {
+                if !tokio::fs::symlink_metadata(root.join(folder))
+                    .await
+                    .is_ok_and(|m| m.is_dir())
+                {
+                    return StorageStatus::Unavailable;
+                }
+            }
+        }
+        status
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -95,9 +107,13 @@ impl Config {
         self.data_dir.join("backup")
     }
 
-    /// 共有フォルダのゴミ箱（`trash/<ID>/`）。共有フォルダの外にあるので、一覧・WebDAV・共有の HTTP からは読めない。
+    /// ゴミ箱の実体。HTTP 上の名前とアクセスは DB で管理する。
     pub fn trash_dir(&self) -> PathBuf {
-        self.data_dir.join("trash")
+        if self.shared_read_only {
+            self.shared_dir().join(crate::trash::NAMESPACE)
+        } else {
+            self.data_dir.join("trash")
+        }
     }
 
     /// アップロード中の一時ファイル。
