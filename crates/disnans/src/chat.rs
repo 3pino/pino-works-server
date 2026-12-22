@@ -94,7 +94,7 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     tx.commit().await?;
     crate::attachment_publication::try_publish(state, &jobs).await;
     // 外部共有では公開が完了した時点で通知する。
-    if !state.config.shared_read_only {
+    if !state.config.external_share() {
         for file_id in &attachment_ids {
             if let Some(file) = file_store::get(&state.pool, file_id).await? {
                 state.hub.broadcast(&ServerEvent::FilesChanged {
@@ -205,7 +205,7 @@ pub async fn edit_message(
     // 本文から外れた添付は、メッセージから外れる（ファイルは `attachments/` に残す）
     let mut kept = Vec::new();
     let mut gone = Vec::new();
-    let mut names = if state.config.shared_read_only {
+    let mut names = if state.config.external_share() {
         Vec::new()
     } else {
         names_of(&mut tx, &added).await?
@@ -259,16 +259,24 @@ pub async fn delete_message(
     let mut gone = Vec::new();
     let mut names = Vec::new();
     for id in &ids {
+        let body = crate::attachment_removal::locate(state, &mut tx, id).await?;
         if let file_store::Unlinked::Purged { name } =
             file_store::unlink(&mut tx, id, message_id, false).await?
         {
             gone.push(id.clone());
             names.extend(name);
+            if let Some(body) = body {
+                crate::attachment_removal::record(&mut tx, &body).await?;
+            }
         }
     }
     messages::delete(&mut tx, message_id).await?;
     tx.commit().await?;
 
+    // The message is already deleted. A body that cannot be removed now stays journaled.
+    if let Err(err) = crate::attachment_removal::recover(state).await {
+        tracing::warn!("Attachment removal is pending: {err:?}");
+    }
     files::remove_stored(&state.config, &gone).await;
     // 消えた添付は `attachments/` から消える
     for name in names {

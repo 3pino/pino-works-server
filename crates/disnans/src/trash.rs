@@ -191,7 +191,7 @@ async fn has_unfinished(pool: &SqlitePool) -> sqlx::Result<bool> {
 /// 途中の行があれば、ロックの中で一度だけ回復する（途中の操作とは競わない。DB が戻っていれば再起動なしで ready になる）。
 async fn settle(state: &SharedState) -> AppResult<()> {
     // Rehearsal checks a staged snapshot. GET must not replay writes against the share.
-    if state.config.shared_read_only {
+    if state.config.shared_read_only() {
         return Ok(());
     }
     if has_unfinished(&state.pool).await? {
@@ -319,7 +319,7 @@ pub async fn trash_shared(
 /// blob と thumb を動かし、files 行は `deleted_at` で隠す（remove_row は呼ばない）。
 pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<SharedTrashEntry> {
     let _guard = state.write_lock().await;
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     }
     let row = store::get(&state.pool, file_id)
@@ -328,7 +328,7 @@ pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<S
         .ok_or_else(|| AppError::not_found("添付が見つかりません"))?;
     let mut row = row;
     let mapped = crate::files::mapped_body(state, file_id).await?;
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         row.file_name = mapped
             .as_ref()
             .and_then(|body| body.file_name())
@@ -391,7 +391,7 @@ pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<S
 
 // Before publishing DB metadata for an external rename, make the directory entries durable.
 async fn flush_external_move(state: &SharedState, from: &Path, to: &Path) -> AppResult<()> {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         crate::shared_storage::require_ready(&state.config).await?;
         let trash = state.config.trash_dir();
         for path in [from.parent(), to.parent(), Some(trash.as_path())]
@@ -429,7 +429,7 @@ async fn finish_attachment_trash(
 /// 同名があれば 409 `exists`（移動が失敗するので、先に見ない。消さずに残す）。
 pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
     let _guard = state.write_lock().await;
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     }
     crate::shared_storage::require_ready(&state.config).await?;
@@ -487,7 +487,7 @@ async fn restore_attachment(state: &SharedState, row: Row) -> AppResult<String> 
     let fid = payload.id.clone();
     let mapped_name = state
         .config
-        .shared_read_only
+        .external_share()
         .then(|| crate::attachment_names::portable(&payload.file_name));
     let name = mapped_name.as_deref().unwrap_or(&payload.file_name);
     if store::live_by_key(&state.pool, &key(name))
@@ -676,7 +676,7 @@ async fn finish_purge(state: &SharedState, row: &Row) -> AppResult<()> {
 }
 
 async fn flush_purged(state: &SharedState, dir: &Path) -> AppResult<()> {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         crate::shared_storage::require_ready(&state.config).await?;
         if dir.is_dir() {
             crate::attachment_stage::sync_dir(dir).map_err(AppError::internal)?;
@@ -717,7 +717,7 @@ async fn reconcile(state: &SharedState) -> sqlx::Result<()> {
             continue;
         }
         check_recovery_storage(state).await?;
-        let result = if row.kind == KIND_ATTACHMENT && state.config.shared_read_only {
+        let result = if row.kind == KIND_ATTACHMENT && state.config.external_share() {
             recover_mapped_attachment(state, &row).await
         } else if row.kind == KIND_ATTACHMENT {
             recover_attachment(state, &row).await
@@ -962,7 +962,7 @@ static CONFLICT_WARNED: AtomicBool = AtomicBool::new(false);
 /// その場合は実際の項目をそのまま見せ、何も隠さず・動かさず・消さない。
 /// 読めない項目が一つでもあれば、安全側（使えない）にする。警告は状態が変わったときだけ出す。
 pub async fn namespace_active(state: &SharedState) -> bool {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         // The staged real directory is reserved. Never serve its raw ID directories.
         return true;
     }

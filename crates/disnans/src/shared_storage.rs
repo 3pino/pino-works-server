@@ -25,6 +25,10 @@ impl SharedStorage {
         &self.dir
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) fn from_vars(
         dir: Option<String>,
         id: Option<String>,
@@ -141,7 +145,7 @@ impl PinnedDirectory {
 }
 
 pub(crate) async fn require_ready(config: &crate::config::Config) -> crate::error::AppResult<()> {
-    if config.shared_read_only && config.shared_storage_status().await != StorageStatus::Ready {
+    if config.external_share() && config.shared_storage_status().await != StorageStatus::Ready {
         return Err(unavailable());
     }
     Ok(())

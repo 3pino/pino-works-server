@@ -126,7 +126,7 @@ pub async fn create(
     let dest = files::file_path(&state.config, &id);
     let thumb = files::thumb_path(&state.config, &id);
     let stored = process(state, tmp, &dest, &thumb, name.to_owned(), mime).await?;
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         // The private source must survive a stop after the SQLite intent has committed.
         let parent = state.config.files_dir();
         let durable = tokio::task::spawn_blocking(move || {
@@ -175,7 +175,7 @@ pub async fn create(
         let mut tx = state.pool.begin().await?;
         let queued = async {
             store::insert(&mut tx, &row).await?;
-            if library && state.config.shared_read_only {
+            if library && state.config.external_share() {
                 row.file_name =
                     crate::attachment_publication::queue(&mut tx, &id, naming == Naming::Exact)
                         .await?;
@@ -189,12 +189,12 @@ pub async fn create(
             return Err(err);
         }
         tx.commit().await?;
-        if library && state.config.shared_read_only {
+        if library && state.config.external_share() {
             crate::attachment_publication::try_publish(state, std::slice::from_ref(&id)).await;
         }
         row
     };
-    if library && !state.config.shared_read_only {
+    if library && !state.config.external_share() {
         announce(state, &row.file_name);
     }
     Ok(row)
@@ -219,7 +219,7 @@ pub async fn replace(
     let blob_tmp = state.config.tmp_dir().join(format!("{work}.blob"));
     let thumb_tmp = state.config.tmp_dir().join(format!("{work}.thumb"));
     let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name.clone(), mime).await?;
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         let _guard = state.write_lock().await;
         let result =
             crate::attachment_change::edit(state, id, new_name, Some((blob_tmp.clone(), stored)))
@@ -325,7 +325,7 @@ pub async fn rename(
     new_name: &str,
     overwrite: bool,
 ) -> AppResult<()> {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         let _guard = state.write_lock().await;
         return crate::attachment_change::edit(state, id, Some(new_name), None).await;
     }
@@ -361,7 +361,7 @@ pub async fn rename(
 /// `attachments/` から消す。投稿されていた添付は、行を残して「削除された」にする（本体は消す）。
 /// 投稿されていない直接の添付は、行ごと消す。
 pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         return crate::trash::trash_attachment(state, id).await.map(|_| ());
     }
     let name = {

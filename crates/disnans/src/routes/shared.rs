@@ -132,7 +132,7 @@ pub(crate) async fn get(
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
     if query.thumb.is_some() {
-        let preview = if state.config.shared_read_only && found.file_id.is_some() {
+        let preview = if state.config.external_share() && found.file_id.is_some() {
             Preview::Attachment
         } else {
             Preview::Pdf
@@ -302,7 +302,7 @@ async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> 
         // ルート: 実際のフォルダ（attachments は除く）＋ 仮想の attachments（1 フォルダ・DB の添付）
         None => {
             let shared_dir = state.config.shared_dir();
-            let skip: &[&str] = if state.config.shared_read_only {
+            let skip: &[&str] = if state.config.external_share() {
                 &[ATTACHMENTS_DIR, crate::trash::NAMESPACE]
             } else {
                 &[ATTACHMENTS_DIR]

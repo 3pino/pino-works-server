@@ -311,7 +311,7 @@ mod tests {
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage,
-            shared_read_only: true,
+            shared_mode: crate::config::SharedMode::ReadRehearsal,
         };
         let (_, state) = crate::build(config, None).await.unwrap();
         let restored = dest.join("docs/note.txt");

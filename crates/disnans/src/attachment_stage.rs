@@ -70,11 +70,16 @@ pub(crate) async fn bind_manifest(
     pool: &sqlx::SqlitePool,
     data: &Path,
     root: &Path,
+    shared_id: &str,
 ) -> Result<(), StageError> {
     let mut tx = pool.begin().await?;
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachment_publication) OR EXISTS(SELECT 1 FROM attachment_change)")
-        .fetch_one(&mut *tx)
-        .await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM attachment_publication)
+             OR EXISTS(SELECT 1 FROM attachment_change)
+             OR EXISTS(SELECT 1 FROM attachment_removal)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
     if pending {
         return Err("The rehearsal snapshot contains pending attachment operations".into());
     }
@@ -120,16 +125,19 @@ pub(crate) async fn bind_manifest(
         {
             return Err("The database already has a different attachment mapping".into());
         }
-        tx.commit().await?;
-        return Ok(());
+    } else {
+        for e in entries {
+            sqlx::query("UPDATE files SET path = ? WHERE id = ?")
+                .bind(e.path)
+                .bind(e.id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
-    for e in entries {
-        sqlx::query("UPDATE files SET path = ? WHERE id = ?")
-            .bind(e.path)
-            .bind(e.id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query("INSERT OR IGNORE INTO shared_layout (slot, shared_id) VALUES (1, ?)")
+        .bind(shared_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -467,7 +475,7 @@ mod tests {
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage,
-            shared_read_only: true,
+            shared_mode: crate::config::SharedMode::ReadRehearsal,
         };
         let (app, state) = crate::build(config, None).await.unwrap();
         assert!(
@@ -475,13 +483,16 @@ mod tests {
                 .await
                 .is_err()
         );
-        bind_manifest(&state.pool, &data_dir, share).await.unwrap();
+        bind_manifest(&state.pool, &data_dir, share, "disk-test")
+            .await
+            .unwrap();
         sqlx::query("UPDATE files SET path = 'attachments/other.txt' WHERE id = ?")
             .bind(posted)
             .execute(&state.pool)
             .await
             .unwrap();
-        assert!(bind_manifest(&state.pool, &data_dir, share).await.is_err());
+        let again = bind_manifest(&state.pool, &data_dir, share, "disk-test").await;
+        assert!(again.is_err());
         let unchanged: String = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
             .bind(posted)
             .fetch_one(&state.pool)

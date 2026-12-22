@@ -128,7 +128,7 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
 }
 
 fn storage(state: &AppState) -> AppResult<SharedStorage> {
-    if state.config.shared_read_only {
+    if state.config.external_share() {
         state.config.shared_storage.clone().ok_or_else(unavailable)
     } else {
         Err(unavailable())
@@ -397,7 +397,7 @@ fn check(path: &Path, expected: &[u8; 32]) -> io::Result<()> {
     }
 }
 
-fn digest(path: &Path, size: Option<i64>) -> io::Result<[u8; 32]> {
+pub(crate) fn digest(path: &Path, size: Option<i64>) -> io::Result<[u8; 32]> {
     let meta = regular(path)?;
     if size.is_some_and(|size| u64::try_from(size) != Ok(meta.len())) {
         return Err(io::Error::other("Attachment size does not match"));

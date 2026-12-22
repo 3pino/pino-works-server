@@ -396,6 +396,11 @@ pub async fn mark_deleted(conn: &mut SqliteConnection, id: &str, now: i64) -> sq
 
 /// 行ごと消す（だれも参照していない添付）。
 pub async fn purge(conn: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
+    // A publication that has not finished has nothing left to publish.
+    sqlx::query("DELETE FROM attachment_publication WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("DELETE FROM files WHERE id = ?")
         .bind(id)
         .execute(conn)

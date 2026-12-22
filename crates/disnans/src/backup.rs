@@ -35,7 +35,9 @@ pub fn enabled() -> bool {
 
 /// 1 組のバックアップを作る。戻り値は時刻（組の名前）。
 pub async fn run(state: &SharedState) -> Result<String, String> {
-    if state.config.shared_read_only {
+    // The bodies are on another disk and are rewritten in place by SMB: hard links cannot keep a
+    // generation. Use `backup-disnans-shared` with the writers stopped.
+    if state.config.external_share() {
         return Err("The shared storage rehearsal does not run backups".into());
     }
     let dir = state.config.backup_dir();

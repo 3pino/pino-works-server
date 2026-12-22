@@ -38,10 +38,13 @@ async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
     if !backfill {
         return Ok(pool);
     }
-    let mapped: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL) OR EXISTS(SELECT 1 FROM attachment_publication)")
-            .fetch_one(&pool)
-            .await?;
+    let mapped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM attachment_publication)
+                 OR EXISTS(SELECT 1 FROM shared_layout)",
+    )
+    .fetch_one(&pool)
+    .await?;
     if mapped {
         return Err(sqlx::Error::Protocol(
             "This database uses mapped attachments; do not start it in legacy mode".into(),

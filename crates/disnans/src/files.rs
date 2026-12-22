@@ -33,7 +33,7 @@ pub(crate) async fn mapped_body(
     state: &SharedState,
     id: &str,
 ) -> crate::error::AppResult<Option<PathBuf>> {
-    if !state.config.shared_read_only {
+    if !state.config.external_share() {
         return Ok(None);
     }
     let (storage_path, editing): (Option<String>, bool) = sqlx::query_as(

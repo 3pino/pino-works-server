@@ -29,7 +29,7 @@ async fn guard_rehearsal(
     req: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    if state.config.shared_read_only
+    if state.config.shared_read_only()
         && (!matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
             || req.headers().contains_key(header::UPGRADE))
     {

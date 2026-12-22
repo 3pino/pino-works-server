@@ -157,8 +157,11 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             if let Err(err) = crate::shared_storage::require_ready(&state.config).await {
                 return err.into_response();
             }
-            if state.config.shared_read_only
-                && !matches!(req.method().as_str(), "OPTIONS" | "PROPFIND" | "GET" | "HEAD")
+            if state.config.shared_read_only()
+                && !matches!(
+                    req.method().as_str(),
+                    "OPTIONS" | "PROPFIND" | "GET" | "HEAD"
+                )
             {
                 return StatusCode::METHOD_NOT_ALLOWED.into_response();
             }
