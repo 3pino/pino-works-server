@@ -77,7 +77,7 @@ impl Config {
         self.data_dir.join("files")
     }
 
-    /// 共有フォルダの PDF のサムネイルの置き場（作り直せるので、消えても困らない）。
+    /// 共有の実体から作り直せるサムネイルの置き場。
     pub fn thumbs_dir(&self) -> PathBuf {
         self.data_dir.join("thumbs")
     }

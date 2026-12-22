@@ -24,8 +24,17 @@ pub fn file_path(config: &Config, id: &str) -> PathBuf {
 
 /// Resolve a public attachment's bytes without changing its HTTP name or ID.
 pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult<PathBuf> {
+    Ok(mapped_body(state, id)
+        .await?
+        .unwrap_or_else(|| file_path(&state.config, id)))
+}
+
+pub(crate) async fn mapped_body(
+    state: &SharedState,
+    id: &str,
+) -> crate::error::AppResult<Option<PathBuf>> {
     if !state.config.shared_read_only {
-        return Ok(file_path(&state.config, id));
+        return Ok(None);
     }
     let storage_path: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
         .bind(id)
@@ -33,7 +42,7 @@ pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult
         .await?;
     let Some(relative) = storage_path else {
         // Unpublished uploads stay in the original private directory.
-        return Ok(file_path(&state.config, id));
+        return Ok(None);
     };
     crate::shared_storage::require_ready(&state.config).await?;
     let name = relative
@@ -51,7 +60,7 @@ pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult
     {
         return Err(crate::shared_storage::unavailable());
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
 pub fn thumb_path(config: &Config, id: &str) -> PathBuf {

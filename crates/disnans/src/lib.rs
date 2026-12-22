@@ -32,6 +32,7 @@ pub mod state;
 pub mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;
+mod thumb_cache;
 pub mod trash;
 pub mod webdav;
 pub mod ws;

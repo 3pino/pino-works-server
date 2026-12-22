@@ -391,6 +391,14 @@ mod tests {
                 .bind(id).bind(name).bind(created).bind(message).bind(is_library).bind(deleted_at)
                 .execute(&live).await.unwrap();
         }
+        let img = image::DynamicImage::new_rgb8(8, 8);
+        let webp = crate::image_proc::thumbnail(&img).unwrap().data;
+        sqlx::query("UPDATE files SET mime = 'image/webp', has_thumb = 1, size = ? WHERE id = ?")
+            .bind(webp.len() as i64)
+            .bind(&library)
+            .execute(&live)
+            .await
+            .unwrap();
         let snapshot = source.join("disnans.db");
         sqlx::query("VACUUM INTO ?")
             .bind(snapshot.to_str().unwrap())
@@ -398,13 +406,13 @@ mod tests {
             .await
             .unwrap();
         let db_before = fs::read(&snapshot).unwrap();
-        fs::write(files.join(&library), b"lib").unwrap();
+        fs::write(files.join(&library), &webp).unwrap();
         fs::write(files.join(&private), b"pvt").unwrap();
         // A missing file after a successful first copy leaves no manifest.
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
             fs::read(dest.join("attachments/library.txt")).unwrap(),
-            b"lib"
+            webp
         );
         assert!(!dest.join(MANIFEST).exists());
         fs::write(files.join(&posted), b"msg").unwrap();
@@ -430,10 +438,10 @@ mod tests {
         fs::write(dest.join("attachments/posted_1_.txt"), b"msg").unwrap();
         fs::copy(dest.join(MANIFEST), source.join(MANIFEST)).unwrap();
         live.close().await;
-        check_http_rehearsal(source, &dest, &posted).await;
+        check_http_rehearsal(source, &dest, &posted, &library).await;
     }
 
-    async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str) {
+    async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str, image: &str) {
         use axum::body::{Body, to_bytes};
         use axum::extract::ConnectInfo;
         use axum::http::Request;
@@ -515,8 +523,27 @@ mod tests {
                 .status(),
             405
         );
+        let thumb_endpoint = format!("/api/files/{image}/thumb");
+        let thumb = get("GET", thumb_endpoint.clone()).await.unwrap();
+        assert_eq!(thumb.status(), 200);
+        assert_eq!(thumb.headers()["content-type"], "image/webp");
+        let thumb = to_bytes(thumb.into_body(), 4096).await.unwrap();
+        let shared_thumb = get("GET", "/api/shared/attachments/library.txt?thumb=1".into())
+            .await
+            .unwrap();
+        assert_eq!(shared_thumb.status(), 200);
+        assert_eq!(
+            to_bytes(shared_thumb.into_body(), 4096).await.unwrap(),
+            thumb
+        );
+        assert_eq!(fs::read_dir(data_dir.join("thumbs")).unwrap().count(), 1);
         fs::remove_file(&marker).unwrap();
-        for uri in [id_endpoint, "/api/shared".into(), "/dav/".into()] {
+        for uri in [
+            id_endpoint,
+            thumb_endpoint,
+            "/api/shared".into(),
+            "/dav/".into(),
+        ] {
             assert_eq!(get("GET", uri).await.unwrap().status(), 503);
         }
         state.pool.close().await;
