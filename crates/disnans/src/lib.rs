@@ -85,6 +85,7 @@ pub async fn build_with_push(
 
     let pool = if config.shared_read_only {
         let pool = db::connect_rehearsal(&config.db_path()).await?;
+        share_stage::verify_staged_trash(&pool, config.trash_dir()).await?;
         attachment_stage::bind_manifest(&pool, &config.data_dir, &config.shared_dir()).await?;
         pool
     } else {

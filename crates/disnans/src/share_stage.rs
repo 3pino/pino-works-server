@@ -17,6 +17,7 @@ use crate::webdav::tree::ATTACHMENTS_DIR;
 
 type StageError = Box<dyn std::error::Error + Send + Sync>;
 const SPECIAL: [&str; 3] = [ATTACHMENTS_DIR, NAMESPACE, MANIFEST];
+const TRASH_ROWS: &str = "SELECT id, kind, state, size FROM shared_trash";
 
 /// `snapshot` contains `disnans.db`, `files/`, `shared/`, and `trash/`. It must be offline.
 /// `output` is an existing, private directory on the target disk. This never marks it ready or
@@ -37,9 +38,7 @@ pub async fn stage(snapshot: &Path, output: &Path) -> Result<usize, StageError> 
     if check != "ok" {
         return Err("Snapshot database check failed".into());
     }
-    let rows: Vec<TrashRow> = sqlx::query_as("SELECT id, kind, state, size FROM shared_trash")
-        .fetch_all(&mut conn)
-        .await?;
+    let rows: Vec<TrashRow> = sqlx::query_as(TRASH_ROWS).fetch_all(&mut conn).await?;
     conn.close().await?;
     let into = output.clone();
     tokio::task::spawn_blocking(move || -> Result<(), StageError> {
@@ -59,6 +58,14 @@ pub async fn stage(snapshot: &Path, output: &Path) -> Result<usize, StageError> 
     })
     .await??;
     crate::attachment_stage::stage(&snapshot, &output).await
+}
+
+pub(crate) async fn verify_staged_trash(
+    pool: &sqlx::SqlitePool,
+    trash: std::path::PathBuf,
+) -> Result<(), StageError> {
+    let rows = sqlx::query_as(TRASH_ROWS).fetch_all(pool).await?;
+    tokio::task::spawn_blocking(move || check_trash(&trash, &rows)).await?
 }
 
 fn check_unpublished(output: &Path) -> io::Result<()> {
@@ -238,5 +245,39 @@ mod tests {
         fs::write(dest.join("docs/first.txt"), b"wrong").unwrap();
         assert!(stage(&snapshot, &dest).await.is_err());
         assert_eq!(fs::read(dest.join("docs/first.txt")).unwrap(), b"wrong");
+
+        let data = tmp.path().join("data");
+        fs::create_dir_all(data.join("files")).unwrap();
+        fs::copy(snapshot.join("disnans.db"), data.join("disnans.db")).unwrap();
+        fs::copy(dest.join(MANIFEST), data.join(MANIFEST)).unwrap();
+        fs::write(dest.join(MARKER), "disk-test\n").unwrap();
+        let shared_storage = crate::shared_storage::SharedStorage::from_vars(
+            Some(dest.to_str().unwrap().into()),
+            Some("disk-test".into()),
+        )
+        .unwrap();
+        let config = crate::config::Config {
+            data_dir: data,
+            dev: true,
+            image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
+            shared_storage,
+            shared_read_only: true,
+        };
+        let (_, state) = crate::build(config, None).await.unwrap();
+        let restored = dest.join("docs/note.txt");
+        assert_eq!(
+            crate::trash::restore(&state, &ids[0]).await.unwrap(),
+            "docs/note.txt"
+        );
+        assert_eq!(fs::read(&restored).unwrap(), b"v1");
+        let conflict = crate::trash::restore(&state, &ids[1]).await.unwrap_err();
+        assert_eq!(conflict.status, 409);
+        assert_eq!(fs::read(&restored).unwrap(), b"v1");
+        fs::rename(&restored, dest.join("docs/first-version.txt")).unwrap();
+        assert_eq!(
+            crate::trash::restore(&state, &ids[1]).await.unwrap(),
+            "docs/note.txt"
+        );
+        assert_eq!(fs::read(&restored).unwrap(), b"v2");
     }
 }
