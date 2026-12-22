@@ -16,6 +16,12 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 | `DISNANS_SHARED_DIR` | なし | 共有フォルダの絶対パス |
 | `DISNANS_SHARED_ID` | なし | 共有フォルダの `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
 | `DISNANS_SHARED_MODE` | なし | `external` で共有フォルダに保存する（[切り替え](../../CONTRIBUTING.md#共有に切り替える)の後に設定する）。`rehearsal`・`write-rehearsal` は[移行の予行](../../CONTRIBUTING.md#disnans-の添付移行を試す) |
+| `DISNANS_SMB_GROUP` | なし | Samba が書き込む Unix グループ。共有直下の通常フォルダをこのグループに書き込み可にする（Linux のみ） |
+
+`DISNANS_SMB_GROUP` を設定すると、SMB の変更をアプリに知らせ、SMB で削除したファイルをゴミ箱に入れます。次のものはゴミ箱に入りません。
+
+- 上書きされる前の内容
+- `~$*`・`*.tmp`・`*.part` の名前のファイル
 
 `DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` のみを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
 

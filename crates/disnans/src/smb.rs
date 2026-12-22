@@ -322,7 +322,8 @@ mod watch {
         if let Err(e) = watcher.watch(&share, RecursiveMode::Recursive) {
             tracing::warn!("Changes made over SMB are not announced: {e}");
         }
-        // What was deleted while nothing was watching.
+        // What was deleted while nothing was watching, once even the latest of it is settled.
+        tokio::time::sleep(SETTLE).await;
         import(state).await;
 
         loop {
