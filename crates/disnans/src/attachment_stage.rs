@@ -12,7 +12,6 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::attachment_names::{name_key, portable, portable_name, portable_numbered};
 use crate::noreplace::rename_no_replace;
-use crate::webdav::names::valid_name;
 
 pub(crate) const MANIFEST: &str = "attachment-paths.json";
 
