@@ -1,0 +1,17 @@
+#!/bin/sh
+# Samba preexec. The marker value must match DISNANS_SHARED_ID.
+# Fail closed before entering the share. This does not mount anything.
+set -eu
+mnt=/media/sanpino/ssd_share01
+root=$mnt/disnans
+uuid=ea707946-db3f-4d64-a1e4-7ef4e0c3e1ab
+marker=$root/.pino-shared-id
+
+[ -d "$root" ] && [ ! -L "$root" ] || exit 1
+[ -d "$root/attachments" ] && [ ! -L "$root/attachments" ] || exit 1
+[ -f "$marker" ] && [ ! -L "$marker" ] || exit 1
+[ "$(/usr/bin/findmnt -rn --mountpoint "$mnt" -o FSTYPE,UUID)" = "ext4 $uuid" ] || exit 1
+[ "$(/usr/bin/findmnt -rn --target "$root" -o TARGET)" = "$mnt" ] || exit 1
+id=pino-disnans-cucum-ssd-v1
+printf '%s\n' "$id" | /usr/bin/cmp -s -- "$marker" - ||
+    printf '%s' "$id" | /usr/bin/cmp -s -- "$marker" -

@@ -4,6 +4,7 @@
 #   scripts/deploy.sh                 # deploy the latest release and restart
 #   scripts/deploy.sh v0.1.0          # deploy a given tag
 #   scripts/deploy.sh --migrate       # first time only: take over disnans.service and offsave.service
+#   scripts/deploy.sh --check-disnans-smb  # stage and validate the disabled Samba config without applying it
 #
 # The server is not built here: the host downloads the release asset built by
 # .github/workflows/release.yml (ubuntu-22.04).
@@ -26,17 +27,33 @@ LEGACY_DISNANS_PORT=8080
 LEGACY_OFFSAVE_PORT=8090
 
 MIGRATE=0
+CHECK_SAMBA=0
 TAG=""
 for arg in "$@"; do
   case "$arg" in
     --migrate) MIGRATE=1 ;;
-    -h | --help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --check-disnans-smb) CHECK_SAMBA=1 ;;
+    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     v*) TAG="$arg" ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+if [[ $CHECK_SAMBA == 1 ]]; then
+  if [[ $MIGRATE != 0 || -n $TAG ]]; then
+    echo '--check-disnans-smb cannot be combined with a deployment' >&2
+    exit 2
+  fi
+  samba=$(cd "$(dirname "$0")/../samba" && pwd)
+  stage=$(ssh "$HOST" 'umask 077; mktemp -d "$HOME/.local/state/disnans-samba.XXXXXXXX"')
+  scp -- "$samba/disnans.conf" "$samba/storage-ready.sh" "$samba/check-config.sh" \
+    "$samba/rehearse-access.sh" "$HOST:$stage/"
+  ssh "$HOST" bash "$stage/check-config.sh"
+  printf 'Staged for inspection: %s:%s\n' "$HOST" "$stage"
+  exit 0
+fi
 
 if [[ -z $TAG ]]; then
   TAG="$(gh release view --repo "$REPO" --json tagName -q .tagName)"
