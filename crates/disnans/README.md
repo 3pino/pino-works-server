@@ -13,10 +13,11 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 |---|---|---|
 | `DISNANS_IMAGE_MAX_EDGE` | `800` | 保存する静止画の長辺の最大ピクセル数（これより大きい画像は縮小する） |
 | `DISNANS_BACKUP` | なし | `0` で内蔵のバックアップ（`<データ>/disnans/backup/`）を止める |
-| `DISNANS_SHARED_DIR` | なし | 移行先を確認するための絶対パス。共有先は切り替えません |
-| `DISNANS_SHARED_ID` | なし | 移行先の `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
+| `DISNANS_SHARED_DIR` | なし | 共有フォルダの絶対パス |
+| `DISNANS_SHARED_ID` | なし | 共有フォルダの `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
+| `DISNANS_SHARED_MODE` | なし | `external` で共有フォルダに保存する。[切り替え](../../CONTRIBUTING.md)の後に設定する |
 
-移行先を確認するときは2つの変数を設定します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
+`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` だけを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
 
 ## PDF のサムネイル
 
