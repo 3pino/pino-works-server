@@ -4,7 +4,7 @@
 #   scripts/deploy.sh                 # deploy the latest release and restart
 #   scripts/deploy.sh v0.1.0          # deploy a given tag
 #   scripts/deploy.sh --migrate       # first time only: take over disnans.service and offsave.service
-#   scripts/deploy.sh --check-disnans-smb  # stage and validate the disabled Samba config without applying it
+#   scripts/deploy.sh --check-disnans-smb  # stage and validate the Disnans Samba files without applying them
 #
 # The server is not built here: the host downloads the release asset built by
 # .github/workflows/release.yml (ubuntu-22.04).
@@ -49,7 +49,7 @@ if [[ $CHECK_SAMBA == 1 ]]; then
   samba=$(cd "$(dirname "$0")/../samba" && pwd)
   stage=$(ssh "$HOST" 'umask 077; mktemp -d "$HOME/.local/state/disnans-samba.XXXXXXXX"')
   scp -- "$samba/disnans.conf" "$samba/storage-ready.sh" "$samba/check-config.sh" \
-    "$samba/rehearse-access.sh" "$HOST:$stage/"
+    "$samba/rehearse-access.sh" "$samba/install.sh" "$HOST:$stage/"
   ssh "$HOST" bash "$stage/check-config.sh"
   printf 'Staged for inspection: %s:%s\n' "$HOST" "$stage"
   exit 0

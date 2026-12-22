@@ -5,11 +5,12 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 conf=$here/disnans.conf
 
 sh -n "$here/storage-ready.sh"
+bash -n "$here/install.sh"
 get() {
     testparm -s --section-name=disnans --parameter-name="$1" "$conf" 2>/dev/null
 }
 [[ $(get 'path') == /media/sanpino/ssd_share01/disnans ]]
-[[ $(get 'available') == No ]]
+[[ $(get 'available') == Yes ]]
 [[ $(get 'read only') == Yes ]]
 [[ $(get 'guest ok') == No ]]
 [[ $(get 'valid users') == sanpino ]]
@@ -21,4 +22,4 @@ get() {
 [[ $(get 'preexec') == /usr/local/libexec/pino-disnans-storage-ready ]]
 [[ $(get 'preexec close') == Yes ]]
 testparm -s "$conf" >/dev/null
-printf 'Disnans Samba fragment passes checks and is disabled\n'
+printf 'Disnans Samba fragment passes checks\n'

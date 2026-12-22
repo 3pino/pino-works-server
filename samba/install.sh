@@ -1,0 +1,36 @@
+#!/bin/bash
+# Publish the read-only [disnans] share on cucum-ubu24. Run as root from the staged folder.
+# Run it again to apply a changed fragment. Existing shares and passwords are not changed.
+set -euo pipefail
+umask 022
+[[ $EUID == 0 && $(hostname -s) == cucum-ubu24 ]] || { echo 'Run as root on cucum-ubu24' >&2; exit 1; }
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+smb=disnans-smb
+login=sanpino
+conf=/etc/samba/smb.conf
+fragment=/etc/samba/pino-disnans.conf
+ready=/usr/local/libexec/pino-disnans-storage-ready
+include="include = $fragment"
+
+[[ $(getent passwd "$smb" | cut -d: -f7) == /usr/sbin/nologin ]]
+[[ $(passwd -S "$smb" | awk '{print $2}') == L ]]
+pdbedit -L | cut -d: -f1 | grep -qx "$login"
+
+install -D -o root -g root -m 0755 "$here/storage-ready.sh" "$ready"
+# Traversal only: the Samba user cannot list the mount points.
+setfacl -m "u:$smb:--x" /media/sanpino
+# The same checks and the same user as a client connection.
+runuser -u "$smb" -- "$ready" </dev/null || { echo 'The share is not ready' >&2; exit 1; }
+
+install -o root -g root -m 0644 "$here/disnans.conf" "$fragment"
+new=$(mktemp)
+trap 'rm -f -- "$new"' EXIT
+cp -- "$conf" "$new"
+grep -qxF "$include" "$new" || printf '\n%s\n' "$include" >>"$new"
+testparm -s "$new" >/dev/null 2>&1 || { echo 'testparm rejected the new configuration' >&2; exit 1; }
+[[ $(testparm -s --section-name=disnans --parameter-name='read only' "$new" 2>/dev/null) == Yes ]]
+[[ -e $conf.before-disnans ]] || cp -p -- "$conf" "$conf.before-disnans"
+install -o root -g root -m 0644 "$new" "$conf"
+systemctl reload smbd
+printf 'Published [disnans] (read only)\n'
