@@ -1,8 +1,10 @@
 # offsave-server
 
+最終更新: v0.3.9
+
 Offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [Offsave](https://github.com/3pino/offsave)。
 
-ライブラリだけ。pino-works-server が `/offsave` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。データは `<データ>/offsave/`（`offsave.db`）。
+ライブラリのみ。pino-works-server が `/offsave` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。データは `<データ>/offsave/`（`offsave.db`）。
 
 ## 友達への通知
 
@@ -14,14 +16,14 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 | 設定 | 読む | 変える | 変えたとき |
 |---|---|---|---|
-| 監視を一時停止するアプリ（`android:…` だけ、20 件まで） | `GET /api/pause-apps` | `POST /api/pause-apps` `{"add":[…],"remove":[…]}` | 全員に通知（`rule_changed`）し、全員のデバイスに方針を送り直す |
-| 非表示のアプリ（「今日の利用」で初めは隠す） | `GET /api/hidden` | `POST /api/hidden` `{"add":[…],"remove":[…]}` | 通知しない（表示だけの設定） |
+| 監視を一時停止するアプリ（`android:…` のみ、20 件まで） | `GET /api/pause-apps` | `POST /api/pause-apps` `{"add":[…],"remove":[…]}` | 全員に通知（`rule_changed`）し、全員のデバイスに方針を送り直す |
+| 非表示のアプリ（「今日の利用」で初めは隠す） | `GET /api/hidden` | `POST /api/hidden` `{"add":[…],"remove":[…]}` | 通知しない（表示のみの設定） |
 
 どちらも、各ユーザーの状態（`UserStatus` の `pause_apps`・`hidden`）とデバイスの方針（`Policy.pause_apps`）にも入る。前の版のアプリの `PUT /api/users/{id}/pause-apps`（一覧をまるごと送る）は、いまの一覧との差を足し・外しとして受け付ける。
 
-### ほかのアプリから読む（Widfull など）
+### 他のアプリから読む（Widfull など）
 
-`GET /api/shared-settings` が、全員で 1 つの設定をまとめて返す。認証はほかの API と同じ（Tailscale の whois）で、CORS は開いている。
+`GET /api/shared-settings` が、全員で 1 つの設定をまとめて返す。認証は他の API と同じ（Tailscale の whois）で、CORS は開いている。
 
 ```json
 { "pause_apps": ["android:jp.ne.paypay.android.app"], "hidden": ["android:com.example"] }
@@ -34,13 +36,13 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 デバイスの Pinohub がサーバーにつながっているときは、アプリは自分の WebSocket（`/api/ws/device`）を開かずに、同じメッセージを Pinohub の `up` で送れる（`src/up.rs`）。デバイスを起こす接続が 1 本で済む。
 
 - `up` の `data`: `{"token":"<デバイスのトークン>","msg":<DeviceMsg>}`。認証は WebSocket と同じ（Pinohub の接続の Tailscale のユーザーと、デバイスのトークン）
-- 返事（`ServerMsg`）は、Pinohub の push で、送ってきたデバイスだけに届く（3 分保持）
+- 返事（`ServerMsg`）は、Pinohub の push で、送ってきたデバイスのみに届く（3 分保持）
 - `data` に `ref`（数か文字列）を付けると、その返事に同じ `ref` が付く。ルールの変更で送る方針には付かないので、アプリは、`ref` の合う方針で、送った利用区間が届いたと分かる
 - 友達がルールを変えたときの方針も、最後の 10 分に `up` を送ってきたデバイスへ push で送る（WebSocket でつながっているデバイスには、WebSocket で）
 - 友達のイベントは push で全デバイスに届くので、ハートビートの追いつき（`last_event_id`）は使わない
 - 生存の確認（`OFFSAVE_SUSPECT_AFTER_SECS`）は、どちらの経路のハートビートも同じに数える
 
-## 環境変数（Offsave だけのもの）
+## 環境変数（Offsave のみのもの）
 
 | 環境変数 | 既定値 | 内容 |
 |---|---|---|
@@ -50,7 +52,7 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 ## バックアップ
 
-ホストの自動更新で入れ替える直前に、DB を `<データ>/offsave/backup/offsave-<時刻>.db` に写す（VACUUM INTO）。新しい 5 個だけ残す。
+ホストの自動更新で入れ替える直前に、DB を `<データ>/offsave/backup/offsave-<時刻>.db` に写す（VACUUM INTO）。新しい 5 個のみ残す。
 
 ## 注意
 
