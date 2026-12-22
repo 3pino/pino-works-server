@@ -52,6 +52,16 @@ REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用
 
 `PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
 
+## 移行後のバックアップを試す
+
+Disnans と SMB の書き込みを止めます。`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` を指定し、非公開フォルダの中に新しい世代を作ります。
+
+```sh
+pino-works-server backup-disnans-shared /path/to/disnans-data /path/to/new-generation
+```
+
+復元には同じ世代の `data/` と `share/` を使います。復元先で `.pino-shared-id` と共有フォルダのアクセス権を設定します。このコマンドは既存の世代を上書きしたり消したりしません。
+
 ## リリース
 
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。

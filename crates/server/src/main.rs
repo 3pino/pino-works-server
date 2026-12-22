@@ -37,6 +37,18 @@ async fn main() -> Result<(), BoxError> {
             println!("Verified {count} staged Disnans attachments");
             return Ok(());
         }
+        Some("backup-disnans-shared") => {
+            let (Some(data), Some(generation), None) = (args.next(), args.next(), args.next())
+            else {
+                return Err(
+                    "Usage: pino-works-server backup-disnans-shared <disnans-data> <new-generation>".into(),
+                );
+            };
+            disnans_server::offline_backup::create(Path::new(&data), Path::new(&generation))
+                .await?;
+            println!("Verified Disnans backup generation");
+            return Ok(());
+        }
         _ => {}
     }
     tracing_subscriber::fmt()

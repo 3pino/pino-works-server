@@ -112,7 +112,7 @@ pub(crate) async fn bind_manifest(
     Ok(())
 }
 
-fn checked_dir(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn checked_dir(path: &Path) -> io::Result<PathBuf> {
     if !fs::symlink_metadata(path)?.is_dir() {
         return Err(io::Error::other(format!(
             "Not a directory: {}",
@@ -122,7 +122,7 @@ fn checked_dir(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize()
 }
 
-fn regular(path: &Path) -> io::Result<fs::Metadata> {
+pub(crate) fn regular(path: &Path) -> io::Result<fs::Metadata> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() {
         return Err(io::Error::other(format!(
@@ -229,16 +229,16 @@ fn publish(
 }
 
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
 #[cfg(not(unix))]
-fn sync_dir(_: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn same_file(src: &Path, dest: &Path, mut size: u64) -> io::Result<bool> {
+pub(crate) fn same_file(src: &Path, dest: &Path, mut size: u64) -> io::Result<bool> {
     if regular(dest)?.len() != size {
         return Ok(false);
     }

@@ -53,7 +53,7 @@ impl SharedStorage {
         Ok(Some(Self { dir, id }))
     }
 
-    fn check(&self) -> bool {
+    pub(crate) fn check(&self) -> bool {
         let marker = self.dir.join(MARKER);
         let Ok(root) = std::fs::symlink_metadata(&self.dir) else {
             return false;

@@ -20,6 +20,7 @@ pub mod image_proc;
 pub mod links;
 pub mod noreplace;
 pub mod notify;
+pub mod offline_backup;
 pub mod pdf_thumb;
 pub mod plugins;
 pub mod presence;
