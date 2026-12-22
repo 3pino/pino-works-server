@@ -58,6 +58,8 @@ REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用
 
 `PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
 
+書き込みを試すには、`DISNANS_SHARED_MODE=write-rehearsal` を指定します。データと共有は使い捨てのコピーにします。このモードで起動したデータは、移行前の構成では起動できません。
+
 ## 移行後のバックアップを試す
 
 Disnans と SMB の書き込みを止めます。`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` を指定し、非公開フォルダの中に新しい世代を作ります。
