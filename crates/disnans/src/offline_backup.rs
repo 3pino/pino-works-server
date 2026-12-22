@@ -32,7 +32,7 @@ pub async fn create_legacy(data: &Path, output: &Path) -> Result<(), BackupError
     create_generation(data, output, None).await
 }
 
-async fn create_generation(
+pub(crate) async fn create_generation(
     data: &Path,
     output: &Path,
     storage: Option<SharedStorage>,
@@ -195,6 +195,20 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
         .await?;
     if check != ["ok"] {
         return Err("Backup database check failed".into());
+    }
+    let has_publication: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment_publication')",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    if has_publication {
+        let pending: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachment_publication)")
+                .fetch_one(&mut conn)
+                .await?;
+        if pending {
+            return Err("Finish pending attachment publication before creating this backup".into());
+        }
     }
     let has_path: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'path')",

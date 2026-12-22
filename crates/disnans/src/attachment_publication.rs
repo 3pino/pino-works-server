@@ -119,10 +119,16 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
         sqlx::query_scalar("SELECT file_id FROM attachment_publication ORDER BY file_id")
             .fetch_all(&state.pool)
             .await?;
+    let mut result = Ok(());
     for id in ids {
-        finish(state, &id).await?;
+        if let Err(err) = finish(state, &id).await {
+            tracing::warn!(file = %id, "Attachment publication is pending: {err:?}");
+            if result.is_ok() {
+                result = Err(err);
+            }
+        }
     }
-    Ok(())
+    result
 }
 
 async fn finish(state: &AppState, id: &str) -> AppResult<()> {
@@ -375,6 +381,16 @@ mod tests {
         let listed = store::attachment_items(&state.pool).await.unwrap();
         assert!(listed.is_empty());
         assert!(recover(&state).await.is_err());
+        let generation = tmp.path().join("generation");
+        let err = crate::offline_backup::create_generation(
+            &state.config.data_dir,
+            &generation,
+            state.config.shared_storage.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("pending attachment publication"));
+        assert!(!generation.exists());
         assert_eq!(fs::read(&private).unwrap(), b"abc");
         assert_eq!(fs::read(&published).unwrap(), b"bad");
         // Exact bytes already visible simulates a stop after the rename but before SQLite commit.
