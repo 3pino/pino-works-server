@@ -210,6 +210,16 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
             return Err("Finish pending attachment publication before creating this backup".into());
         }
     }
+    let has_edit_journal: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'attachment_change')",
+    )
+    .fetch_one(&mut conn)
+    .await?;
+    if has_edit_journal {
+        crate::attachment_change::ensure_idle(&mut conn)
+            .await
+            .map_err(|_| "Finish pending attachment edits before creating this backup")?;
+    }
     let has_path: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'path')",
     )

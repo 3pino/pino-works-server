@@ -219,6 +219,16 @@ pub async fn replace(
     let blob_tmp = state.config.tmp_dir().join(format!("{work}.blob"));
     let thumb_tmp = state.config.tmp_dir().join(format!("{work}.thumb"));
     let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name.clone(), mime).await?;
+    if state.config.shared_read_only {
+        let _guard = state.write_lock().await;
+        let result =
+            crate::attachment_change::edit(state, id, new_name, Some((blob_tmp.clone(), stored)))
+                .await;
+        let _ = tokio::fs::remove_file(&blob_tmp).await;
+        let _ = tokio::fs::remove_file(&thumb_tmp).await;
+        result?;
+        return store::get(&state.pool, id).await?.ok_or_else(not_found);
+    }
 
     let row = {
         let _guard = state.write_lock().await;
@@ -315,6 +325,10 @@ pub async fn rename(
     new_name: &str,
     overwrite: bool,
 ) -> AppResult<()> {
+    if state.config.shared_read_only {
+        let _guard = state.write_lock().await;
+        return crate::attachment_change::edit(state, id, Some(new_name), None).await;
+    }
     let mut removed: Option<FileRow> = None;
     {
         let _guard = state.write_lock().await;
@@ -347,6 +361,9 @@ pub async fn rename(
 /// `attachments/` から消す。投稿されていた添付は、行を残して「削除された」にする（本体は消す）。
 /// 投稿されていない直接の添付は、行ごと消す。
 pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
+    if state.config.shared_read_only {
+        return crate::trash::trash_attachment(state, id).await.map(|_| ());
+    }
     let name = {
         let _guard = state.write_lock().await;
         let current = store::get(&state.pool, id)

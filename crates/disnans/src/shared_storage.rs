@@ -1,7 +1,7 @@
 //! Read-only check of the future share. Never creates the directory or its marker.
 
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 pub(crate) const MARKER: &str = ".pino-shared-id";
 const MAX_ID_LEN: usize = 128;
@@ -81,6 +81,18 @@ impl SharedStorage {
         bytes.strip_suffix(b"\n").unwrap_or(&bytes) == self.id.as_bytes()
     }
 
+    pub(crate) fn pin_attachments(
+        &self,
+    ) -> crate::error::AppResult<(PinnedDirectory, PinnedDirectory)> {
+        let root = PinnedDirectory::open(self.dir()).map_err(|_| unavailable())?;
+        if !self.check_marker(root.path()) {
+            return Err(unavailable());
+        }
+        let bodies =
+            PinnedDirectory::open(&root.path().join("attachments")).map_err(|_| unavailable())?;
+        Ok((root, bodies))
+    }
+
     pub(crate) async fn status(storage: Option<&Self>) -> StorageStatus {
         let Some(storage) = storage.cloned() else {
             return StorageStatus::NotConfigured;
@@ -89,6 +101,42 @@ impl SharedStorage {
             Ok(true) => StorageStatus::Ready,
             _ => StorageStatus::Unavailable,
         }
+    }
+}
+
+/// A lazy unmount must not redirect an in-flight write to the directory under the mount.
+/// Keep this handle alive for the duration of the filesystem operation and recheck the marker
+/// at the configured path before committing metadata.
+pub(crate) struct PinnedDirectory {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    _dir: std::os::fd::OwnedFd,
+}
+
+impl PinnedDirectory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+            use std::os::fd::AsRawFd;
+            let dir = open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            Ok(Self {
+                path: PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())),
+                _dir: dir,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(Self {
+            path: crate::attachment_stage::checked_dir(path)?,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 }
 

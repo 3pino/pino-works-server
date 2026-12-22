@@ -2,6 +2,7 @@
 //!
 //! pino-works-server が `/disnans` の下に載せる（ライブラリだけ。起動・自動更新はホストが持つ）。
 
+pub mod attachment_change;
 pub mod attachment_names;
 pub mod attachment_publication;
 pub mod attachment_stage;

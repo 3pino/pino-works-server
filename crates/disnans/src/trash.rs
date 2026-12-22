@@ -319,6 +319,9 @@ pub async fn trash_shared(
 /// blob と thumb を動かし、files 行は `deleted_at` で隠す（remove_row は呼ばない）。
 pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<SharedTrashEntry> {
     let _guard = state.write_lock().await;
+    if state.config.shared_read_only {
+        crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
+    }
     let row = store::get(&state.pool, file_id)
         .await?
         .filter(|r| r.deleted_at.is_none() && (r.message_id.is_some() || r.library))
@@ -426,6 +429,9 @@ async fn finish_attachment_trash(
 /// 同名があれば 409 `exists`（移動が失敗するので、先に見ない。消さずに残す）。
 pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
     let _guard = state.write_lock().await;
+    if state.config.shared_read_only {
+        crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
+    }
     crate::shared_storage::require_ready(&state.config).await?;
     let row = ready_row(state, id).await?;
     if row.kind == KIND_ATTACHMENT {

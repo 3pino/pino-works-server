@@ -36,10 +36,16 @@ pub(crate) async fn mapped_body(
     if !state.config.shared_read_only {
         return Ok(None);
     }
-    let storage_path: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let (storage_path, editing): (Option<String>, bool) = sqlx::query_as(
+        "SELECT path, EXISTS(SELECT 1 FROM attachment_change j WHERE j.file_id = files.id)
+         FROM files WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    if editing {
+        return Err(crate::shared_storage::unavailable());
+    }
     let Some(relative) = storage_path else {
         // Unpublished uploads stay in the original private directory.
         return Ok(None);

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use disnans_shared::ServerEvent;
 use sqlx::SqliteConnection;
@@ -41,6 +41,7 @@ pub(crate) async fn queue_message(
 /// Called inside the same transaction as the message or library entry, holding the write lock.
 /// A requested REST path is exact; names from earlier chat uploads can be normalized on posting.
 pub(crate) async fn queue(conn: &mut SqliteConnection, id: &str, exact: bool) -> AppResult<String> {
+    crate::attachment_change::ensure_idle(conn).await?;
     if let Some(name) =
         sqlx::query_scalar("SELECT name FROM attachment_publication WHERE file_id = ?")
             .bind(id)
@@ -209,19 +210,13 @@ fn copy_to_share(
     name: &str,
     size: u64,
 ) -> AppResult<()> {
-    let pinned =
-        PinnedDirectory::open(storage.dir()).map_err(|_| crate::shared_storage::unavailable())?;
-    if !storage.check_marker(pinned.path()) {
-        return Err(crate::shared_storage::unavailable());
-    }
-    let attachments = PinnedDirectory::open(&pinned.path().join("attachments"))
-        .map_err(|_| crate::shared_storage::unavailable())?;
+    let (pinned, attachments) = storage.pin_attachments()?;
     let dest = attachments.path().join(name);
     copy_verified(source, pinned.path(), &dest, size).map_err(AppError::internal)?;
     Ok(())
 }
 
-fn copy_verified(source: &Path, work: &Path, dest: &Path, size: u64) -> io::Result<()> {
+pub(crate) fn copy_verified(source: &Path, work: &Path, dest: &Path, size: u64) -> io::Result<()> {
     if regular(source)?.len() != size {
         return Err(io::Error::other("Private attachment size does not match"));
     }
@@ -250,44 +245,10 @@ fn copy_verified(source: &Path, work: &Path, dest: &Path, size: u64) -> io::Resu
     sync_dir(work)
 }
 
-/// On the Linux server, pin the mount while copying and publishing. A lazy unmount cannot
-/// redirect a rename to the directory under the mount. Recheck the configured path afterwards.
-struct PinnedDirectory {
-    path: PathBuf,
-    #[cfg(target_os = "linux")]
-    _dir: std::os::fd::OwnedFd,
-}
-
-impl PinnedDirectory {
-    fn open(path: &Path) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            use rustix::fs::{Mode, OFlags, open};
-            use std::os::fd::AsRawFd;
-            let dir = open(
-                path,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            Ok(Self {
-                path: PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())),
-                _dir: dir,
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        Ok(Self {
-            path: crate::attachment_stage::checked_dir(path)?,
-        })
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
     use crate::attachments::{Naming, create};
@@ -295,7 +256,7 @@ mod tests {
     use crate::state::SharedState;
     use crate::store::{files as store, users};
 
-    async fn prepare(root: &Path) -> (SharedState, PathBuf) {
+    pub(crate) async fn prepare(root: &Path) -> (SharedState, PathBuf) {
         let data_dir = root.join("data");
         let share = root.join("share");
         fs::create_dir(&data_dir).unwrap();
