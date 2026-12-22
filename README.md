@@ -2,7 +2,7 @@
 
 最終更新: v0.3.9
 
-3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中だけで動かす。
+3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
 | アプリ | パス | 中身 |
 | --- | --- | --- |
@@ -61,7 +61,7 @@
 - Disnans（`DISNANS_BACKUP=0` のときを除く）と Offsave のバックアップを取ってから（Pinohub は取らない）、今のバイナリを `pino-works-server.prev` に残し、`rename` で置き換える。
 - 置き換えたら、WebSocket の接続を閉じ、HTTP の接続を穏やかに止め（5 秒まで待つ）、**終了コード 75** で終わる。
 - **前提**: systemd のユニットが `Restart=on-failure`（`scripts/deploy.sh` の書き方）。`SuccessExitStatus=75` や `RestartPreventExitStatus=75` を入れない。
-- 失敗は警告のログだけで、次の周期に再試行する。同じ版で 3 回失敗したら、その版は再起動まで諦める。
+- 失敗は警告のログのみで、次の周期に再試行する。同じ版で 3 回失敗したら、その版は再起動まで諦める。
 - 元に戻すときは、`.prev` を元の名前に戻して、サービスを再起動する。
 
 ## 障害の切り分け
