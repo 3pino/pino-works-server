@@ -48,6 +48,8 @@ impl DevServer {
             data_dir,
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
+            shared_storage: None,
+            shared_read_only: false,
         };
         let (app, state) = crate::build_with_push(config, None, push).await.unwrap();
         let server = Listening::start(app).await;

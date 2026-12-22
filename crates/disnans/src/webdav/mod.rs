@@ -154,6 +154,14 @@ pub fn router(state: SharedState) -> Router<SharedState> {
         let dav = handler(&state, &user.id, locks.clone());
         let state = state.clone();
         async move {
+            if let Err(err) = crate::shared_storage::require_ready(&state.config).await {
+                return err.into_response();
+            }
+            if state.config.shared_read_only
+                && !matches!(req.method().as_str(), "OPTIONS" | "PROPFIND" | "GET" | "HEAD")
+            {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
             // フォルダの DELETE は、dav-server が中身を先に一つずつ消す。共有フォルダの直下と
             // `attachments/` は、中身ごと消させない（403）
             if deletes_a_reserved_folder(&req) {

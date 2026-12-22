@@ -43,6 +43,22 @@ pub struct Apps {
 
 /// Opens every app's data and starts their background tasks.
 pub async fn build(config: &Config) -> Result<Apps, BoxError> {
+    let disnans_config =
+        disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
+    if disnans_config.shared_read_only
+        && (config.auto_update
+            || !config.bind.ip().is_loopback()
+            || config
+                .local_bind
+                .is_some_and(|addr| !addr.ip().is_loopback())
+            || config
+                .legacy_disnans
+                .iter()
+                .chain(&config.legacy_offsave)
+                .any(|addr| !addr.ip().is_loopback()))
+    {
+        return Err("The Disnans rehearsal requires loopback listeners and no auto-update".into());
+    }
     // pinohub first: the other apps hand their notifications to it
     let pinohub_config = pinohub_server::Config {
         data_dir: config.pinohub_dir(),
@@ -56,8 +72,6 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     });
     let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify.clone()).await?;
 
-    let disnans_config =
-        disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
     let push: Arc<dyn disnans_server::notify::PushSink> =
         Arc::new(AppPush::new(&pinohub, "disnans"));
     let (disnans_router, disnans) =
@@ -199,11 +213,12 @@ impl Apps {
     }
 }
 
-/// Liveness of the whole server: the version and whether each app's DB answers. No auth.
+/// Server version, app database liveness and storage diagnostics. No auth.
 async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value>) {
     let disnans = db_ok(&apps.disnans.pool).await;
     let offsave = db_ok(&apps.offsave.pool).await;
     let pinohub = db_ok(&apps.pinohub.state().pool).await;
+    let shared_storage = apps.disnans.config.shared_storage_status().await;
     let ok = disnans && offsave && pinohub;
     let status = if ok {
         StatusCode::OK
@@ -216,6 +231,7 @@ async fn health(State(apps): State<Apps>) -> (StatusCode, Json<serde_json::Value
             "ok": ok,
             "version": VERSION,
             "apps": { "disnans": disnans, "offsave": offsave, "pinohub": pinohub },
+            "storage": { "disnans_shared": shared_storage },
         })),
     )
 }

@@ -13,8 +13,10 @@ mod shared_trash;
 mod users;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{Method, header};
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use tower_http::cors::CorsLayer;
 
@@ -22,7 +24,47 @@ use crate::error::AppError;
 use crate::state::SharedState;
 use crate::{auth, ws};
 
+async fn guard_rehearsal(
+    State(state): State<SharedState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, AppError> {
+    if state.config.shared_read_only
+        && (!matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+            || req.headers().contains_key(header::UPGRADE))
+    {
+        return Err(crate::shared_storage::read_only());
+    }
+    Ok(next.run(req).await)
+}
+
+async fn require_share(
+    State(state): State<SharedState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, AppError> {
+    crate::shared_storage::require_ready(&state.config).await?;
+    Ok(next.run(req).await)
+}
+
 pub fn router(state: SharedState) -> Router {
+    let shared_routes = Router::new()
+        .route("/shared", get(shared::list_root).post(shared::ops))
+        .route(
+            "/shared/{*path}",
+            get(shared::get)
+                .put(shared::put)
+                .delete(shared::delete)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/shared-trash",
+            get(shared_trash::list).post(shared_trash::ops),
+        )
+        .route("/shared-trash/{id}", delete(shared_trash::purge))
+        .route("/shared-size", get(shared::size_root))
+        .route("/shared-size/{*path}", get(shared::size))
+        .route_layer(from_fn_with_state(state.clone(), require_share));
     let api = Router::new()
         .route("/me", get(users::me).patch(users::update_me))
         // 上限は画像の大きさに、multipart の見出しの分を足したもの
@@ -65,22 +107,7 @@ pub fn router(state: SharedState) -> Router {
         )
         .route("/files/{id}", get(files::get).delete(files::discard))
         .route("/files/{id}/thumb", get(files::thumb))
-        // 共有フォルダ（WebDAV と同じ中身。パスは末尾の `{*path}`）
-        .route("/shared", get(shared::list_root).post(shared::ops))
-        .route(
-            "/shared/{*path}",
-            get(shared::get)
-                .put(shared::put)
-                .delete(shared::delete)
-                .layer(DefaultBodyLimit::disable()),
-        )
-        .route(
-            "/shared-trash",
-            get(shared_trash::list).post(shared_trash::ops),
-        )
-        .route("/shared-trash/{id}", delete(shared_trash::purge))
-        .route("/shared-size", get(shared::size_root))
-        .route("/shared-size/{*path}", get(shared::size))
+        .merge(shared_routes)
         .route("/notify/sample", post(notify::sample))
         // 上限はプラグインの合計サイズに、multipart の見出しの分を足したもの
         .route(
@@ -100,6 +127,7 @@ pub fn router(state: SharedState) -> Router {
         .route("/ws", get(ws::handler))
         .fallback(|| async { AppError::not_found("API が見つかりません") })
         .layer(from_fn_with_state(state.clone(), auth::middleware))
+        .layer(from_fn_with_state(state.clone(), guard_rehearsal))
         // どのオリジンからのリクエストも許可する。開発中のフロントエンドや Tauri の WebView は
         // サーバーと別のオリジンになるため。認証はネットワーク（Tailscale）の層で行っており、
         // Cookie なども使わないので、オリジンを制限しても守れるものはない。

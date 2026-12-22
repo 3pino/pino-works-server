@@ -1,5 +1,7 @@
 # 開発
 
+最終更新: ver.0.3.9
+
 ## 構成
 
 | 場所 | 内容 |
@@ -35,6 +37,36 @@ curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/offsave/api/me
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Disnans の添付移行を試す
+
+同じ世代から取得した `disnans.db`、`files/`、`shared/`、`trash/` のコピーを用意します。DB はチェックポイント済みのもの、または `VACUUM INTO` で取得したものを使います。出力先は公開していない別のディレクトリを用意します。
+
+```sh
+pino-works-server stage-disnans-share /path/to/snapshot /path/to/stage
+```
+
+共有の通常ファイルとゴミ箱のコピー、`attachments/`、`attachment-paths.json` が出力されます。同じスナップショットで再実行できます。既存のコピーと内容が異なれば停止します。添付だけを試す場合は `stage-disnans-attachments` を使います。
+
+REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用のデータフォルダを指定し、その `disnans/` にスナップショットと `attachment-paths.json` のコピーを置きます。`DISNANS_SHARED_DIR` は `attachments/` と `.trash/` を置いた出力先にします。`attachment-paths.json` は共有直下から検証専用のデータフォルダに移します。予行コマンドが成功してから、共有の直下に `.pino-shared-id` を置き、同じ値を `DISNANS_SHARED_ID` に設定します。
+
+`PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
+
+## 移行後のバックアップを試す
+
+Disnans と SMB の書き込みを止めます。`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` を指定し、非公開フォルダの中に新しい世代を作ります。
+
+```sh
+pino-works-server backup-disnans-shared /path/to/disnans-data /path/to/new-generation
+```
+
+復元には同じ世代の `data/` と `share/` を使います。復元先で `.pino-shared-id` と共有フォルダのアクセス権を設定します。このコマンドは既存の世代を上書きしたり消したりしません。
+
+## SMB の設定を試す
+
+`scripts/deploy.sh --check-disnans-smb` で、読み取り専用の設定を実機の別フォルダに置き、`testparm` で確認します。稼働中の Samba には反映しません。
+
+実機で `rehearse-access.sh` を管理者として実行すると、専用の Unix ユーザーを作り、外付け SSD 上の一時フォルダで権限を試します。既存の共有や Samba の設定は変えません。
 
 ## リリース
 

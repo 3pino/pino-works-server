@@ -288,6 +288,13 @@ impl SharedFs {
         } else {
             FsError::NotFound
         };
+        if self.state.config.shared_read_only
+            && segs
+                .first()
+                .is_some_and(|s| s.eq_ignore_ascii_case(trash::NAMESPACE))
+        {
+            return Err(refuse);
+        }
         let mut p = self.state.config.shared_dir();
         for s in segs {
             if !valid_name(s) {
@@ -383,9 +390,13 @@ impl SharedFs {
                 }
                 // 直下の実際の名前のうち、予約の `attachments` は見せない
                 for e in self.shared_entries(&self.state.config.shared_dir())? {
-                    if e.name != ATTACHMENTS_DIR {
-                        out.push(e);
+                    if e.name == ATTACHMENTS_DIR
+                        || (self.state.config.shared_read_only
+                            && e.name.eq_ignore_ascii_case(trash::NAMESPACE))
+                    {
+                        continue;
                     }
+                    out.push(e);
                 }
                 Ok(out)
             }
@@ -508,7 +519,9 @@ impl SharedFs {
                 let name = attachment_name(&segs).ok_or(FsError::NotFound)?;
                 let item = self.attachment(name).await?.ok_or(FsError::NotFound)?;
                 Ok(ReadTarget {
-                    path: crate::files::file_path(&self.state.config, &item.file_id),
+                    path: crate::files::read_path(&self.state, &item.file_id)
+                        .await
+                        .map_err(trash::vfs_err)?,
                     mime: Some(item.mime),
                 })
             }

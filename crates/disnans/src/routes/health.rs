@@ -1,5 +1,5 @@
 //! 診断用の `GET /api/health`（認証なし）。サーバーが生きているか、DB に届くか、接続数を返す。
-//! 個人情報は含めない（版・稼働秒数・DB の応答時間・接続中の WebSocket の数だけ）。
+//! 移行先の確認結果も返す。パスや印の値などは含めない。
 
 use std::time::Instant;
 
@@ -18,12 +18,14 @@ pub(crate) async fn get(State(state): State<SharedState>) -> Response {
         .await;
     let db_ms = started.elapsed().as_millis() as u64;
     let db_ok = db.is_ok();
+    let shared_storage = state.config.shared_storage_status().await;
     let body = json!({
         "ok": db_ok,
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_secs": state.started.elapsed().as_secs(),
         "db": { "ok": db_ok, "ms": db_ms },
         "ws_connections": state.hub.connection_count(),
+        "shared_storage": shared_storage,
     });
     let status = if db_ok {
         StatusCode::OK

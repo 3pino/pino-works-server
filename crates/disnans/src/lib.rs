@@ -3,6 +3,7 @@
 //! pino-works-server が `/disnans` の下に載せる（ライブラリだけ。起動・自動更新はホストが持つ）。
 
 pub mod attachment_names;
+pub mod attachment_stage;
 pub mod attachments;
 pub mod auth;
 pub mod avatars;
@@ -19,11 +20,14 @@ pub mod image_proc;
 pub mod links;
 pub mod noreplace;
 pub mod notify;
+pub mod offline_backup;
 pub mod pdf_thumb;
 pub mod plugins;
 pub mod presence;
 pub mod routes;
 pub mod sessions;
+pub mod share_stage;
+pub mod shared_storage;
 pub mod state;
 pub mod store;
 #[cfg(feature = "test-support")]
@@ -60,6 +64,17 @@ pub async fn build_with_push(
     identify: Option<Identify>,
     push: Option<Arc<dyn notify::PushSink>>,
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
+    use shared_storage::StorageStatus;
+
+    let storage_status = config.shared_storage_status().await;
+    if config.shared_read_only && (!config.dev || storage_status != StorageStatus::Ready) {
+        return Err("The shared storage rehearsal requires dev mode and a verified marker".into());
+    }
+    match storage_status {
+        StorageStatus::Ready => tracing::info!("Disnans shared storage marker verified"),
+        StorageStatus::Unavailable => tracing::warn!("Disnans shared storage marker not verified"),
+        StorageStatus::NotConfigured => {}
+    }
     std::fs::create_dir_all(config.files_dir())?;
     std::fs::create_dir_all(config.plugins_dir())?;
     std::fs::create_dir_all(config.avatars_dir())?;
@@ -68,7 +83,14 @@ pub async fn build_with_push(
     let _ = std::fs::remove_dir_all(config.tmp_dir());
     std::fs::create_dir_all(config.tmp_dir())?;
 
-    let pool = db::connect(&config.db_path()).await?;
+    let pool = if config.shared_read_only {
+        let pool = db::connect_rehearsal(&config.db_path()).await?;
+        share_stage::verify_staged_trash(&pool, config.trash_dir()).await?;
+        attachment_stage::bind_manifest(&pool, &config.data_dir, &config.shared_dir()).await?;
+        pool
+    } else {
+        db::connect(&config.db_path()).await?
+    };
     let hub = Arc::new(Hub::new());
     let mut notifier = WsNotifier::new(hub.clone());
     if let Some(sink) = push {
@@ -77,6 +99,9 @@ pub async fn build_with_push(
     let notifier = Arc::new(notifier);
     let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier, identify));
 
+    if state.config.shared_read_only {
+        return Ok((routes::router(state.clone()), state));
+    }
     std::fs::create_dir_all(state.config.shared_dir())?;
     std::fs::create_dir_all(state.config.trash_dir())?;
     // 途中で止まったゴミ箱の操作を先に回復する（終わるまで、ルートも周期の処理も始めない）

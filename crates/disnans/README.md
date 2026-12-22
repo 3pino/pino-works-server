@@ -1,5 +1,7 @@
 # disnans-server
 
+最終更新: ver.0.3.9
+
 Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
 
 ライブラリだけ。pino-works-server が `/disnans` の下に載せる。待ち受け・データの場所・開発モード・自動更新は、ホストの設定（[README](../../README.md)）。
@@ -11,6 +13,10 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 |---|---|---|
 | `DISNANS_IMAGE_MAX_EDGE` | `800` | 保存する静止画の長辺の最大ピクセル数（これより大きい画像は縮小する） |
 | `DISNANS_BACKUP` | なし | `0` で内蔵のバックアップ（`<データ>/disnans/backup/`）を止める |
+| `DISNANS_SHARED_DIR` | なし | 移行先を確認するための絶対パス。共有先は切り替えません |
+| `DISNANS_SHARED_ID` | なし | 移行先の `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
+
+移行先を確認するときは2つの変数を設定します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
 
 ## PDF のサムネイル
 

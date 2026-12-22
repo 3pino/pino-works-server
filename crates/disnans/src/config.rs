@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use crate::shared_storage::{SharedStorage, StorageStatus};
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// DB とアップロードされたファイルを置くディレクトリ（ホストの `<データ>/disnans`）。
@@ -11,6 +13,10 @@ pub struct Config {
     pub dev: bool,
     /// 保存する画像の長辺の最大（`DISNANS_IMAGE_MAX_EDGE`、既定 800px）。
     pub image_max_edge: u32,
+    /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`.
+    pub shared_storage: Option<SharedStorage>,
+    /// Mount the prepared snapshot instead of the original layout. Rehearsal only.
+    pub shared_read_only: bool,
 }
 
 impl Config {
@@ -19,9 +25,22 @@ impl Config {
     pub fn from_env(data_dir: PathBuf, dev: bool) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
 
+        let shared_storage =
+            SharedStorage::from_vars(var("DISNANS_SHARED_DIR"), var("DISNANS_SHARED_ID"))?;
+        let shared_read_only = match var("DISNANS_SHARED_MODE").as_deref() {
+            None => false,
+            Some("rehearsal") if dev && shared_storage.is_some() => true,
+            Some("rehearsal") => {
+                return Err("The shared storage rehearsal requires PINO_DEV=1 and a configured storage marker".into());
+            }
+            Some(_) => return Err("Invalid DISNANS_SHARED_MODE".into()),
+        };
+
         Ok(Self {
             data_dir,
             dev,
+            shared_storage,
+            shared_read_only,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()
@@ -31,6 +50,22 @@ impl Config {
                 None => crate::image_proc::DEFAULT_MAX_EDGE,
             },
         })
+    }
+
+    pub async fn shared_storage_status(&self) -> StorageStatus {
+        let status = SharedStorage::status(self.shared_storage.as_ref()).await;
+        if status == StorageStatus::Ready && self.shared_read_only {
+            let root = self.shared_dir();
+            for folder in ["attachments", crate::trash::NAMESPACE] {
+                if !tokio::fs::symlink_metadata(root.join(folder))
+                    .await
+                    .is_ok_and(|m| m.is_dir())
+                {
+                    return StorageStatus::Unavailable;
+                }
+            }
+        }
+        status
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -59,6 +94,11 @@ impl Config {
 
     /// 共有フォルダ（WebDAV の `/dav/`）。全員で共有する 1 つのフォルダ。
     pub fn shared_dir(&self) -> PathBuf {
+        if self.shared_read_only
+            && let Some(storage) = &self.shared_storage
+        {
+            return storage.dir().to_owned();
+        }
         self.data_dir.join("shared")
     }
 
@@ -67,9 +107,13 @@ impl Config {
         self.data_dir.join("backup")
     }
 
-    /// 共有フォルダのゴミ箱（`trash/<ID>/`）。共有フォルダの外にあるので、一覧・WebDAV・共有の HTTP からは読めない。
+    /// ゴミ箱の実体。HTTP 上の名前とアクセスは DB で管理する。
     pub fn trash_dir(&self) -> PathBuf {
-        self.data_dir.join("trash")
+        if self.shared_read_only {
+            self.shared_dir().join(crate::trash::NAMESPACE)
+        } else {
+            self.data_dir.join("trash")
+        }
     }
 
     /// アップロード中の一時ファイル。
