@@ -113,6 +113,20 @@ pub(crate) async fn thumb(
     if !row.has_thumb {
         return Err(AppError::not_found("サムネイルがありません"));
     }
+    if let Some(source) = files::mapped_body(&state, &row.id).await? {
+        let path = crate::thumb_cache::cached(
+            state.config.thumbs_dir(),
+            source,
+            crate::thumb_cache::Preview::Attachment,
+        )
+        .await?;
+        let mut res = serve(path, "image/webp", HeaderValue::from_static("inline"), req).await?;
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        return Ok(res);
+    }
     let path = files::thumb_path(&state.config, &row.id);
     serve(path, "image/webp", HeaderValue::from_static("inline"), req).await
 }

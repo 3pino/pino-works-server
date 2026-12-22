@@ -14,13 +14,18 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     open(path, true).await
 }
 
-/// Preserve the copied database's attachment and message metadata during rehearsal.
-pub(crate) async fn connect_rehearsal(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+/// For a library on the share: durable commits, and none of the original layout's metadata
+/// backfills (they would change attachments that already have a place on disk).
+pub(crate) async fn connect_mapped(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     open(path, false).await
 }
 
 async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
-    let pool = server_kit::db::open(path).await?;
+    let pool = if backfill {
+        server_kit::db::open(path).await?
+    } else {
+        server_kit::db::open_durable(path).await?
+    };
 
     let migrator = sqlx::migrate!("./migrations");
     // 移行で消えるものがあるかもしれないので、適用の前に DB をまるごと残す（data/backup/）
@@ -33,6 +38,18 @@ async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
     migrator.run(&pool).await?;
     if !backfill {
         return Ok(pool);
+    }
+    let mapped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL)
+                 OR EXISTS(SELECT 1 FROM attachment_publication)
+                 OR EXISTS(SELECT 1 FROM shared_layout)",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if mapped {
+        return Err(sqlx::Error::Protocol(
+            "This database uses mapped attachments; do not start it in legacy mode".into(),
+        ));
     }
     // 既存の添付に別名を割り当てる（冪等。割り当てる行が無ければ何もしない）
     let assigned = crate::attachment_names::backfill(&pool).await?;

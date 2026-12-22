@@ -10,12 +10,10 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::attachment_names::key;
+use crate::attachment_names::{name_key, portable, portable_name, portable_numbered};
 use crate::noreplace::rename_no_replace;
-use crate::webdav::names::valid_name;
 
 pub(crate) const MANIFEST: &str = "attachment-paths.json";
-const MAX_BYTES: usize = 255;
 
 type StageError = Box<dyn std::error::Error + Send + Sync>;
 type SourceRow = (String, String, i64);
@@ -72,8 +70,19 @@ pub(crate) async fn bind_manifest(
     pool: &sqlx::SqlitePool,
     data: &Path,
     root: &Path,
+    shared_id: &str,
 ) -> Result<(), StageError> {
     let mut tx = pool.begin().await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM attachment_publication)
+             OR EXISTS(SELECT 1 FROM attachment_change)
+             OR EXISTS(SELECT 1 FROM attachment_removal)",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending {
+        return Err("The rehearsal snapshot contains pending attachment operations".into());
+    }
     let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut *tx).await?;
     let data = data.to_owned();
     let root = root.to_owned();
@@ -102,16 +111,33 @@ pub(crate) async fn bind_manifest(
         Ok(entries)
     })
     .await??;
-    sqlx::query("UPDATE files SET path = NULL WHERE path IS NOT NULL")
+    let mapped: HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT id, path FROM files WHERE path IS NOT NULL")
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+    if !mapped.is_empty() {
+        if mapped.len() != entries.len()
+            || entries
+                .iter()
+                .any(|entry| mapped.get(&entry.id) != Some(&entry.path))
+        {
+            return Err("The database already has a different attachment mapping".into());
+        }
+    } else {
+        for e in entries {
+            sqlx::query("UPDATE files SET path = ? WHERE id = ?")
+                .bind(e.path)
+                .bind(e.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    sqlx::query("INSERT OR IGNORE INTO shared_layout (slot, shared_id) VALUES (1, ?)")
+        .bind(shared_id)
         .execute(&mut *tx)
         .await?;
-    for e in entries {
-        sqlx::query("UPDATE files SET path = ? WHERE id = ?")
-            .bind(e.path)
-            .bind(e.id)
-            .execute(&mut *tx)
-            .await?;
-    }
     tx.commit().await?;
     Ok(())
 }
@@ -286,7 +312,7 @@ fn plan(rows: Vec<SourceRow>) -> Result<Vec<Entry>, StageError> {
                 let mut candidate = base.clone();
                 let mut n = 2;
                 while !used.insert(name_key(&candidate)) {
-                    candidate = fit(&base, &format!(" ({n})"));
+                    candidate = portable_numbered(&base, n);
                     n += 1;
                 }
                 candidate
@@ -300,51 +326,10 @@ fn plan(rows: Vec<SourceRow>) -> Result<Vec<Entry>, StageError> {
         .collect()
 }
 
-fn portable_name(name: &str) -> bool {
-    valid_name(name) && !name.to_ascii_lowercase().starts_with(".disnans-")
-}
-
-fn name_key(name: &str) -> String {
-    key(name).nfc().collect()
-}
-
-fn portable(name: &str) -> String {
-    let normalized: String = name
-        .nfc()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*[]".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = normalized.trim().trim_end_matches(['.', ' ']);
-    let base = if cleaned.is_empty() { "file" } else { cleaned };
-    let fitted = fit(base, "");
-    if portable_name(&fitted) {
-        fitted
-    } else {
-        fit(&format!("_{fitted}"), "")
-    }
-}
-
-fn fit(name: &str, suffix: &str) -> String {
-    if suffix.is_empty() && name.len() <= MAX_BYTES {
-        return name.to_owned();
-    }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 && name.len() - i <= 32 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    let bound = MAX_BYTES - suffix.len() - ext.len();
-    let stem = &stem[..stem.floor_char_boundary(bound.min(stem.len()))];
-    format!("{}{suffix}{ext}", stem.trim_end_matches(['.', ' ']))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attachment_names::MAX_BYTES;
 
     fn row(name: &str) -> SourceRow {
         (crate::db::new_id(), name.into(), 3)
@@ -412,7 +397,7 @@ mod tests {
         .unwrap();
         for (id, name, message, is_library, deleted_at, created) in [
             (&library, "library.txt", None, true, None, 1),
-            (&posted, "posted.txt", Some("m"), false, None, 2),
+            (&posted, "posted[1].txt", Some("m"), false, None, 2),
             (&private, "private.txt", None, false, None, 3),
             (&deleted, "deleted.txt", None, true, Some(1_i64), 4),
         ] {
@@ -420,6 +405,14 @@ mod tests {
                 .bind(id).bind(name).bind(created).bind(message).bind(is_library).bind(deleted_at)
                 .execute(&live).await.unwrap();
         }
+        let img = image::DynamicImage::new_rgb8(8, 8);
+        let webp = crate::image_proc::thumbnail(&img).unwrap().data;
+        sqlx::query("UPDATE files SET mime = 'image/webp', has_thumb = 1, size = ? WHERE id = ?")
+            .bind(webp.len() as i64)
+            .bind(&library)
+            .execute(&live)
+            .await
+            .unwrap();
         let snapshot = source.join("disnans.db");
         sqlx::query("VACUUM INTO ?")
             .bind(snapshot.to_str().unwrap())
@@ -427,13 +420,13 @@ mod tests {
             .await
             .unwrap();
         let db_before = fs::read(&snapshot).unwrap();
-        fs::write(files.join(&library), b"lib").unwrap();
+        fs::write(files.join(&library), &webp).unwrap();
         fs::write(files.join(&private), b"pvt").unwrap();
         // A missing file after a successful first copy leaves no manifest.
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
             fs::read(dest.join("attachments/library.txt")).unwrap(),
-            b"lib"
+            webp
         );
         assert!(!dest.join(MANIFEST).exists());
         fs::write(files.join(&posted), b"msg").unwrap();
@@ -442,27 +435,27 @@ mod tests {
             serde_json::from_slice(&fs::read(dest.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(manifest[0]["id"], library);
         assert_eq!(manifest[1]["id"], posted);
-        assert_eq!(manifest[1]["path"], "attachments/posted.txt");
+        assert_eq!(manifest[1]["path"], "attachments/posted_1_.txt");
         assert!(!dest.join("attachments/private.txt").exists());
         assert!(!dest.join("attachments/deleted.txt").exists());
         assert_eq!(stage(&source, &dest).await.unwrap(), 2);
         assert_eq!(fs::read(&snapshot).unwrap(), db_before);
         assert_eq!(fs::read(files.join(&private)).unwrap(), b"pvt");
         // Same-sized corruption is detected, not overwritten.
-        fs::write(dest.join("attachments/posted.txt"), b"bad").unwrap();
+        fs::write(dest.join("attachments/posted_1_.txt"), b"bad").unwrap();
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
-            fs::read(dest.join("attachments/posted.txt")).unwrap(),
+            fs::read(dest.join("attachments/posted_1_.txt")).unwrap(),
             b"bad"
         );
 
-        fs::write(dest.join("attachments/posted.txt"), b"msg").unwrap();
+        fs::write(dest.join("attachments/posted_1_.txt"), b"msg").unwrap();
         fs::copy(dest.join(MANIFEST), source.join(MANIFEST)).unwrap();
         live.close().await;
-        check_http_rehearsal(source, &dest, &posted).await;
+        check_http_rehearsal(source, &dest, &posted, &library).await;
     }
 
-    async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str) {
+    async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str, image: &str) {
         use axum::body::{Body, to_bytes};
         use axum::extract::ConnectInfo;
         use axum::http::Request;
@@ -482,9 +475,35 @@ mod tests {
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage,
-            shared_read_only: true,
+            shared_mode: crate::config::SharedMode::ReadRehearsal,
         };
         let (app, state) = crate::build(config, None).await.unwrap();
+        assert!(
+            crate::db::connect(&data_dir.join("disnans.db"))
+                .await
+                .is_err()
+        );
+        bind_manifest(&state.pool, &data_dir, share, "disk-test")
+            .await
+            .unwrap();
+        sqlx::query("UPDATE files SET path = 'attachments/other.txt' WHERE id = ?")
+            .bind(posted)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let again = bind_manifest(&state.pool, &data_dir, share, "disk-test").await;
+        assert!(again.is_err());
+        let unchanged: String = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
+            .bind(posted)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(unchanged, "attachments/other.txt");
+        sqlx::query("UPDATE files SET path = 'attachments/posted_1_.txt' WHERE id = ?")
+            .bind(posted)
+            .execute(&state.pool)
+            .await
+            .unwrap();
         fs::remove_file(data_dir.join("files").join(posted)).unwrap();
         let get = |method: &'static str, uri: String| {
             app.clone().oneshot(
@@ -499,8 +518,8 @@ mod tests {
         let id_endpoint = format!("/api/files/{posted}");
         for uri in [
             id_endpoint.clone(),
-            "/api/shared/attachments/posted.txt".into(),
-            "/dav/attachments/posted.txt".into(),
+            "/api/shared/attachments/posted_1_.txt".into(),
+            "/dav/attachments/posted_1_.txt".into(),
         ] {
             let response = get("GET", uri).await.unwrap();
             assert_eq!(response.status(), 200);
@@ -515,16 +534,114 @@ mod tests {
             503
         );
         assert_eq!(
-            get("PUT", "/dav/attachments/posted.txt".into())
+            get("PUT", "/dav/attachments/posted_1_.txt".into())
                 .await
                 .unwrap()
                 .status(),
             405
         );
+        let thumb_endpoint = format!("/api/files/{image}/thumb");
+        let thumb = get("GET", thumb_endpoint.clone()).await.unwrap();
+        assert_eq!(thumb.status(), 200);
+        assert_eq!(thumb.headers()["content-type"], "image/webp");
+        let thumb = to_bytes(thumb.into_body(), 4096).await.unwrap();
+        let shared_thumb = get("GET", "/api/shared/attachments/library.txt?thumb=1".into())
+            .await
+            .unwrap();
+        assert_eq!(shared_thumb.status(), 200);
+        assert_eq!(
+            to_bytes(shared_thumb.into_body(), 4096).await.unwrap(),
+            thumb
+        );
+        assert_eq!(fs::read_dir(data_dir.join("thumbs")).unwrap().count(), 1);
         fs::remove_file(&marker).unwrap();
-        for uri in [id_endpoint, "/api/shared".into(), "/dav/".into()] {
+        for uri in [
+            id_endpoint,
+            thumb_endpoint,
+            "/api/shared".into(),
+            "/dav/".into(),
+        ] {
             assert_eq!(get("GET", uri).await.unwrap().status(), 503);
         }
+        fs::write(&marker, "disk-test\n").unwrap();
+        check_mapped_trash(&state, &marker, share, posted).await;
         state.pool.close().await;
+    }
+
+    async fn check_mapped_trash(
+        state: &crate::state::SharedState,
+        marker: &Path,
+        share: &Path,
+        id: &str,
+    ) {
+        let relative = "attachments/posted_1_.txt";
+        let body = share.join(relative);
+        let entry = crate::trash::trash_attachment(state, id).await.unwrap();
+        let blob = share
+            .join(crate::trash::NAMESPACE)
+            .join(&entry.id)
+            .join("blob");
+        assert!(!body.exists());
+        assert_eq!(fs::read(&blob).unwrap(), b"msg");
+        let mapped: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(mapped, None);
+
+        fs::write(&body, b"new").unwrap();
+        assert_eq!(
+            crate::trash::restore(state, &entry.id)
+                .await
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert_eq!(fs::read(&body).unwrap(), b"new");
+        assert_eq!(fs::read(&blob).unwrap(), b"msg");
+        fs::remove_file(&body).unwrap();
+        assert_eq!(
+            crate::trash::restore(state, &entry.id).await.unwrap(),
+            relative
+        );
+        assert_eq!(crate::files::read_path(state, id).await.unwrap(), body);
+        assert_eq!(fs::read(&body).unwrap(), b"msg");
+
+        let interrupted = crate::trash::trash_attachment(state, id).await.unwrap();
+        let blob = share
+            .join(crate::trash::NAMESPACE)
+            .join(&interrupted.id)
+            .join("blob");
+        sqlx::query("UPDATE shared_trash SET state = 'restoring' WHERE id = ?")
+            .bind(&interrupted.id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        crate::noreplace::rename_no_replace(&blob, &body).unwrap();
+        fs::remove_file(marker).unwrap();
+        assert!(crate::trash::recover(state).await.is_err());
+        let pending: String = sqlx::query_scalar("SELECT state FROM shared_trash WHERE id = ?")
+            .bind(&interrupted.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(pending, "restoring");
+        fs::write(marker, "disk-test\n").unwrap();
+        crate::trash::recover(state).await.unwrap();
+        assert!(crate::trash::list(state).await.unwrap().is_empty());
+        assert_eq!(crate::files::read_path(state, id).await.unwrap(), body);
+        assert_eq!(fs::read(&body).unwrap(), b"msg");
+        let purged = crate::trash::trash_attachment(state, id).await.unwrap();
+        crate::trash::purge(state, &purged.id).await.unwrap();
+        assert!(!body.exists());
+        assert!(
+            crate::store::files::get(&state.pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
     }
 }

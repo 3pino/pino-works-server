@@ -288,7 +288,7 @@ impl SharedFs {
         } else {
             FsError::NotFound
         };
-        if self.state.config.shared_read_only
+        if self.state.config.external_share()
             && segs
                 .first()
                 .is_some_and(|s| s.eq_ignore_ascii_case(trash::NAMESPACE))
@@ -391,7 +391,7 @@ impl SharedFs {
                 // 直下の実際の名前のうち、予約の `attachments` は見せない
                 for e in self.shared_entries(&self.state.config.shared_dir())? {
                     if e.name == ATTACHMENTS_DIR
-                        || (self.state.config.shared_read_only
+                        || (self.state.config.external_share()
                             && e.name.eq_ignore_ascii_case(trash::NAMESPACE))
                     {
                         continue;
@@ -581,7 +581,9 @@ impl SharedFs {
                 let keep = existing.as_ref().filter(|_| !options.truncate);
                 let prepared = match keep {
                     Some(item) => {
-                        let src = crate::files::file_path(&self.state.config, &item.file_id);
+                        let src = crate::files::read_path(&self.state, &item.file_id)
+                            .await
+                            .map_err(trash::vfs_err)?;
                         tokio::fs::copy(&src, &tmp).await.map(|_| ())
                     }
                     None => tokio::fs::File::create(&tmp).await.map(|_| ()),

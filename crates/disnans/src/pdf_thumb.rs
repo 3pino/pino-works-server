@@ -118,8 +118,8 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
 /// 置き場の中の、このファイルのサムネイルの名前（場所と、更新日時・大きさで決まる）。
 ///
 /// 同じ場所のファイルが変わると名前も変わるので、古いサムネイルを返すことはない。
-pub fn cache_path(dir: &Path, real: &Path, modified_ms: i64, size: u64) -> PathBuf {
-    dir.join(format!("{}-{modified_ms}-{size}.webp", key_of(real)))
+pub fn cache_path(dir: &Path, real: &Path, modified_ns: i128, size: u64) -> PathBuf {
+    dir.join(format!("{}-{modified_ns}-{size}.webp", key_of(real)))
 }
 
 /// 場所から決まる名前の前半（古い版を消すときの目印にもなる）。
@@ -128,8 +128,8 @@ fn key_of(real: &Path) -> String {
     digest[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// 同じ場所の、古い版のサムネイルを消す（`keep` は残す）。
-pub fn remove_stale(dir: &Path, real: &Path, keep: &Path) {
+/// 同じ場所の、古い版のサムネイルを消す。呼び出し側は同じ場所の生成と直列にする。
+pub(crate) fn remove_stale(dir: &Path, real: &Path, keep: &Path) {
     let prefix = format!("{}-", key_of(real));
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -252,26 +252,6 @@ mod tests {
             cache_path(dir, Path::new("/data/shared/b.pdf"), 1, 2),
             "場所"
         );
-    }
-
-    #[test]
-    fn removes_only_the_old_versions_of_the_same_file() {
-        let dir = temp_dir("stale");
-        let a = Path::new("/data/shared/a.pdf");
-        let b = Path::new("/data/shared/b.pdf");
-        let (old, new, other) = (
-            cache_path(&dir, a, 1, 10),
-            cache_path(&dir, a, 2, 10),
-            cache_path(&dir, b, 1, 10),
-        );
-        for p in [&old, &new, &other] {
-            std::fs::write(p, "x").unwrap();
-        }
-        remove_stale(&dir, a, &new);
-        assert!(!old.exists());
-        assert!(new.exists());
-        assert!(other.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

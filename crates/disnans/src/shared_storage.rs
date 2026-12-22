@@ -1,7 +1,7 @@
 //! Read-only check of the future share. Never creates the directory or its marker.
 
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 pub(crate) const MARKER: &str = ".pino-shared-id";
 const MAX_ID_LEN: usize = 128;
@@ -23,6 +23,10 @@ pub enum StorageStatus {
 impl SharedStorage {
     pub(crate) fn dir(&self) -> &std::path::Path {
         &self.dir
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        &self.id
     }
 
     pub(crate) fn from_vars(
@@ -54,14 +58,17 @@ impl SharedStorage {
     }
 
     pub(crate) fn check(&self) -> bool {
-        let marker = self.dir.join(MARKER);
-        let Ok(root) = std::fs::symlink_metadata(&self.dir) else {
-            return false;
-        };
+        std::fs::symlink_metadata(&self.dir).is_ok_and(|root| root.is_dir())
+            && self.check_marker(&self.dir)
+    }
+
+    /// The caller has already checked or pinned this directory.
+    pub(crate) fn check_marker(&self, dir: &std::path::Path) -> bool {
+        let marker = dir.join(MARKER);
         let Ok(meta) = std::fs::symlink_metadata(&marker) else {
             return false;
         };
-        if !root.is_dir() || !meta.is_file() || meta.len() > (MAX_ID_LEN + 1) as u64 {
+        if !meta.is_file() || meta.len() > (MAX_ID_LEN + 1) as u64 {
             return false;
         }
         let Ok(file) = std::fs::File::open(marker) else {
@@ -78,6 +85,18 @@ impl SharedStorage {
         bytes.strip_suffix(b"\n").unwrap_or(&bytes) == self.id.as_bytes()
     }
 
+    pub(crate) fn pin_attachments(
+        &self,
+    ) -> crate::error::AppResult<(PinnedDirectory, PinnedDirectory)> {
+        let root = PinnedDirectory::open(self.dir()).map_err(|_| unavailable())?;
+        if !self.check_marker(root.path()) {
+            return Err(unavailable());
+        }
+        let bodies =
+            PinnedDirectory::open(&root.path().join("attachments")).map_err(|_| unavailable())?;
+        Ok((root, bodies))
+    }
+
     pub(crate) async fn status(storage: Option<&Self>) -> StorageStatus {
         let Some(storage) = storage.cloned() else {
             return StorageStatus::NotConfigured;
@@ -89,8 +108,44 @@ impl SharedStorage {
     }
 }
 
+/// A lazy unmount must not redirect an in-flight write to the directory under the mount.
+/// Keep this handle alive for the duration of the filesystem operation and recheck the marker
+/// at the configured path before committing metadata.
+pub(crate) struct PinnedDirectory {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    _dir: std::os::fd::OwnedFd,
+}
+
+impl PinnedDirectory {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+            use std::os::fd::AsRawFd;
+            let dir = open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            Ok(Self {
+                path: PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd())),
+                _dir: dir,
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(Self {
+            path: crate::attachment_stage::checked_dir(path)?,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 pub(crate) async fn require_ready(config: &crate::config::Config) -> crate::error::AppResult<()> {
-    if config.shared_read_only && config.shared_storage_status().await != StorageStatus::Ready {
+    if config.external_share() && config.shared_storage_status().await != StorageStatus::Ready {
         return Err(unavailable());
     }
     Ok(())

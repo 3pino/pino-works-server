@@ -1,0 +1,290 @@
+//! Delete bodies on the share after their rows are gone (a deleted message). The intent commits
+//! with the deletion; the file is removed afterwards, only if it still has the same contents.
+
+use std::fs;
+use std::io;
+
+use sqlx::SqliteConnection;
+
+use crate::attachment_change::digest;
+use crate::attachment_names::portable;
+use crate::attachment_stage::sync_dir;
+use crate::attachments::path_of;
+use crate::error::{AppError, AppResult};
+use crate::files;
+use crate::state::AppState;
+
+/// A body that may exist on the share, read before its row is deleted.
+pub(crate) struct Body {
+    name: String,
+    digest: [u8; 32],
+}
+
+/// `None` when nothing of this attachment can be on the share. A pending publication counts: the
+/// copy may have finished without the database commit.
+pub(crate) async fn locate(
+    state: &AppState,
+    conn: &mut SqliteConnection,
+    id: &str,
+) -> AppResult<Option<Body>> {
+    if !state.config.external_share() {
+        return Ok(None);
+    }
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT f.path, j.name FROM files f
+         LEFT JOIN attachment_publication j ON j.file_id = f.id WHERE f.id = ?",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    let (name, source) = match row {
+        Some((Some(path), _)) => {
+            let name = path
+                .strip_prefix("attachments/")
+                .filter(|name| portable(name) == *name)
+                .ok_or_else(|| AppError::internal("Invalid attachment path in database"))?
+                .to_owned();
+            crate::shared_storage::require_ready(&state.config).await?;
+            let source = state.config.shared_dir().join(path_of(&name));
+            (name, source)
+        }
+        Some((None, Some(name))) => (name, files::file_path(&state.config, id)),
+        _ => return Ok(None),
+    };
+    let found = tokio::task::spawn_blocking(move || digest(&source, None))
+        .await
+        .map_err(AppError::internal)?;
+    match found {
+        Ok(digest) => Ok(Some(Body { name, digest })),
+        // Nothing to delete. The row can still go.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AppError::internal(e)),
+    }
+}
+
+/// Call in the transaction that deletes the row.
+pub(crate) async fn record(conn: &mut SqliteConnection, body: &Body) -> sqlx::Result<()> {
+    // A name can only be reused after its earlier removal finished.
+    sqlx::query("INSERT INTO attachment_removal (name, digest) VALUES (?, ?)")
+        .bind(&body.name)
+        .bind(body.digest.as_slice())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Delete the recorded bodies. The caller holds the write lock, or no route is open yet.
+pub(crate) async fn recover(state: &AppState) -> AppResult<()> {
+    if !state.config.external_share() {
+        return Ok(());
+    }
+    let entries: Vec<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT name, digest FROM attachment_removal ORDER BY name")
+            .fetch_all(&state.pool)
+            .await?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    crate::shared_storage::require_ready(&state.config).await?;
+    let storage = state
+        .config
+        .shared_storage
+        .clone()
+        .ok_or_else(crate::shared_storage::unavailable)?;
+    for (name, expected) in entries {
+        if portable(&name) != name {
+            return Err(AppError::internal("Invalid attachment removal entry"));
+        }
+        let io_guard = state.publication_io().await;
+        let (storage_for, target) = (storage.clone(), name.clone());
+        let removed = tokio::task::spawn_blocking(move || -> AppResult<bool> {
+            let _io_guard = io_guard;
+            let (_root, bodies) = storage_for.pin_attachments()?;
+            let path = bodies.path().join(&target);
+            match digest(&path, None) {
+                Ok(found) if found.as_slice() == expected => {
+                    fs::remove_file(&path).map_err(AppError::internal)?;
+                    sync_dir(bodies.path()).map_err(AppError::internal)?;
+                    Ok(true)
+                }
+                Ok(_) => Ok(false),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+                Err(e) => Err(AppError::internal(e)),
+            }
+        })
+        .await
+        .map_err(AppError::internal)??;
+        crate::shared_storage::require_ready(&state.config).await?;
+        if !removed {
+            tracing::warn!(name = %name, "Kept a file that differs from the deleted attachment");
+        }
+        sqlx::query("DELETE FROM attachment_removal WHERE name = ?")
+            .bind(&name)
+            .execute(&state.pool)
+            .await?;
+        state
+            .hub
+            .broadcast(&disnans_shared::ServerEvent::FilesChanged {
+                path: path_of(&name),
+            });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use axum::body::{Body, to_bytes};
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::attachment_publication::tests::prepare;
+    use crate::attachments::{Naming, create};
+    use crate::chat::{self, Actor, SendMessage};
+    use crate::state::SharedState;
+    use crate::store::users;
+
+    async fn post(
+        state: &SharedState,
+        user: &disnans_shared::User,
+        name: &str,
+    ) -> (String, String) {
+        let upload = state.config.tmp_dir().join("upload");
+        fs::write(&upload, b"abc").unwrap();
+        let row = create(
+            state,
+            &user.id,
+            upload,
+            name,
+            "text/plain".into(),
+            Naming::Unique,
+            false,
+        )
+        .await
+        .unwrap();
+        let actor = Actor { user, conn: None };
+        let message = SendMessage {
+            client_id: name.into(),
+            body: "upload".into(),
+            attachment_ids: vec![row.id.clone()],
+            reply_to: None,
+            silent: true,
+        };
+        chat::send_message(state, &actor, message).await.unwrap();
+        let message: String = sqlx::query_scalar("SELECT message_id FROM files WHERE id = ?")
+            .bind(&row.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        (row.id, message)
+    }
+
+    async fn journaled(state: &SharedState) -> i64 {
+        sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM attachment_removal)
+                  + (SELECT count(*) FROM attachment_publication)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn deleting_a_message_removes_only_its_own_body_and_writes_survive_a_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, share) = prepare(temp.path()).await;
+        let (user, _) = users::get_or_create(&state.pool, "del@test", "Del", None)
+            .await
+            .unwrap();
+        let actor = Actor {
+            user: &user,
+            conn: None,
+        };
+        let bodies = share.join("attachments");
+        let marker = share.join(crate::shared_storage::MARKER);
+
+        let (_, message) = post(&state, &user, "gone.txt").await;
+        assert!(bodies.join("gone.txt").is_file());
+        fs::remove_file(&marker).unwrap();
+        let err = chat::delete_message(&state, &actor, &message)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 503);
+        assert!(bodies.join("gone.txt").is_file());
+        fs::write(&marker, "disk-test\n").unwrap();
+        chat::delete_message(&state, &actor, &message)
+            .await
+            .unwrap();
+        assert!(!bodies.join("gone.txt").exists());
+        assert_eq!(journaled(&state).await, 0);
+
+        // A publication that collided with another file: deleting the post keeps that file.
+        fs::write(bodies.join("taken.txt"), b"not ours").unwrap();
+        let (id, message) = post(&state, &user, "taken.txt").await;
+        assert_eq!(journaled(&state).await, 1);
+        chat::delete_message(&state, &actor, &message)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(bodies.join("taken.txt")).unwrap(), b"not ours");
+        assert_eq!(journaled(&state).await, 0);
+        assert!(!crate::files::file_path(&state.config, &id).exists());
+
+        // Writes through HTTP, including a partial PUT that reads the current body on the share.
+        let app = crate::routes::router(state.clone());
+        let send = |method: &'static str, range: Option<&'static str>, body: &'static str| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/dav/attachments/lib.txt")
+                .header("content-length", body.len());
+            if let Some(range) = range {
+                request = request.header("content-range", range);
+            }
+            app.clone().oneshot(
+                request
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(send("PUT", None, "library").await.unwrap().status(), 201);
+        let partial = send("PUT", Some("bytes 0-1/7"), "LI").await.unwrap();
+        assert!(partial.status().is_success(), "{}", partial.status());
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"LIbrary");
+        let read = send("GET", None, "").await.unwrap();
+        assert_eq!(to_bytes(read.into_body(), 32).await.unwrap(), "LIbrary");
+
+        // As in the original layout, DELETE is permanent and a move may replace its target.
+        post(&state, &user, "other.txt").await;
+        let response = app.clone().oneshot(
+            Request::builder()
+                .method("MOVE")
+                .uri("/dav/attachments/other.txt")
+                .header("destination", "/dav/attachments/lib.txt")
+                .header("overwrite", "T")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+                .body(Body::empty())
+                .unwrap(),
+        );
+        let moved = response.await.unwrap();
+        assert!(moved.status().is_success(), "{}", moved.status());
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"abc");
+        assert!(!bodies.join("other.txt").exists());
+        assert_eq!(send("DELETE", None, "").await.unwrap().status(), 204);
+        assert!(!bodies.join("lib.txt").exists());
+        assert!(crate::trash::list(&state).await.unwrap().is_empty());
+        assert_eq!(journaled(&state).await, 0);
+        assert_eq!(send("PUT", None, "LIbrary").await.unwrap().status(), 201);
+
+        // The staged manifest is now stale. The bound database starts again in write mode only.
+        let config = state.config.clone();
+        state.pool.close().await;
+        assert!(crate::db::connect(&config.db_path()).await.is_err());
+        let (_, again) = crate::build(config, None).await.unwrap();
+        assert_eq!(journaled(&again).await, 0);
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"LIbrary");
+        again.pool.close().await;
+    }
+}

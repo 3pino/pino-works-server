@@ -40,6 +40,24 @@ async fn upload(
     res.json().await.unwrap()
 }
 
+#[tokio::test]
+async fn chat_upload_chooses_a_portable_attachment_name() {
+    let server = TestServer::start().await;
+    let first = upload(&server, ALICE, "か\u{3099}[a]|.txt", "text/plain", vec![1]).await;
+    let other = upload(&server, ALICE, "が_a__.TXT", "text/plain", vec![2]).await;
+    assert_eq!(first.file_name, "が_a__.txt");
+    assert_eq!(other.file_name, "が_a__ (2).TXT");
+    assert_ne!(first.id, other.id);
+    let long = format!("{}.txt", "あ".repeat(110));
+    let first = upload(&server, ALICE, &long, "text/plain", vec![1]).await;
+    let other = upload(&server, ALICE, &long, "text/plain", vec![2]).await;
+    assert!(first.file_name.ends_with(".txt"));
+    assert!(other.file_name.ends_with(" (2).txt"));
+    for attachment in [first, other] {
+        assert!(attachment.file_name.len() <= 255);
+    }
+}
+
 /// 横長の JPEG を作り、「90° 回転して表示する」（Orientation = 6）EXIF を埋め込む。
 fn jpeg_with_exif(width: u32, height: u32) -> Vec<u8> {
     let img = RgbImage::from_fn(width, height, |x, y| {

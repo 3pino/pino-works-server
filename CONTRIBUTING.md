@@ -40,7 +40,13 @@ cargo test --workspace
 
 ## Disnans の添付移行を試す
 
-同じ世代から取得した `disnans.db`、`files/`、`shared/`、`trash/` のコピーを用意します。DB はチェックポイント済みのもの、または `VACUUM INTO` で取得したものを使います。出力先は公開していない別のディレクトリを用意します。
+同じ世代から取得した `disnans.db`、`files/`、`shared/`、`trash/` のコピーを使います。移行直前に取得するときは、サーバーを停止して次を実行します。既存の世代と元データは上書きしません。
+
+```sh
+pino-works-server backup-disnans-legacy /path/to/disnans-data /path/to/new-snapshot
+```
+
+ステージ先には非公開の別ディレクトリを用意します。
 
 ```sh
 pino-works-server stage-disnans-share /path/to/snapshot /path/to/stage
@@ -51,6 +57,24 @@ pino-works-server stage-disnans-share /path/to/snapshot /path/to/stage
 REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用のデータフォルダを指定し、その `disnans/` にスナップショットと `attachment-paths.json` のコピーを置きます。`DISNANS_SHARED_DIR` は `attachments/` と `.trash/` を置いた出力先にします。`attachment-paths.json` は共有直下から検証専用のデータフォルダに移します。予行コマンドが成功してから、共有の直下に `.pino-shared-id` を置き、同じ値を `DISNANS_SHARED_ID` に設定します。
 
 `PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
+
+書き込みを試すには、`DISNANS_SHARED_MODE=write-rehearsal` を指定します。データと共有は使い捨てのコピーにします。このモードで起動したデータは、移行前の構成では起動できません。
+
+## 共有に切り替える
+
+サーバーを停止し、共有にする空のフォルダを用意します。Samba が別のユーザーで読むときは、先にそのグループの既定の ACL を付けます。
+
+```sh
+setfacl -m g:disnans-smb:rX -m d:g:disnans-smb:rX /path/to/share
+DISNANS_SHARED_DIR=/path/to/share DISNANS_SHARED_ID=<印> \
+  pino-works-server cutover-disnans-share /path/to/disnans-data /path/to/new-rollback-generation
+```
+
+切り戻し用の世代を作り、その内容を共有にコピーし、DB と照合してから印を置きます。途中で止まったら、新しい世代のパスを指定してやり直します。
+
+切り替え後は、`DISNANS_SHARED_DIR`・`DISNANS_SHARED_ID`・`DISNANS_SHARED_MODE=external` をサービスに設定します。共有のディスクがない間もサーバーは起動し、共有だけが使えません。バックアップは `data/backup/generations/` に、DB と共有のコピーを7世代残します。
+
+切り戻すときは、サーバーを停止して切り戻し用の世代を Disnans のデータフォルダに戻し、追加した環境変数を外します。起動には切り替えに使った版以降が必要です。切り替え後の変更は含まれません。
 
 ## 移行後のバックアップを試す
 

@@ -84,13 +84,23 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
         tx.rollback().await?;
         return Err(err);
     }
+    let jobs = match crate::attachment_publication::queue_message(state, &mut tx, &row.id).await {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            tx.rollback().await?;
+            return Err(err);
+        }
+    };
     tx.commit().await?;
-    // 投稿された添付は `attachments/` に現れる（新しく紐付いたもの）
-    for file_id in &attachment_ids {
-        if let Some(file) = file_store::get(&state.pool, file_id).await? {
-            state.hub.broadcast(&ServerEvent::FilesChanged {
-                path: crate::attachments::path_of(&file.file_name),
-            });
+    crate::attachment_publication::try_publish(state, &jobs).await;
+    // 外部共有では公開が完了した時点で通知する。
+    if !state.config.external_share() {
+        for file_id in &attachment_ids {
+            if let Some(file) = file_store::get(&state.pool, file_id).await? {
+                state.hub.broadcast(&ServerEvent::FilesChanged {
+                    path: crate::attachments::path_of(&file.file_name),
+                });
+            }
         }
     }
 
@@ -133,7 +143,9 @@ pub async fn post_bot_message(
     let mut tx = state.pool.begin().await?;
     messages::insert(&mut tx, &row).await?;
     claim_or_fail(&mut tx, &body, &[], &row.id, &user.id, row.created_at).await?;
+    let jobs = crate::attachment_publication::queue_message(state, &mut tx, &row.id).await?;
     tx.commit().await?;
+    crate::attachment_publication::try_publish(state, &jobs).await;
 
     let message = broadcast_created(state, &row.id, None).await?;
     if req.notify {
@@ -193,7 +205,11 @@ pub async fn edit_message(
     // 本文から外れた添付は、メッセージから外れる（ファイルは `attachments/` に残す）
     let mut kept = Vec::new();
     let mut gone = Vec::new();
-    let mut names = names_of(&mut tx, &added).await?;
+    let mut names = if state.config.external_share() {
+        Vec::new()
+    } else {
+        names_of(&mut tx, &added).await?
+    };
     for id in &removed {
         match file_store::unlink(&mut tx, id, &row.id, true).await? {
             file_store::Unlinked::Kept => kept.push(id.clone()),
@@ -205,7 +221,9 @@ pub async fn edit_message(
         }
     }
     names.extend(names_of(&mut tx, &kept).await?);
+    let jobs = crate::attachment_publication::queue_message(state, &mut tx, &row.id).await?;
     tx.commit().await?;
+    crate::attachment_publication::try_publish(state, &jobs).await;
     files::remove_stored(&state.config, &gone).await;
     for name in names {
         state.hub.broadcast(&ServerEvent::FilesChanged {
@@ -241,16 +259,24 @@ pub async fn delete_message(
     let mut gone = Vec::new();
     let mut names = Vec::new();
     for id in &ids {
+        let body = crate::attachment_removal::locate(state, &mut tx, id).await?;
         if let file_store::Unlinked::Purged { name } =
             file_store::unlink(&mut tx, id, message_id, false).await?
         {
             gone.push(id.clone());
             names.extend(name);
+            if let Some(body) = body {
+                crate::attachment_removal::record(&mut tx, &body).await?;
+            }
         }
     }
     messages::delete(&mut tx, message_id).await?;
     tx.commit().await?;
 
+    // The message is already deleted. A body that cannot be removed now stays journaled.
+    if let Err(err) = crate::attachment_removal::recover(state).await {
+        tracing::warn!("Attachment removal is pending: {err:?}");
+    }
     files::remove_stored(&state.config, &gone).await;
     // 消えた添付は `attachments/` から消える
     for name in names {

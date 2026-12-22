@@ -20,8 +20,8 @@ use futures_util::StreamExt;
 
 use super::files;
 use crate::error::{AppError, AppResult};
-use crate::pdf_thumb;
 use crate::state::SharedState;
+use crate::thumb_cache::{self, Preview};
 use crate::webdav::fs::{Listed, SharedFs, rel};
 use crate::webdav::tree::ATTACHMENTS_DIR;
 use disnans_shared::User;
@@ -116,9 +116,6 @@ pub(crate) struct GetQuery {
     thumb: Option<String>,
 }
 
-/// PDF のサムネイルを同時に作る数（一覧を開いた直後に、まとめて作らないように）。
-static PDF_THUMB_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-
 /// フォルダなら一覧、ファイルなら中身（`?thumb=1` なら、PDF のサムネイル）。
 pub(crate) async fn get(
     State(state): State<SharedState>,
@@ -135,14 +132,12 @@ pub(crate) async fn get(
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
     if query.thumb.is_some() {
-        return pdf_thumb(
-            &state,
-            target.path,
-            found.meta.modified_ms(),
-            found.meta.len,
-            req,
-        )
-        .await;
+        let preview = if state.config.external_share() && found.file_id.is_some() {
+            Preview::Attachment
+        } else {
+            Preview::Pdf
+        };
+        return thumbnail(&state, target.path, preview, req).await;
     }
     let (mime, disposition) = match &target.mime {
         Some(m) => (m.clone(), files::content_disposition(m, &found.name)),
@@ -154,41 +149,14 @@ pub(crate) async fn get(
     files::serve(target.path, &mime, disposition, req).await
 }
 
-/// PDF の 1 ページ目のサムネイル。置き場（`thumbs/`）に無ければ作る（ファイルが変わると置き場の名前も変わる）。
-async fn pdf_thumb(
+/// 共有の実体からサムネイルを作り、`thumbs/` に再利用できる形で置く。
+async fn thumbnail(
     state: &SharedState,
     real: std::path::PathBuf,
-    modified_ms: i64,
-    size: u64,
+    preview: Preview,
     req: Request,
 ) -> AppResult<Response> {
-    let dir = state.config.thumbs_dir();
-    let cache = pdf_thumb::cache_path(&dir, &real, modified_ms, size);
-    if !tokio::fs::try_exists(&cache).await? {
-        let _slot = PDF_THUMB_SLOTS
-            .acquire()
-            .await
-            .map_err(AppError::internal)?;
-        // 待っている間に、同じファイルの分を他の要求が作っていることがある
-        if !tokio::fs::try_exists(&cache).await? {
-            let scratch = state.config.tmp_dir();
-            let (src, dest) = (real.clone(), cache.clone());
-            let made = tokio::task::spawn_blocking(move || {
-                if !pdf_thumb::is_pdf(&src) {
-                    return Err("PDF ではありません".to_owned());
-                }
-                pdf_thumb::render(&src, &dest, &scratch)?;
-                pdf_thumb::remove_stale(&dir, &src, &dest);
-                Ok(())
-            })
-            .await
-            .map_err(AppError::internal)?;
-            if let Err(err) = made {
-                tracing::debug!("PDF のサムネイルを作れませんでした: {err}");
-                return Err(AppError::not_found("サムネイルを作れません"));
-            }
-        }
-    }
+    let cache = thumb_cache::cached(state.config.thumbs_dir(), real, preview).await?;
     let mut res =
         files::serve(cache, "image/webp", HeaderValue::from_static("inline"), req).await?;
     // URL はファイルで決まる（中身では決まらない）ので、毎回確認させる（変わっていなければ 304）
@@ -334,7 +302,7 @@ async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> 
         // ルート: 実際のフォルダ（attachments は除く）＋ 仮想の attachments（1 フォルダ・DB の添付）
         None => {
             let shared_dir = state.config.shared_dir();
-            let skip: &[&str] = if state.config.shared_read_only {
+            let skip: &[&str] = if state.config.external_share() {
                 &[ATTACHMENTS_DIR, crate::trash::NAMESPACE]
             } else {
                 &[ATTACHMENTS_DIR]

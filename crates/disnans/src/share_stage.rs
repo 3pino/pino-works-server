@@ -12,7 +12,7 @@ use crate::attachment_stage::{
 };
 use crate::shared_storage::MARKER;
 use crate::trash::NAMESPACE;
-use crate::webdav::names::is_internal;
+use crate::webdav::names::{is_internal, valid_name};
 use crate::webdav::tree::ATTACHMENTS_DIR;
 
 type StageError = Box<dyn std::error::Error + Send + Sync>;
@@ -43,12 +43,7 @@ pub async fn stage(snapshot: &Path, output: &Path) -> Result<usize, StageError> 
     let into = output.clone();
     tokio::task::spawn_blocking(move || -> Result<(), StageError> {
         check_trash(&trash, &rows)?;
-        for item in fs::read_dir(&shared)? {
-            let name = item?.file_name();
-            if name.to_str().is_none_or(reserved) {
-                return Err("Legacy share has a reserved or non-UTF-8 name at its root".into());
-            }
-        }
+        check_shared_names(&shared, true)?;
         copy_children(&shared, &into, &into)?;
         let target = into.join(NAMESPACE);
         ensure_dir(&target)?;
@@ -72,6 +67,48 @@ fn check_unpublished(output: &Path) -> io::Result<()> {
     for item in fs::read_dir(output)? {
         if item?.file_name().eq_ignore_ascii_case(MARKER) {
             return Err(io::Error::other("Refusing to stage into a marked share"));
+        }
+    }
+    Ok(())
+}
+
+// Abort instead of hiding existing data behind a name which a client cannot open unambiguously.
+// The old share and any independent snapshots are left intact for the administrator.
+fn check_shared_names(dir: &Path, root: bool) -> io::Result<()> {
+    let mut names = HashSet::new();
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        let path = item.path();
+        let name = item.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(io::Error::other(format!(
+                "Non-UTF-8 shared name: {}",
+                path.display()
+            )));
+        };
+        if !valid_name(name)
+            || name.to_ascii_lowercase().starts_with(".disnans-")
+            || (root && reserved(name))
+        {
+            return Err(io::Error::other(format!(
+                "Reserved or unsupported shared name: {}",
+                path.display()
+            )));
+        }
+        if !names.insert(crate::attachment_names::name_key(name)) {
+            return Err(io::Error::other(format!(
+                "Names collide in shared directory: {}",
+                dir.display()
+            )));
+        }
+        let kind = item.file_type()?;
+        if kind.is_dir() {
+            check_shared_names(&path, false)?;
+        } else if !kind.is_file() {
+            return Err(io::Error::other(format!(
+                "Not a regular shared file or directory: {}",
+                path.display()
+            )));
         }
     }
     Ok(())
@@ -197,6 +234,19 @@ fn copy_file(source: &Path, dest: &Path, work: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_ambiguous_legacy_names_without_changing_either_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("が.txt");
+        let second = tmp.path().join("か\u{3099}.TXT");
+        fs::write(&first, b"one").unwrap();
+        fs::write(&second, b"two").unwrap();
+        assert!(check_shared_names(tmp.path(), true).is_err());
+        assert_eq!(fs::read(first).unwrap(), b"one");
+        assert_eq!(fs::read(second).unwrap(), b"two");
+    }
+
     #[tokio::test]
     async fn copies_trash_with_distinct_ids_and_resumes_without_overwriting() {
         let tmp = tempfile::tempdir().unwrap();
@@ -261,7 +311,7 @@ mod tests {
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage,
-            shared_read_only: true,
+            shared_mode: crate::config::SharedMode::ReadRehearsal,
         };
         let (_, state) = crate::build(config, None).await.unwrap();
         let restored = dest.join("docs/note.txt");

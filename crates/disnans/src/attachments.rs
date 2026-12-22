@@ -5,13 +5,14 @@
 //! 中身の差し替えは、必ず一時ファイルに書いてから rename する（バックアップのハードリンクを守るため）。
 //! 変更は `files.changed`（`attachments/<別名>`）で知らせる。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
 use disnans_shared::ServerEvent;
 use sqlx::SqlitePool;
 
-use crate::attachment_names::{key, numbered};
+use crate::attachment_names::{key, name_key, portable, portable_numbered};
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::files::{self, Stored};
@@ -41,7 +42,7 @@ pub fn path_of(name: &str) -> String {
     format!("attachments/{name}")
 }
 
-fn exists() -> AppError {
+pub(crate) fn exists() -> AppError {
     AppError::new(StatusCode::CONFLICT, "exists", "同じ名前の添付があります")
 }
 
@@ -76,10 +77,17 @@ async fn process(
 
 /// 空いている別名を、DB で確認しながら選ぶ。
 async fn free_name(pool: &SqlitePool, base: &str) -> sqlx::Result<String> {
-    let mut candidate = base.to_owned();
+    let aliases: Vec<String> = sqlx::query_scalar(
+        "SELECT alias_key FROM files WHERE deleted_at IS NULL AND alias_key IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let taken: HashSet<_> = aliases.iter().map(|alias| name_key(alias)).collect();
+    let base = portable(base);
+    let mut candidate = base.clone();
     let mut n = 2usize;
-    while store::live_by_key(pool, &key(&candidate)).await?.is_some() {
-        candidate = numbered(base, n);
+    while taken.contains(&name_key(&candidate)) {
+        candidate = portable_numbered(&base, n);
         n += 1;
     }
     Ok(candidate)
@@ -101,19 +109,40 @@ pub async fn create(
     naming: Naming,
     library: bool,
 ) -> AppResult<FileRow> {
-    // 名前に [ ] | は書けない（リンクの書き方と衝突する）。書き換えず、ここで断る
-    if !crate::attachment_names::is_clean(name) {
+    // PUT・コピーの宛先は変えない。アップロード時は変換後の名前を直す。
+    if naming == Naming::Exact && !crate::attachment_names::is_clean(name) {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(AppError::bad_request_with(
             "invalid_name",
             "添付の名前には [ ] | は使えません。名前を変えてください",
         ));
     }
+    if library && let Err(err) = crate::shared_storage::require_ready(&state.config).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
     let ulid = db::new_ulid();
     let id = ulid.to_string();
     let dest = files::file_path(&state.config, &id);
     let thumb = files::thumb_path(&state.config, &id);
     let stored = process(state, tmp, &dest, &thumb, name.to_owned(), mime).await?;
+    if state.config.external_share() {
+        // The private source must survive a stop after the SQLite intent has committed.
+        let parent = state.config.files_dir();
+        let durable = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dest)?
+                .sync_all()?;
+            crate::attachment_stage::sync_dir(&parent)
+        })
+        .await
+        .map_err(AppError::internal)?;
+        if let Err(err) = durable {
+            files::remove_stored(&state.config, std::slice::from_ref(&id)).await;
+            return Err(AppError::internal(err));
+        }
+    }
 
     let row = {
         let _guard = state.write_lock().await;
@@ -128,7 +157,7 @@ pub async fn create(
             }
             Naming::Unique => free_name(&state.pool, &stored.file_name).await?,
         };
-        let row = FileRow {
+        let mut row = FileRow {
             id: id.clone(),
             uploader_id: uploader_id.to_owned(),
             message_id: None,
@@ -143,13 +172,29 @@ pub async fn create(
             first_posted_at: None,
             created_at: ulid.timestamp_ms() as i64,
         };
-        if let Err(err) = store::insert(&state.pool, &row).await {
+        let mut tx = state.pool.begin().await?;
+        let queued = async {
+            store::insert(&mut tx, &row).await?;
+            if library && state.config.external_share() {
+                row.file_name =
+                    crate::attachment_publication::queue(&mut tx, &id, naming == Naming::Exact)
+                        .await?;
+            }
+            Ok::<(), AppError>(())
+        }
+        .await;
+        if let Err(err) = queued {
+            tx.rollback().await?;
             files::remove_stored(&state.config, std::slice::from_ref(&id)).await;
-            return Err(err.into());
+            return Err(err);
+        }
+        tx.commit().await?;
+        if library && state.config.external_share() {
+            crate::attachment_publication::try_publish(state, std::slice::from_ref(&id)).await;
         }
         row
     };
-    if library {
+    if library && !state.config.external_share() {
         announce(state, &row.file_name);
     }
     Ok(row)
@@ -174,6 +219,16 @@ pub async fn replace(
     let blob_tmp = state.config.tmp_dir().join(format!("{work}.blob"));
     let thumb_tmp = state.config.tmp_dir().join(format!("{work}.thumb"));
     let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name.clone(), mime).await?;
+    if state.config.external_share() {
+        let _guard = state.write_lock().await;
+        let result =
+            crate::attachment_change::edit(state, id, new_name, Some((blob_tmp.clone(), stored)))
+                .await;
+        let _ = tokio::fs::remove_file(&blob_tmp).await;
+        let _ = tokio::fs::remove_file(&thumb_tmp).await;
+        result?;
+        return store::get(&state.pool, id).await?.ok_or_else(not_found);
+    }
 
     let row = {
         let _guard = state.write_lock().await;
@@ -270,6 +325,33 @@ pub async fn rename(
     new_name: &str,
     overwrite: bool,
 ) -> AppResult<()> {
+    if state.config.external_share() {
+        let _guard = state.write_lock().await;
+        let other = store::live_by_key(&state.pool, &key(new_name))
+            .await?
+            .filter(|other| other.id != id);
+        if let Some(other) = other {
+            if !overwrite {
+                return Err(exists());
+            }
+            // Check the source before destroying the target.
+            store::get(&state.pool, id)
+                .await?
+                .filter(|r| r.deleted_at.is_none())
+                .ok_or_else(not_found)?;
+            files::mapped_body(state, id)
+                .await?
+                .ok_or_else(crate::shared_storage::unavailable)?;
+            if portable(new_name) != new_name {
+                return Err(AppError::bad_request_with(
+                    "invalid_name",
+                    "この名前は使えません",
+                ));
+            }
+            remove_external(state, &other.id).await?;
+        }
+        return crate::attachment_change::edit(state, id, Some(new_name), None).await;
+    }
     let mut removed: Option<FileRow> = None;
     {
         let _guard = state.write_lock().await;
@@ -302,6 +384,10 @@ pub async fn rename(
 /// `attachments/` から消す。投稿されていた添付は、行を残して「削除された」にする（本体は消す）。
 /// 投稿されていない直接の添付は、行ごと消す。
 pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
+    if state.config.external_share() {
+        let _guard = state.write_lock().await;
+        return remove_external(state, id).await;
+    }
     let name = {
         let _guard = state.write_lock().await;
         let current = store::get(&state.pool, id)
@@ -315,6 +401,38 @@ pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
     };
     files::remove_stored(&state.config, &[id.to_owned()]).await;
     announce(state, &name);
+    Ok(())
+}
+
+/// [`remove`] on the external share: permanent, like the original layout. The caller holds the
+/// write lock.
+async fn remove_external(state: &SharedState, id: &str) -> AppResult<()> {
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
+    let current = store::get(&state.pool, id)
+        .await?
+        .filter(|r| r.deleted_at.is_none())
+        .ok_or_else(not_found)?;
+    let mut tx = state.pool.begin().await?;
+    let body = crate::attachment_removal::locate(state, &mut tx, id).await?;
+    sqlx::query("DELETE FROM attachment_publication WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    remove_row(&mut tx, &current).await?;
+    // A row kept for the message must not keep the name.
+    sqlx::query("UPDATE files SET path = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(body) = body {
+        crate::attachment_removal::record(&mut tx, &body).await?;
+    }
+    tx.commit().await?;
+    if let Err(err) = crate::attachment_removal::recover(state).await {
+        tracing::warn!("Attachment removal is pending: {err:?}");
+    }
+    files::remove_stored(&state.config, &[id.to_owned()]).await;
+    announce(state, &current.file_name);
     Ok(())
 }
 

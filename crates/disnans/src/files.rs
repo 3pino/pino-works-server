@@ -24,16 +24,31 @@ pub fn file_path(config: &Config, id: &str) -> PathBuf {
 
 /// Resolve a public attachment's bytes without changing its HTTP name or ID.
 pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult<PathBuf> {
-    if !state.config.shared_read_only {
-        return Ok(file_path(&state.config, id));
+    Ok(mapped_body(state, id)
+        .await?
+        .unwrap_or_else(|| file_path(&state.config, id)))
+}
+
+pub(crate) async fn mapped_body(
+    state: &SharedState,
+    id: &str,
+) -> crate::error::AppResult<Option<PathBuf>> {
+    if !state.config.external_share() {
+        return Ok(None);
     }
-    let storage_path: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let (storage_path, editing): (Option<String>, bool) = sqlx::query_as(
+        "SELECT path, EXISTS(SELECT 1 FROM attachment_change j WHERE j.file_id = files.id)
+         FROM files WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    if editing {
+        return Err(crate::shared_storage::unavailable());
+    }
     let Some(relative) = storage_path else {
         // Unpublished uploads stay in the original private directory.
-        return Ok(file_path(&state.config, id));
+        return Ok(None);
     };
     crate::shared_storage::require_ready(&state.config).await?;
     let name = relative
@@ -51,7 +66,7 @@ pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult
     {
         return Err(crate::shared_storage::unavailable());
     }
-    Ok(path)
+    Ok(Some(path))
 }
 
 pub fn thumb_path(config: &Config, id: &str) -> PathBuf {
@@ -185,21 +200,11 @@ fn webp_file_name(name: &str) -> String {
 
 /// クライアントから送られたファイル名を、保存・表示しても安全な形にする。
 pub fn sanitize_file_name(name: Option<&str>) -> String {
-    const MAX_CHARS: usize = 200;
     let name = name.unwrap_or_default();
     // パスの区切りより後ろだけを使う
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_CHARS)
-        .collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        "file".into()
-    } else {
-        cleaned.to_owned()
-    }
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
+    crate::attachment_names::portable(&cleaned)
 }
 
 /// 保存したファイル（本体とサムネイル）を消す。なければ何もしない。

@@ -1,0 +1,532 @@
+//! Edit an external attachment without changing its ID. A committed intent is replayable
+//! across the filesystem/SQLite boundary. Only the verified old body of a same-name PUT
+//! can be overwritten. A MOVE never overwrites an unrelated file.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::SqliteConnection;
+
+use crate::attachment_names::{name_key, portable};
+use crate::attachment_stage::{regular, sync_dir};
+use crate::attachments::{exists, path_of};
+use crate::error::{AppError, AppResult};
+use crate::files::Stored;
+use crate::noreplace::rename_no_replace;
+use crate::shared_storage::{SharedStorage, require_ready, unavailable};
+use crate::state::AppState;
+use crate::store::files::{self as store, Content};
+
+#[derive(Deserialize, Serialize)]
+struct Edit {
+    work: String,
+    from: String,
+    to: String,
+    old: [u8; 32],
+    replacement: Option<Replacement>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Replacement {
+    mime: String,
+    size: i64,
+    width: Option<i64>,
+    height: Option<i64>,
+    has_thumb: bool,
+    digest: [u8; 32],
+}
+
+/// The caller holds the server's write lock. Pending edits must be replayed before changing
+/// another attachment or reusing one of the two names in a different operation.
+pub(crate) async fn ensure_idle(conn: &mut SqliteConnection) -> AppResult<()> {
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachment_change)")
+        .fetch_one(conn)
+        .await?;
+    if pending { Err(unavailable()) } else { Ok(()) }
+}
+
+pub(crate) async fn edit(
+    state: &AppState,
+    id: &str,
+    name: Option<&str>,
+    input: Option<(PathBuf, Stored)>,
+) -> AppResult<()> {
+    require_ready(&state.config).await?;
+    let mut conn = state.pool.acquire().await?;
+    ensure_idle(&mut conn).await?;
+    let (relative, size): (Option<String>, i64) =
+        sqlx::query_as("SELECT path, size FROM files WHERE id = ? AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let from = relative
+        .as_deref()
+        .and_then(|path| path.strip_prefix("attachments/"))
+        .filter(|name| portable(name) == *name)
+        .ok_or_else(unavailable)?;
+    let to = name.unwrap_or(from);
+    if portable(to) != to {
+        return Err(AppError::bad_request_with(
+            "invalid_name",
+            "この名前は使えません",
+        ));
+    }
+    if from == to && input.is_none() {
+        return Ok(());
+    }
+    let others: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT file_name, path FROM files WHERE deleted_at IS NULL AND id <> ?")
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let key = name_key(to);
+    if others.iter().any(|(alias, path)| {
+        name_key(alias) == key
+            || path
+                .as_deref()
+                .and_then(|p| p.strip_prefix("attachments/"))
+                .is_some_and(|name| name_key(name) == key)
+    }) {
+        return Err(exists());
+    }
+    let from = from.to_owned();
+    let to = to.to_owned();
+    let storage = storage(state)?;
+    let io_guard = state.publication_io().await;
+    let (edit, io_guard) = tokio::task::spawn_blocking(move || {
+        prepare(&storage, from, to, size, input).map(|edit| (edit, io_guard))
+    })
+    .await
+    .map_err(AppError::internal)??;
+    require_ready(&state.config).await?;
+    let plan = serde_json::to_string(&edit).map_err(AppError::internal)?;
+    sqlx::query("INSERT INTO attachment_change (slot, file_id, plan) VALUES (1, ?, ?)")
+        .bind(id)
+        .bind(plan)
+        .execute(&mut *conn)
+        .await?;
+    drop(conn);
+    // The intent is durable. If interrupted, keep the journal and all remaining bodies.
+    finish(state, id, edit, io_guard).await
+}
+
+/// Called at startup with no routes open, or with the write lock held.
+pub async fn recover(state: &AppState) -> AppResult<()> {
+    let entry: Option<(String, String)> =
+        sqlx::query_as("SELECT file_id, plan FROM attachment_change WHERE slot = 1")
+            .fetch_optional(&state.pool)
+            .await?;
+    if let Some((id, plan)) = entry {
+        let io_guard = state.publication_io().await;
+        let edit = serde_json::from_str(&plan).map_err(AppError::internal)?;
+        finish(state, &id, edit, io_guard).await?;
+    }
+    Ok(())
+}
+
+fn storage(state: &AppState) -> AppResult<SharedStorage> {
+    if state.config.external_share() {
+        state.config.shared_storage.clone().ok_or_else(unavailable)
+    } else {
+        Err(unavailable())
+    }
+}
+
+async fn finish(
+    state: &AppState,
+    id: &str,
+    edit: Edit,
+    io_guard: tokio::sync::OwnedMutexGuard<()>,
+) -> AppResult<()> {
+    require_ready(&state.config).await?;
+    let storage = storage(state)?;
+    if ulid::Ulid::from_string(&edit.work).is_err()
+        || portable(&edit.from) != edit.from
+        || portable(&edit.to) != edit.to
+    {
+        return Err(AppError::internal("Invalid attachment edit plan"));
+    }
+    let current: Option<String> =
+        sqlx::query_scalar("SELECT path FROM files WHERE id = ? AND deleted_at IS NULL")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?;
+    if current.as_deref() != Some(&path_of(&edit.from)) {
+        return Err(AppError::internal(
+            "Attachment edit no longer matches the database",
+        ));
+    }
+    let (edit, storage, _io_guard) = tokio::task::spawn_blocking(move || {
+        apply(&storage, &edit).map(|()| (edit, storage, io_guard))
+    })
+    .await
+    .map_err(AppError::internal)??;
+    require_ready(&state.config).await?;
+    if edit.replacement.is_some() {
+        // Do this before the commit, so restarting after a power loss cannot use stale bytes.
+        let thumb = crate::files::thumb_path(&state.config, id);
+        match tokio::fs::remove_file(thumb).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(AppError::internal(err)),
+        }
+    }
+    let mut tx = state.pool.begin().await?;
+    if let Some(new) = &edit.replacement {
+        store::set_content(
+            &mut tx,
+            id,
+            &Content {
+                file_name: &edit.to,
+                mime: &new.mime,
+                size: new.size,
+                width: new.width,
+                height: new.height,
+                has_thumb: new.has_thumb,
+            },
+        )
+        .await?;
+    } else {
+        store::set_name(&mut tx, id, &edit.to).await?;
+    }
+    let path = path_of(&edit.to);
+    sqlx::query("UPDATE files SET path = ? WHERE id = ?")
+        .bind(&path)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM attachment_change WHERE slot = 1 AND file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let work = edit.work;
+    let cleanup = tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let (root, _) = storage.pin_attachments()?;
+        fs::remove_dir_all(scratch(root.path(), &work)).map_err(AppError::internal)
+    })
+    .await;
+    if !matches!(cleanup, Ok(Ok(()))) {
+        tracing::warn!(file = %id, "Attachment edit completed; scratch cleanup was deferred");
+    }
+    for name in std::iter::once(&edit.from).chain((edit.to != edit.from).then_some(&edit.to)) {
+        state
+            .hub
+            .broadcast(&disnans_shared::ServerEvent::FilesChanged {
+                path: path_of(name),
+            });
+    }
+    Ok(())
+}
+
+fn scratch(root: &Path, id: &str) -> PathBuf {
+    root.join(format!(".disnans-edit-{id}"))
+}
+
+fn prepare(
+    storage: &SharedStorage,
+    from: String,
+    to: String,
+    size: i64,
+    input: Option<(PathBuf, Stored)>,
+) -> AppResult<Edit> {
+    let (root, bodies) = storage.pin_attachments()?;
+    let entries = names(bodies.path(), &from, &to).map_err(edit_error)?;
+    if !entries.from {
+        return Err(unavailable());
+    }
+    if from != to && entries.to {
+        return Err(exists());
+    }
+    let old = digest(&bodies.path().join(&from), Some(size)).map_err(AppError::internal)?;
+    let work = crate::db::new_id();
+    let dir = scratch(root.path(), &work);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(AppError::internal)?;
+    let replacement = match input {
+        Some((source, stored)) => {
+            let next = dir.join("next");
+            crate::attachment_publication::copy_verified(&source, &dir, &next, stored.size)
+                .map_err(AppError::internal)?;
+            let size = i64::try_from(stored.size).map_err(AppError::internal)?;
+            Some(Replacement {
+                mime: stored.mime,
+                size,
+                width: stored.width.map(i64::from),
+                height: stored.height.map(i64::from),
+                has_thumb: stored.has_thumb,
+                digest: digest(&next, Some(size)).map_err(AppError::internal)?,
+            })
+        }
+        None => None,
+    };
+    sync_dir(root.path()).map_err(AppError::internal)?;
+    Ok(Edit {
+        work,
+        from,
+        to,
+        old,
+        replacement,
+    })
+}
+
+fn apply(storage: &SharedStorage, edit: &Edit) -> AppResult<()> {
+    let (root, bodies) = storage.pin_attachments()?;
+    let dir = crate::shared_storage::PinnedDirectory::open(&scratch(root.path(), &edit.work))
+        .map_err(AppError::internal)?;
+    apply_at(bodies.path(), dir.path(), edit).map_err(edit_error)
+}
+
+fn edit_error(err: io::Error) -> AppError {
+    if err.kind() == io::ErrorKind::AlreadyExists {
+        exists()
+    } else {
+        AppError::internal(err)
+    }
+}
+
+fn apply_at(bodies: &Path, work: &Path, edit: &Edit) -> io::Result<()> {
+    let listed = names(bodies, &edit.from, &edit.to)?;
+    let from = bodies.join(&edit.from);
+    let to = bodies.join(&edit.to);
+    let next = work.join("next");
+    let previous = work.join("previous");
+    let expected = edit
+        .replacement
+        .as_ref()
+        .map_or(&edit.old, |new| &new.digest);
+    let next_here = has_file(&next)?;
+    let saved = has_file(&previous)?;
+    if let Some(new) = &edit.replacement
+        && next_here
+    {
+        check(&next, &new.digest)?;
+    }
+    if edit.from == edit.to {
+        if !listed.from || saved || edit.replacement.is_none() {
+            return Err(io::Error::other("Invalid same-name attachment edit state"));
+        }
+        if next_here {
+            check(&from, &edit.old)?;
+            fs::rename(&next, &from)?;
+        }
+    } else {
+        if listed.from {
+            if listed.to || saved || next_here != edit.replacement.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Attachment edit collision",
+                ));
+            }
+            check(&from, &edit.old)?;
+            rename_no_replace(&from, &previous)?;
+            // Support case-only changes on case-insensitive filesystems. If interrupted at this
+            // point, the saved old body is authoritative and neither public name exists.
+            sync_dir(work)?;
+            sync_dir(bodies)?;
+        }
+        if !listed.to {
+            check(&previous, &edit.old)?;
+            if edit.replacement.is_some() && !next_here {
+                return Err(io::Error::other("Replacement body is missing"));
+            }
+            let source = if edit.replacement.is_some() {
+                &next
+            } else {
+                &previous
+            };
+            rename_no_replace(source, &to)?;
+        } else if next_here || saved != edit.replacement.is_some() {
+            return Err(io::Error::other("Ambiguous attachment edit state"));
+        }
+    }
+    check(&to, expected)?;
+    sync_dir(bodies)?;
+    sync_dir(work)
+}
+
+#[derive(Default)]
+struct Names {
+    from: bool,
+    to: bool,
+}
+
+/// Inspect exact spelling, even on Windows. Reject a third name with the same portable key.
+fn names(dir: &Path, from: &str, to: &str) -> io::Result<Names> {
+    let mut names = Names::default();
+    let key = name_key(to);
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if name == from {
+            names.from = true;
+        } else if name == to {
+            names.to = true;
+        } else if name.to_str().is_some_and(|other| name_key(other) == key) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Attachment name collision",
+            ));
+        }
+    }
+    Ok(names)
+}
+
+fn has_file(path: &Path) -> io::Result<bool> {
+    match regular(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn check(path: &Path, expected: &[u8; 32]) -> io::Result<()> {
+    if &digest(path, None)? == expected {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "Attachment contents do not match the edit plan",
+        ))
+    }
+}
+
+pub(crate) fn digest(path: &Path, size: Option<i64>) -> io::Result<[u8; 32]> {
+    let meta = regular(path)?;
+    if size.is_some_and(|size| u64::try_from(size) != Ok(meta.len())) {
+        return Err(io::Error::other("Attachment size does not match"));
+    }
+    let mut f = File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 32 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hash.finalize().into());
+        }
+        hash.update(&buf[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::attachment_publication::tests::prepare as test_storage;
+    use crate::attachments::{Naming, create, rename, replace};
+    use crate::store::users;
+
+    #[tokio::test]
+    async fn edit_preserves_id_and_replays_the_two_disk_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, share) = test_storage(temp.path()).await;
+        let (person, _) = users::get_or_create(&state.pool, "edit@test", "Edit", None)
+            .await
+            .unwrap();
+        let upload = state.config.tmp_dir().join("input");
+        fs::write(&upload, b"abc").unwrap();
+        let row = create(
+            &state,
+            &person.id,
+            upload.clone(),
+            "One.txt",
+            "text/plain".into(),
+            Naming::Exact,
+            true,
+        )
+        .await
+        .unwrap();
+        let bodies = share.join("attachments");
+        let from = bodies.join("One.txt");
+        let occupied = bodies.join("Occupied.txt");
+        fs::write(&occupied, b"bad").unwrap();
+        let err = rename(&state, &row.id, "occupied.txt", true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 409);
+        assert_eq!(fs::read(occupied).unwrap(), b"bad");
+        assert_eq!(fs::read(&from).unwrap(), b"abc");
+
+        let storage = state.config.shared_storage.as_ref().unwrap();
+        let edit = prepare(storage, "One.txt".into(), "one.txt".into(), 3, None).unwrap();
+        record(&state, &row.id, &edit).await;
+        // Stop while the case-only rename is between its two no-replace moves.
+        let work = scratch(&share, &edit.work);
+        rename_no_replace(&from, &work.join("previous")).unwrap();
+        assert_eq!(
+            crate::files::read_path(&state, &row.id)
+                .await
+                .unwrap_err()
+                .status,
+            503
+        );
+        let marker = share.join(crate::shared_storage::MARKER);
+        fs::remove_file(&marker).unwrap();
+        assert!(recover(&state).await.is_err());
+        assert_eq!(fs::read(work.join("previous")).unwrap(), b"abc");
+        fs::write(&marker, "disk-test\n").unwrap();
+        recover(&state).await.unwrap();
+        assert!(!work.exists());
+        let now = crate::files::read_path(&state, &row.id).await.unwrap();
+        assert_eq!(now, bodies.join("one.txt"));
+        assert_eq!(fs::read(now).unwrap(), b"abc");
+
+        fs::write(&upload, b"replacement").unwrap();
+        let updated = replace(&state, &row.id, upload.clone(), None, "text/plain".into())
+            .await
+            .unwrap();
+        assert_eq!(updated.id, row.id);
+        assert_eq!(updated.size, 11);
+        assert_eq!(fs::read(bodies.join("one.txt")).unwrap(), b"replacement");
+
+        let content = Stored {
+            file_name: "次.txt".into(),
+            mime: "text/plain".into(),
+            size: 3,
+            width: None,
+            height: None,
+            has_thumb: false,
+        };
+        fs::write(&upload, b"new").unwrap();
+        let edit = prepare(
+            storage,
+            "one.txt".into(),
+            "次.txt".into(),
+            11,
+            Some((upload, content)),
+        )
+        .unwrap();
+        record(&state, &row.id, &edit).await;
+        // Stop after the new file reaches disk but before file metadata is committed.
+        apply(storage, &edit).unwrap();
+        let work = scratch(&share, &edit.work);
+        assert_eq!(fs::read(work.join("previous")).unwrap(), b"replacement");
+        assert_eq!(fs::read(bodies.join("次.txt")).unwrap(), b"new");
+        recover(&state).await.unwrap();
+        recover(&state).await.unwrap();
+        assert!(!work.exists());
+        assert!(!bodies.join("one.txt").exists());
+        let updated = store::get(&state.pool, &row.id).await.unwrap().unwrap();
+        assert_eq!(updated.file_name, "次.txt");
+        assert_eq!(updated.size, 3);
+        assert_eq!(
+            crate::files::read_path(&state, &row.id).await.unwrap(),
+            bodies.join("次.txt")
+        );
+        state.pool.close().await;
+    }
+
+    async fn record(state: &AppState, id: &str, edit: &Edit) {
+        sqlx::query("INSERT INTO attachment_change (slot, file_id, plan) VALUES (1, ?, ?)")
+            .bind(id)
+            .bind(serde_json::to_string(edit).unwrap())
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    }
+}

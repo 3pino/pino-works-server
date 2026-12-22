@@ -45,7 +45,7 @@ pub struct Apps {
 pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     let disnans_config =
         disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
-    if disnans_config.shared_read_only
+    if disnans_config.rehearsal()
         && (config.auto_update
             || !config.bind.ip().is_loopback()
             || config

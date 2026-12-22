@@ -5,6 +5,15 @@ use std::path::PathBuf;
 
 use crate::shared_storage::{SharedStorage, StorageStatus};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedMode {
+    Legacy,
+    ReadRehearsal,
+    WriteRehearsal,
+    /// The library was moved to the share by `cutover-disnans-share`.
+    External,
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// DB とアップロードされたファイルを置くディレクトリ（ホストの `<データ>/disnans`）。
@@ -15,8 +24,8 @@ pub struct Config {
     pub image_max_edge: u32,
     /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`.
     pub shared_storage: Option<SharedStorage>,
-    /// Mount the prepared snapshot instead of the original layout. Rehearsal only.
-    pub shared_read_only: bool,
+    /// The original layout, the share after the cutover, or a disposable rehearsal of it.
+    pub shared_mode: SharedMode,
 }
 
 impl Config {
@@ -27,11 +36,15 @@ impl Config {
 
         let shared_storage =
             SharedStorage::from_vars(var("DISNANS_SHARED_DIR"), var("DISNANS_SHARED_ID"))?;
-        let shared_read_only = match var("DISNANS_SHARED_MODE").as_deref() {
-            None => false,
-            Some("rehearsal") if dev && shared_storage.is_some() => true,
-            Some("rehearsal") => {
-                return Err("The shared storage rehearsal requires PINO_DEV=1 and a configured storage marker".into());
+        let shared_mode = match var("DISNANS_SHARED_MODE").as_deref() {
+            None => SharedMode::Legacy,
+            Some("rehearsal") if dev && shared_storage.is_some() => SharedMode::ReadRehearsal,
+            Some("write-rehearsal") if dev && shared_storage.is_some() => {
+                SharedMode::WriteRehearsal
+            }
+            Some("external") if shared_storage.is_some() => SharedMode::External,
+            Some("rehearsal" | "write-rehearsal" | "external") => {
+                return Err("DISNANS_SHARED_MODE needs a configured storage marker; rehearsals also need PINO_DEV=1".into());
             }
             Some(_) => return Err("Invalid DISNANS_SHARED_MODE".into()),
         };
@@ -40,7 +53,7 @@ impl Config {
             data_dir,
             dev,
             shared_storage,
-            shared_read_only,
+            shared_mode,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()
@@ -52,9 +65,25 @@ impl Config {
         })
     }
 
+    pub fn external_share(&self) -> bool {
+        self.shared_mode != SharedMode::Legacy
+    }
+
+    pub(crate) fn shared_read_only(&self) -> bool {
+        self.shared_mode == SharedMode::ReadRehearsal
+    }
+
+    /// Disposable copies only: dev mode, loopback listeners and no automatic update.
+    pub fn rehearsal(&self) -> bool {
+        matches!(
+            self.shared_mode,
+            SharedMode::ReadRehearsal | SharedMode::WriteRehearsal
+        )
+    }
+
     pub async fn shared_storage_status(&self) -> StorageStatus {
         let status = SharedStorage::status(self.shared_storage.as_ref()).await;
-        if status == StorageStatus::Ready && self.shared_read_only {
+        if status == StorageStatus::Ready && self.external_share() {
             let root = self.shared_dir();
             for folder in ["attachments", crate::trash::NAMESPACE] {
                 if !tokio::fs::symlink_metadata(root.join(folder))
@@ -77,7 +106,7 @@ impl Config {
         self.data_dir.join("files")
     }
 
-    /// 共有フォルダの PDF のサムネイルの置き場（作り直せるので、消えても困らない）。
+    /// 共有の実体から作り直せるサムネイルの置き場。
     pub fn thumbs_dir(&self) -> PathBuf {
         self.data_dir.join("thumbs")
     }
@@ -94,7 +123,7 @@ impl Config {
 
     /// 共有フォルダ（WebDAV の `/dav/`）。全員で共有する 1 つのフォルダ。
     pub fn shared_dir(&self) -> PathBuf {
-        if self.shared_read_only
+        if self.external_share()
             && let Some(storage) = &self.shared_storage
         {
             return storage.dir().to_owned();
@@ -109,7 +138,7 @@ impl Config {
 
     /// ゴミ箱の実体。HTTP 上の名前とアクセスは DB で管理する。
     pub fn trash_dir(&self) -> PathBuf {
-        if self.shared_read_only {
+        if self.external_share() {
             self.shared_dir().join(crate::trash::NAMESPACE)
         } else {
             self.data_dir.join("trash")

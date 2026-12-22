@@ -11,9 +11,10 @@
 //! 実行: 自動更新で入れ替える直前、と、前回から [`INTERVAL`] たったとき（起動の数分後から、10 分ごとに確認）。
 //! `DISNANS_BACKUP=0` で両方とも止める。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::config::Config;
 use crate::state::SharedState;
 use crate::webdav::names::is_internal;
 
@@ -35,8 +36,13 @@ pub fn enabled() -> bool {
 
 /// 1 組のバックアップを作る。戻り値は時刻（組の名前）。
 pub async fn run(state: &SharedState) -> Result<String, String> {
-    if state.config.shared_read_only {
+    if state.config.shared_read_only() {
         return Err("The shared storage rehearsal does not run backups".into());
+    }
+    // The bodies are on another disk and SMB may rewrite them in place: hard links cannot keep a
+    // generation, so copy everything.
+    if state.config.external_share() {
+        return run_external(state).await;
     }
     let dir = state.config.backup_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("バックアップの場所を作れません: {e}"))?;
@@ -79,12 +85,119 @@ pub async fn run(state: &SharedState) -> Result<String, String> {
     Ok(ts)
 }
 
+/// How many full copies to keep of a library on the external share.
+pub const KEEP_GENERATIONS: usize = 7;
+
+fn generations_dir(config: &Config) -> PathBuf {
+    config.backup_dir().join("generations")
+}
+
+/// One complete `data/` + `share/` copy under `backup/generations/<time>`. The write lock stops
+/// Disnans' own writers; a file changed by another writer makes the copy fail and be retried.
+async fn run_external(state: &SharedState) -> Result<String, String> {
+    let _guard = state.write_lock().await;
+    let root = generations_dir(&state.config);
+    std::fs::create_dir_all(&root).map_err(|e| format!("Cannot create the backup folder: {e}"))?;
+    let mut ts = stamp(now_ms());
+    while root.join(&ts).exists() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        ts = stamp(now_ms());
+    }
+    // Unfinished copies of an interrupted run. Only this task makes them while the server runs.
+    for item in std::fs::read_dir(&root).map_err(|e| e.to_string())? {
+        let item = item.map_err(|e| e.to_string())?;
+        if item
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".disnans-backup-")
+        {
+            std::fs::remove_dir_all(item.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    require_room(state, &root).await?;
+    crate::offline_backup::create_generation(
+        &state.config.data_dir,
+        &root.join(&ts),
+        state.config.shared_storage.clone(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    prune_generations(&root, KEEP_GENERATIONS)
+        .map_err(|e| format!("Cannot remove old backup generations: {e}"))?;
+    tracing::info!(backup = %ts, "Backed up the database and the shared folder");
+    Ok(ts)
+}
+
+/// Do not fill the server's disk: a copy must leave as much free space as it takes.
+async fn require_room(state: &SharedState, root: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let folders = [
+            state.config.shared_dir(),
+            state.config.files_dir(),
+            state.config.avatars_dir(),
+            state.config.plugins_dir(),
+            state.config.thumbs_dir(),
+        ];
+        let database = state.config.db_path();
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let mut needed = std::fs::metadata(database)
+                .map_err(|e| e.to_string())?
+                .len();
+            for folder in folders {
+                if folder.is_dir() {
+                    needed += crate::webdav::usage::usage(&folder, &[])
+                        .map_err(|e| e.to_string())?
+                        .size;
+                }
+            }
+            let disk = rustix::fs::statvfs(&root).map_err(|e| e.to_string())?;
+            if disk.f_bavail.saturating_mul(disk.f_frsize) < needed.saturating_mul(2) {
+                return Err(format!(
+                    "Not enough free space for a backup of {needed} bytes"
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (state, root);
+    Ok(())
+}
+
+/// Keep the newest `keep` generations. Other entries in the folder are left alone.
+fn prune_generations(root: &Path, keep: usize) -> std::io::Result<()> {
+    let mut stamps = Vec::new();
+    for item in std::fs::read_dir(root)? {
+        let item = item?;
+        if let Some(name) = item.file_name().to_str()
+            && is_stamp(name)
+            && item.file_type()?.is_dir()
+        {
+            stamps.push(name.to_owned());
+        }
+    }
+    stamps.sort();
+    for old in stamps.iter().rev().skip(keep) {
+        std::fs::remove_dir_all(root.join(old))?;
+    }
+    Ok(())
+}
+
 /// 定期のバックアップ。前回から [`INTERVAL`] たっていれば作る。
 pub fn spawn_daily_task(state: SharedState) {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
         loop {
-            let due = match newest_db_time(&state.config.backup_dir()) {
+            let newest = if state.config.external_share() {
+                newest_generation_time(&generations_dir(&state.config))
+            } else {
+                newest_db_time(&state.config.backup_dir())
+            };
+            let due = match newest {
                 None => true,
                 Some(t) => SystemTime::now()
                     .duration_since(t)
@@ -109,19 +222,31 @@ fn newest_db_time(dir: &Path) -> Option<SystemTime> {
         .max()
 }
 
+fn newest_generation_time(root: &Path) -> Option<SystemTime> {
+    std::fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(is_stamp))
+        .filter_map(|e| e.metadata().ok()?.modified().ok())
+        .max()
+}
+
 /// `disnans-<時刻>.db` の時刻の部分。
 fn set_stamp(file_name: &str) -> Option<&str> {
     let stamp = file_name.strip_prefix("disnans-")?.strip_suffix(".db")?;
-    // YYYYMMDD-HHMMSS-mmm（19 文字。- は 8 と 15 の位置）
-    let valid = stamp.len() == 19
+    is_stamp(stamp).then_some(stamp)
+}
+
+/// YYYYMMDD-HHMMSS-mmm（19 文字。- は 8 と 15 の位置）
+fn is_stamp(stamp: &str) -> bool {
+    stamp.len() == 19
         && stamp.bytes().enumerate().all(|(i, b)| {
             if i == 8 || i == 15 {
                 b == b'-'
             } else {
                 b.is_ascii_digit()
             }
-        });
-    valid.then_some(stamp)
+        })
 }
 
 /// `dir` の組のうち、新しい `keep` 組を残して、残りの DB とフォルダを消す。

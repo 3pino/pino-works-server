@@ -31,6 +31,8 @@ pub struct AppState {
     /// 少人数なので並列に書く必要はない。直列にすると SQLite のロックの競合を避けられ、
     /// さらに配信の順番も DB に書いた順番と一致する（ロックを持ったまま配信する）。
     write_lock: Mutex<()>,
+    // A cancelled request must not let a second publish race its in-flight blocking copy.
+    publication_io: Arc<Mutex<()>>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -54,7 +56,12 @@ impl AppState {
             auth,
             started: Instant::now(),
             write_lock: Mutex::new(()),
+            publication_io: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub(crate) async fn publication_io(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.publication_io.clone().lock_owned().await
     }
 
     pub async fn write_lock(&self) -> MutexGuard<'_, ()> {
