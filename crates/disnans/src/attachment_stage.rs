@@ -546,6 +546,85 @@ mod tests {
         ] {
             assert_eq!(get("GET", uri).await.unwrap().status(), 503);
         }
+        fs::write(&marker, "disk-test\n").unwrap();
+        check_mapped_trash(&state, &marker, share, posted).await;
         state.pool.close().await;
+    }
+
+    async fn check_mapped_trash(
+        state: &crate::state::SharedState,
+        marker: &Path,
+        share: &Path,
+        id: &str,
+    ) {
+        let relative = "attachments/posted_1_.txt";
+        let body = share.join(relative);
+        let entry = crate::trash::trash_attachment(state, id).await.unwrap();
+        let blob = share
+            .join(crate::trash::NAMESPACE)
+            .join(&entry.id)
+            .join("blob");
+        assert!(!body.exists());
+        assert_eq!(fs::read(&blob).unwrap(), b"msg");
+        let mapped: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(mapped, None);
+
+        fs::write(&body, b"new").unwrap();
+        assert_eq!(
+            crate::trash::restore(state, &entry.id)
+                .await
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert_eq!(fs::read(&body).unwrap(), b"new");
+        assert_eq!(fs::read(&blob).unwrap(), b"msg");
+        fs::remove_file(&body).unwrap();
+        assert_eq!(
+            crate::trash::restore(state, &entry.id).await.unwrap(),
+            relative
+        );
+        assert_eq!(crate::files::read_path(state, id).await.unwrap(), body);
+        assert_eq!(fs::read(&body).unwrap(), b"msg");
+
+        let interrupted = crate::trash::trash_attachment(state, id).await.unwrap();
+        let blob = share
+            .join(crate::trash::NAMESPACE)
+            .join(&interrupted.id)
+            .join("blob");
+        sqlx::query("UPDATE shared_trash SET state = 'restoring' WHERE id = ?")
+            .bind(&interrupted.id)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        crate::noreplace::rename_no_replace(&blob, &body).unwrap();
+        fs::remove_file(marker).unwrap();
+        assert!(crate::trash::recover(state).await.is_err());
+        let pending: String = sqlx::query_scalar("SELECT state FROM shared_trash WHERE id = ?")
+            .bind(&interrupted.id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(pending, "restoring");
+        fs::write(marker, "disk-test\n").unwrap();
+        crate::trash::recover(state).await.unwrap();
+        assert!(crate::trash::list(state).await.unwrap().is_empty());
+        assert_eq!(crate::files::read_path(state, id).await.unwrap(), body);
+        assert_eq!(fs::read(&body).unwrap(), b"msg");
+        let purged = crate::trash::trash_attachment(state, id).await.unwrap();
+        crate::trash::purge(state, &purged.id).await.unwrap();
+        assert!(!body.exists());
+        assert!(
+            crate::store::files::get(&state.pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .deleted_at
+                .is_some()
+        );
     }
 }
