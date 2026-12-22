@@ -5,13 +5,14 @@
 //! 中身の差し替えは、必ず一時ファイルに書いてから rename する（バックアップのハードリンクを守るため）。
 //! 変更は `files.changed`（`attachments/<別名>`）で知らせる。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
 use disnans_shared::ServerEvent;
 use sqlx::SqlitePool;
 
-use crate::attachment_names::{key, numbered};
+use crate::attachment_names::{key, name_key, portable, portable_numbered};
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::files::{self, Stored};
@@ -76,10 +77,17 @@ async fn process(
 
 /// 空いている別名を、DB で確認しながら選ぶ。
 async fn free_name(pool: &SqlitePool, base: &str) -> sqlx::Result<String> {
-    let mut candidate = base.to_owned();
+    let aliases: Vec<String> = sqlx::query_scalar(
+        "SELECT alias_key FROM files WHERE deleted_at IS NULL AND alias_key IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let taken: HashSet<_> = aliases.iter().map(|alias| name_key(alias)).collect();
+    let base = portable(base);
+    let mut candidate = base.clone();
     let mut n = 2usize;
-    while store::live_by_key(pool, &key(&candidate)).await?.is_some() {
-        candidate = numbered(base, n);
+    while taken.contains(&name_key(&candidate)) {
+        candidate = portable_numbered(&base, n);
         n += 1;
     }
     Ok(candidate)
@@ -101,8 +109,8 @@ pub async fn create(
     naming: Naming,
     library: bool,
 ) -> AppResult<FileRow> {
-    // 名前に [ ] | は書けない（リンクの書き方と衝突する）。書き換えず、ここで断る
-    if !crate::attachment_names::is_clean(name) {
+    // PUT・コピーの宛先は変えない。アップロード時は変換後の名前を直す。
+    if naming == Naming::Exact && !crate::attachment_names::is_clean(name) {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(AppError::bad_request_with(
             "invalid_name",

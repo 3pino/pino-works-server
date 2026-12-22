@@ -185,21 +185,11 @@ fn webp_file_name(name: &str) -> String {
 
 /// クライアントから送られたファイル名を、保存・表示しても安全な形にする。
 pub fn sanitize_file_name(name: Option<&str>) -> String {
-    const MAX_CHARS: usize = 200;
     let name = name.unwrap_or_default();
     // パスの区切りより後ろだけを使う
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let cleaned: String = base
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_CHARS)
-        .collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        "file".into()
-    } else {
-        cleaned.to_owned()
-    }
+    let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
+    crate::attachment_names::portable(&cleaned)
 }
 
 /// 保存したファイル（本体とサムネイル）を消す。なければ何もしない。

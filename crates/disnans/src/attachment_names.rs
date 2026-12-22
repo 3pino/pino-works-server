@@ -10,6 +10,10 @@
 use std::collections::HashSet;
 
 use sqlx::SqlitePool;
+use unicode_normalization::UnicodeNormalization;
+
+/// ext4 のファイル名の上限（文字数ではなくバイト数）。
+pub(crate) const MAX_BYTES: usize = 255;
 
 /// 名前の幹の最大の文字数（番号を足しても 255 バイトに収まるように）。
 const MAX_STEM_CHARS: usize = 180;
@@ -62,6 +66,55 @@ pub fn unique(base: &str, taken: impl Fn(&str) -> bool) -> String {
         }
         n += 1;
     }
+}
+
+/// 実ファイルにできる名前か。内部用の接頭辞は大文字小文字を問わず予約する。
+pub(crate) fn portable_name(name: &str) -> bool {
+    crate::webdav::names::valid_name(name) && !name.to_ascii_lowercase().starts_with(".disnans-")
+}
+
+/// 実ファイル名の衝突判定。既存の DB の別名キーは書き換えずに比較する。
+pub(crate) fn name_key(name: &str) -> String {
+    key(name).nfc().collect()
+}
+
+/// 共有済み添付の移行と新規アップロードで使うファイル名。
+pub(crate) fn portable(name: &str) -> String {
+    let normalized: String = name
+        .nfc()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*[]".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = normalized.trim().trim_end_matches(['.', ' ']);
+    let base = if cleaned.is_empty() { "file" } else { cleaned };
+    let fitted = fit(base, "");
+    if portable_name(&fitted) {
+        fitted
+    } else {
+        fit(&format!("_{fitted}"), "")
+    }
+}
+
+pub(crate) fn portable_numbered(base: &str, n: usize) -> String {
+    fit(base, &format!(" ({n})"))
+}
+
+fn fit(name: &str, suffix: &str) -> String {
+    if suffix.is_empty() && name.len() <= MAX_BYTES {
+        return name.to_owned();
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 32 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let bound = MAX_BYTES - suffix.len() - ext.len();
+    let stem = &stem[..stem.floor_char_boundary(bound.min(stem.len()))];
+    format!("{}{suffix}{ext}", stem.trim_end_matches(['.', ' ']))
 }
 
 /// 既存の行に別名を割り当てる（`alias_key` が無い行だけ）。投稿の古い順、次に投稿されていないものを作成の順。

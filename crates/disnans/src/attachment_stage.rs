@@ -10,12 +10,11 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::attachment_names::key;
+use crate::attachment_names::{name_key, portable, portable_name, portable_numbered};
 use crate::noreplace::rename_no_replace;
 use crate::webdav::names::valid_name;
 
 pub(crate) const MANIFEST: &str = "attachment-paths.json";
-const MAX_BYTES: usize = 255;
 
 type StageError = Box<dyn std::error::Error + Send + Sync>;
 type SourceRow = (String, String, i64);
@@ -286,7 +285,7 @@ fn plan(rows: Vec<SourceRow>) -> Result<Vec<Entry>, StageError> {
                 let mut candidate = base.clone();
                 let mut n = 2;
                 while !used.insert(name_key(&candidate)) {
-                    candidate = fit(&base, &format!(" ({n})"));
+                    candidate = portable_numbered(&base, n);
                     n += 1;
                 }
                 candidate
@@ -300,51 +299,10 @@ fn plan(rows: Vec<SourceRow>) -> Result<Vec<Entry>, StageError> {
         .collect()
 }
 
-fn portable_name(name: &str) -> bool {
-    valid_name(name) && !name.to_ascii_lowercase().starts_with(".disnans-")
-}
-
-fn name_key(name: &str) -> String {
-    key(name).nfc().collect()
-}
-
-fn portable(name: &str) -> String {
-    let normalized: String = name
-        .nfc()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*[]".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let cleaned = normalized.trim().trim_end_matches(['.', ' ']);
-    let base = if cleaned.is_empty() { "file" } else { cleaned };
-    let fitted = fit(base, "");
-    if portable_name(&fitted) {
-        fitted
-    } else {
-        fit(&format!("_{fitted}"), "")
-    }
-}
-
-fn fit(name: &str, suffix: &str) -> String {
-    if suffix.is_empty() && name.len() <= MAX_BYTES {
-        return name.to_owned();
-    }
-    let (stem, ext) = match name.rfind('.') {
-        Some(i) if i > 0 && name.len() - i <= 32 => (&name[..i], &name[i..]),
-        _ => (name, ""),
-    };
-    let bound = MAX_BYTES - suffix.len() - ext.len();
-    let stem = &stem[..stem.floor_char_boundary(bound.min(stem.len()))];
-    format!("{}{suffix}{ext}", stem.trim_end_matches(['.', ' ']))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attachment_names::MAX_BYTES;
 
     fn row(name: &str) -> SourceRow {
         (crate::db::new_id(), name.into(), 3)
