@@ -117,7 +117,7 @@ impl Package {
         let Some(&name) = FILE_NAMES.iter().find(|n| **n == file_name) else {
             return Err(AppError::bad_request_with(
                 "invalid_file_name",
-                format!("配布できないファイルです（{file_name}）。{ALLOWED_FILES_TEXT} だけです"),
+                format!("配布できないファイルです（{file_name}）。配布できるのは {ALLOWED_FILES_TEXT} のみです"),
             ));
         };
         if self.files.iter().any(|(n, _)| *n == name) {
@@ -186,7 +186,7 @@ impl Package {
             return Err(AppError::bad_request_with(
                 "invalid_file_name",
                 format!(
-                    "{kind}には {name} を置けません（{} だけです）",
+                    "{kind}には {name} を置けません（置けるのは {} のみです）",
                     [required, optional].concat().join(" / ")
                 ),
             ));

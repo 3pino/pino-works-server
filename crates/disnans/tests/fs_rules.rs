@@ -69,7 +69,7 @@ async fn new_root_files_are_refused_over_rest_and_webdav() {
         .unwrap();
     assert_eq!(res.status(), 403);
     let body: serde_json::Value = res.json().await.unwrap();
-    assert!(body["message"].as_str().unwrap().contains("フォルダだけ"), "{body}");
+    assert!(body["message"].as_str().unwrap().contains("フォルダのみ"), "{body}");
     assert_eq!(status(&server, "PUT", "/dav/new.txt", Some("x")).await, 403);
     assert!(!shared(&server).join("new.txt").exists());
 }

@@ -376,7 +376,7 @@ async fn own_message(state: &AppState, actor: &Actor<'_>, id: &str) -> AppResult
     let row = find_message(state, id).await?;
     if row.author_id != actor.user.id {
         return Err(AppError::forbidden(
-            "自分のメッセージだけ編集・削除できます",
+            "自分のメッセージのみ編集・削除できます",
         ));
     }
     Ok(row)

@@ -1,0 +1,3 @@
+# pino-works-server wording rules (tab separated: kind<TAB>bad<TAB>good).
+# Shared rules live in github:3pino/works (scripts/typos.tsv).
+ui	だけ	のみ

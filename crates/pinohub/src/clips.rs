@@ -393,7 +393,7 @@ pub async fn delete(
 ) -> AppResult<StatusCode> {
     let clip = find(&state.pool, &id, &me).await?;
     if clip.from != me.login_name {
-        return Err(AppError::forbidden("消せるのは送った人だけです"));
+        return Err(AppError::forbidden("消せるのは送った人のみです"));
     }
     remove(&state, &id).await?;
     let message = json!({ "type": "clip_deleted", "id": id });
