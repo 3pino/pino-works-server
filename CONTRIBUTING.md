@@ -86,9 +86,11 @@ pino-works-server backup-disnans-shared /path/to/disnans-data /path/to/new-gener
 
 復元には同じ世代の `data/` と `share/` を使います。復元先で `.pino-shared-id` と共有フォルダのアクセス権を設定します。このコマンドは既存の世代を上書きしたり消したりしません。
 
-## SMB の設定を試す
+## SMB で公開する
 
 `scripts/deploy.sh --check-disnans-smb` で、読み取り専用の設定を実機の別フォルダに置き、`testparm` で確認します。稼働中の Samba には反映しません。
+
+公開するには、表示されたフォルダの `install.sh` を実機で管理者として実行します。やめるときは、`/etc/samba/smb.conf` から `include = /etc/samba/pino-disnans.conf` の行を消して `systemctl reload smbd` を実行します。
 
 実機で `rehearse-access.sh` を管理者として実行すると、専用の Unix ユーザーを作り、外付け SSD 上の一時フォルダで権限を試します。既存の共有や Samba の設定は変えません。
 
