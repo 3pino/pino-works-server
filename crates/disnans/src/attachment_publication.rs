@@ -2,7 +2,7 @@
 //! can see any bytes. A failed copy leaves the private body and the intent for another attempt.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -281,6 +281,8 @@ impl PinnedDirectory {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::attachments::{Naming, create};
     use crate::chat::{self, Actor, SendMessage};
@@ -314,6 +316,11 @@ mod tests {
     async fn post_is_the_boundary_and_publication_recovers_without_overwriting() {
         let tmp = tempfile::tempdir().unwrap();
         let (state, share) = prepare(tmp.path()).await;
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 2); // FULL
         let (user, _) = users::get_or_create(&state.pool, "alice@test", "Alice", None)
             .await
             .unwrap();

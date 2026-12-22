@@ -126,6 +126,23 @@ pub async fn create(
     let dest = files::file_path(&state.config, &id);
     let thumb = files::thumb_path(&state.config, &id);
     let stored = process(state, tmp, &dest, &thumb, name.to_owned(), mime).await?;
+    if state.config.shared_read_only {
+        // The private source must survive a stop after the SQLite intent has committed.
+        let parent = state.config.files_dir();
+        let durable = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(dest)?
+                .sync_all()?;
+            crate::attachment_stage::sync_dir(&parent)
+        })
+        .await
+        .map_err(AppError::internal)?;
+        if let Err(err) = durable {
+            files::remove_stored(&state.config, std::slice::from_ref(&id)).await;
+            return Err(AppError::internal(err));
+        }
+    }
 
     let row = {
         let _guard = state.write_lock().await;

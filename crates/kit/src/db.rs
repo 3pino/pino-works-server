@@ -12,11 +12,23 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 /// foreign keys on, a 10-second busy timeout, and at most 8 connections. Migrations are the
 /// caller's.
 pub async fn open(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open_with_synchronous(path, SqliteSynchronous::Normal).await
+}
+
+/// Use a durable WAL commit before making changes on a separate filesystem.
+pub async fn open_durable(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open_with_synchronous(path, SqliteSynchronous::Full).await
+}
+
+async fn open_with_synchronous(
+    path: &Path,
+    synchronous: SqliteSynchronous,
+) -> Result<SqlitePool, sqlx::Error> {
     let options = SqliteConnectOptions::from_str("sqlite://")?
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
-        .synchronous(SqliteSynchronous::Normal)
+        .synchronous(synchronous)
         .foreign_keys(true)
         .busy_timeout(Duration::from_secs(10));
     SqlitePoolOptions::new()

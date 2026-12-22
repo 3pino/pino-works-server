@@ -20,7 +20,11 @@ pub(crate) async fn connect_rehearsal(path: &Path) -> Result<SqlitePool, sqlx::E
 }
 
 async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
-    let pool = server_kit::db::open(path).await?;
+    let pool = if backfill {
+        server_kit::db::open(path).await?
+    } else {
+        server_kit::db::open_durable(path).await?
+    };
 
     let migrator = sqlx::migrate!("./migrations");
     // 移行で消えるものがあるかもしれないので、適用の前に DB をまるごと残す（data/backup/）
