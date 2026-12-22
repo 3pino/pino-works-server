@@ -52,7 +52,7 @@ pub(crate) async fn upload(
             return Err(AppError::bad_request_with(
                 "invalid_file_name",
                 format!(
-                    "配布できないファイルです（{file_name}）。{} だけです",
+                    "配布できないファイルです（{file_name}）。配布できるのは {} のみです",
                     plugins::ALLOWED_FILES_TEXT
                 ),
             ));

@@ -406,7 +406,7 @@ async fn user_status(
     Path(id): Path<String>,
 ) -> AppResult<Json<UserStatus>> {
     if !can_view(&state, &me.id, &id).await? {
-        return Err(AppError::forbidden("友達だけが見られます"));
+        return Err(AppError::forbidden("友達のみ閲覧できます"));
     }
     let target = target_user(&state, &id).await?;
     Ok(Json(service::user_status(&state, &target, now_ms()).await?))
@@ -435,7 +435,7 @@ async fn user_usage(
     axum::extract::Query(q): axum::extract::Query<UsageQuery>,
 ) -> AppResult<Json<offsave_core::protocol::UsageHistory>> {
     if !can_view(&state, &me.id, &id).await? {
-        return Err(AppError::forbidden("友達だけが見られます"));
+        return Err(AppError::forbidden("友達のみ閲覧できます"));
     }
     let from = parse_date(&q.from)
         .ok_or_else(|| AppError::bad_request("日付は YYYY-MM-DD で指定してください"))?;
@@ -468,7 +468,7 @@ async fn user_pages(
     Query(q): Query<PagesQuery>,
 ) -> AppResult<Json<Vec<offsave_core::protocol::PageUsage>>> {
     if !can_view(&state, &me.id, &id).await? {
-        return Err(AppError::forbidden("友達だけが見られます"));
+        return Err(AppError::forbidden("友達のみ閲覧できます"));
     }
     if !q.key.starts_with("domain:") || !valid_key(&q.key) {
         return Err(AppError::bad_request("サイトの識別子を指定してください"));
@@ -565,7 +565,7 @@ async fn require_access(
     if crate::store::friends::is_friend(&state.pool, &me.id, owner_id).await? {
         Ok(())
     } else {
-        Err(AppError::forbidden("友達だけが操作できます"))
+        Err(AppError::forbidden("友達のみ操作できます"))
     }
 }
 
@@ -772,7 +772,7 @@ async fn change_pause_apps_by(
         .any(|k| !k.starts_with("android:") || !valid_key(k))
     {
         return Err(AppError::bad_request(
-            "Android のアプリ（android:…）だけ指定できます",
+            "Android のアプリ（android:…）のみ指定できます",
         ));
     }
     if remove.iter().any(|k| !valid_key(k)) {

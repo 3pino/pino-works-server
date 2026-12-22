@@ -310,7 +310,7 @@ pub fn spawn_sweep_task(state: SharedState) {
 
 fn require_conn(actor: &Actor<'_>) -> AppResult<ConnId> {
     actor.conn.ok_or_else(|| {
-        AppError::bad_request_with("ws_only", "通話は WebSocket の接続からだけ操作できます")
+        AppError::bad_request_with("ws_only", "通話は WebSocket 接続でのみ操作できます")
     })
 }
 
