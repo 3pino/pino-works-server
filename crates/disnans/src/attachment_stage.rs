@@ -72,6 +72,12 @@ pub(crate) async fn bind_manifest(
     root: &Path,
 ) -> Result<(), StageError> {
     let mut tx = pool.begin().await?;
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attachment_publication)")
+        .fetch_one(&mut *tx)
+        .await?;
+    if pending {
+        return Err("The rehearsal snapshot contains pending attachment publication".into());
+    }
     let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut *tx).await?;
     let data = data.to_owned();
     let root = root.to_owned();

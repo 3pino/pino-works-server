@@ -54,14 +54,17 @@ impl SharedStorage {
     }
 
     pub(crate) fn check(&self) -> bool {
-        let marker = self.dir.join(MARKER);
-        let Ok(root) = std::fs::symlink_metadata(&self.dir) else {
-            return false;
-        };
+        std::fs::symlink_metadata(&self.dir).is_ok_and(|root| root.is_dir())
+            && self.check_marker(&self.dir)
+    }
+
+    /// The caller has already checked or pinned this directory.
+    pub(crate) fn check_marker(&self, dir: &std::path::Path) -> bool {
+        let marker = dir.join(MARKER);
         let Ok(meta) = std::fs::symlink_metadata(&marker) else {
             return false;
         };
-        if !root.is_dir() || !meta.is_file() || meta.len() > (MAX_ID_LEN + 1) as u64 {
+        if !meta.is_file() || meta.len() > (MAX_ID_LEN + 1) as u64 {
             return false;
         }
         let Ok(file) = std::fs::File::open(marker) else {

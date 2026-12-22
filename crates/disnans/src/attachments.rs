@@ -42,7 +42,7 @@ pub fn path_of(name: &str) -> String {
     format!("attachments/{name}")
 }
 
-fn exists() -> AppError {
+pub(crate) fn exists() -> AppError {
     AppError::new(StatusCode::CONFLICT, "exists", "同じ名前の添付があります")
 }
 
@@ -117,6 +117,10 @@ pub async fn create(
             "添付の名前には [ ] | は使えません。名前を変えてください",
         ));
     }
+    if library && let Err(err) = crate::shared_storage::require_ready(&state.config).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
     let ulid = db::new_ulid();
     let id = ulid.to_string();
     let dest = files::file_path(&state.config, &id);
@@ -136,7 +140,7 @@ pub async fn create(
             }
             Naming::Unique => free_name(&state.pool, &stored.file_name).await?,
         };
-        let row = FileRow {
+        let mut row = FileRow {
             id: id.clone(),
             uploader_id: uploader_id.to_owned(),
             message_id: None,
@@ -151,13 +155,29 @@ pub async fn create(
             first_posted_at: None,
             created_at: ulid.timestamp_ms() as i64,
         };
-        if let Err(err) = store::insert(&state.pool, &row).await {
+        let mut tx = state.pool.begin().await?;
+        let queued = async {
+            store::insert(&mut tx, &row).await?;
+            if library && state.config.shared_read_only {
+                row.file_name =
+                    crate::attachment_publication::queue(&mut tx, &id, naming == Naming::Exact)
+                        .await?;
+            }
+            Ok::<(), AppError>(())
+        }
+        .await;
+        if let Err(err) = queued {
+            tx.rollback().await?;
             files::remove_stored(&state.config, std::slice::from_ref(&id)).await;
-            return Err(err.into());
+            return Err(err);
+        }
+        tx.commit().await?;
+        if library && state.config.shared_read_only {
+            crate::attachment_publication::try_publish(state, std::slice::from_ref(&id)).await;
         }
         row
     };
-    if library {
+    if library && !state.config.shared_read_only {
         announce(state, &row.file_name);
     }
     Ok(row)

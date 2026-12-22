@@ -50,7 +50,7 @@ const COLUMNS: &str =
     "id, uploader_id, message_id, file_name, mime, size, width, height, has_thumb,
     library, deleted_at, first_posted_at, created_at";
 
-pub async fn insert(pool: &SqlitePool, row: &FileRow) -> sqlx::Result<()> {
+pub async fn insert(conn: &mut SqliteConnection, row: &FileRow) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO files (id, uploader_id, message_id, file_name, alias_key, mime, size, width, height,
                             has_thumb, library, deleted_at, first_posted_at, created_at)
@@ -70,7 +70,7 @@ pub async fn insert(pool: &SqlitePool, row: &FileRow) -> sqlx::Result<()> {
     .bind(row.deleted_at)
     .bind(row.first_posted_at)
     .bind(row.created_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -302,6 +302,7 @@ pub async fn attachment_items(pool: &SqlitePool) -> sqlx::Result<Vec<Item>> {
                 COALESCE(f.first_posted_at, f.created_at) AS at, f.message_id AS message_id, f.mime AS mime
          FROM files f
          WHERE f.deleted_at IS NULL AND (f.message_id IS NOT NULL OR f.library = 1)
+           AND NOT EXISTS (SELECT 1 FROM attachment_publication j WHERE j.file_id = f.id)
          ORDER BY at, f.id",
     )
     .fetch_all(pool)

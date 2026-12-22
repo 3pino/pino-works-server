@@ -35,7 +35,7 @@ async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
         return Ok(pool);
     }
     let mapped: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL) OR EXISTS(SELECT 1 FROM attachment_publication)")
             .fetch_one(&pool)
             .await?;
     if mapped {
