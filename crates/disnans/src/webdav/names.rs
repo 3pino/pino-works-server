@@ -22,7 +22,7 @@ pub fn valid_name(name: &str) -> bool {
         return false;
     }
     // 内部用の名前（書き込みの途中のファイルなど）は使わせない
-    if name.starts_with(".disnans-") {
+    if is_internal(name) {
         return false;
     }
     // 末尾の . と空白、先頭・末尾の空白は Windows で扱えない
@@ -75,7 +75,7 @@ pub fn root_creation_refusal(segs: &[String], is_dir: bool, exists: bool) -> Opt
 
 /// 一覧から隠す内部用の名前か。
 pub fn is_internal(name: &str) -> bool {
-    name.starts_with(".disnans-")
+    name.starts_with(".disnans-") || name.eq_ignore_ascii_case(crate::shared_storage::MARKER)
 }
 
 #[cfg(test)]

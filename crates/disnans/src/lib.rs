@@ -64,7 +64,11 @@ pub async fn build_with_push(
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
     use shared_storage::StorageStatus;
 
-    match config.shared_storage_status().await {
+    let storage_status = config.shared_storage_status().await;
+    if config.shared_read_only && (!config.dev || storage_status != StorageStatus::Ready) {
+        return Err("The shared storage rehearsal requires dev mode and a verified marker".into());
+    }
+    match storage_status {
         StorageStatus::Ready => tracing::info!("Disnans shared storage marker verified"),
         StorageStatus::Unavailable => tracing::warn!("Disnans shared storage marker not verified"),
         StorageStatus::NotConfigured => {}
@@ -78,6 +82,9 @@ pub async fn build_with_push(
     std::fs::create_dir_all(config.tmp_dir())?;
 
     let pool = db::connect(&config.db_path()).await?;
+    if config.shared_read_only {
+        attachment_stage::bind_manifest(&pool, &config.data_dir, &config.shared_dir()).await?;
+    }
     let hub = Arc::new(Hub::new());
     let mut notifier = WsNotifier::new(hub.clone());
     if let Some(sink) = push {
@@ -86,6 +93,9 @@ pub async fn build_with_push(
     let notifier = Arc::new(notifier);
     let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier, identify));
 
+    if state.config.shared_read_only {
+        return Ok((routes::router(state.clone()), state));
+    }
     std::fs::create_dir_all(state.config.shared_dir())?;
     std::fs::create_dir_all(state.config.trash_dir())?;
     // 途中で止まったゴミ箱の操作を先に回復する（終わるまで、ルートも周期の処理も始めない）

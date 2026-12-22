@@ -48,6 +48,10 @@ pino-works-server stage-disnans-attachments /path/to/snapshot /path/to/stage
 
 出力先の `attachments/` に共有済みの添付、`attachment-paths.json` に ID と移行先が出ます。同じスナップショットで再実行できます。既存のコピーと内容が異なれば停止します。元データとサーバーの保存先は変えません。
 
+REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用のデータフォルダを指定し、その `disnans/` にスナップショットと `attachment-paths.json` のコピーを置きます。`DISNANS_SHARED_DIR` は `attachments/` を置いた出力先にします。共有の直下に `.pino-shared-id` を置き、同じ値を `DISNANS_SHARED_ID` に設定します。
+
+`PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
+
 ## リリース
 
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。

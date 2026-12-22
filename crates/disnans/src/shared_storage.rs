@@ -3,7 +3,7 @@
 use std::io::Read;
 use std::path::PathBuf;
 
-const MARKER: &str = ".pino-shared-id";
+pub(crate) const MARKER: &str = ".pino-shared-id";
 const MAX_ID_LEN: usize = 128;
 
 #[derive(Debug, Clone)]
@@ -21,6 +21,10 @@ pub enum StorageStatus {
 }
 
 impl SharedStorage {
+    pub(crate) fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     pub(crate) fn from_vars(
         dir: Option<String>,
         id: Option<String>,
@@ -83,6 +87,29 @@ impl SharedStorage {
             _ => StorageStatus::Unavailable,
         }
     }
+}
+
+pub(crate) async fn require_ready(config: &crate::config::Config) -> crate::error::AppResult<()> {
+    if config.shared_read_only && config.shared_storage_status().await != StorageStatus::Ready {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+pub(crate) fn unavailable() -> crate::error::AppError {
+    crate::error::AppError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "shared_storage_unavailable",
+        "共有フォルダに接続できません",
+    )
+}
+
+pub(crate) fn read_only() -> crate::error::AppError {
+    crate::error::AppError::new(
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        "shared_storage_read_only",
+        "共有フォルダは読み取り専用です",
+    )
 }
 
 #[cfg(test)]

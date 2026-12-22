@@ -88,7 +88,7 @@ pub(crate) async fn get(
     req: Request,
 ) -> AppResult<Response> {
     let row = find(&state, &id).await?;
-    let path = files::file_path(&state.config, &row.id);
+    let path = files::read_path(&state, &row.id).await?;
     let disposition = content_disposition(&row.mime, &row.file_name);
     serve(path, &row.mime, disposition, req).await
 }

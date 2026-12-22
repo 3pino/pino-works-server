@@ -22,6 +22,38 @@ pub fn file_path(config: &Config, id: &str) -> PathBuf {
     config.files_dir().join(id)
 }
 
+/// Resolve a public attachment's bytes without changing its HTTP name or ID.
+pub async fn read_path(state: &SharedState, id: &str) -> crate::error::AppResult<PathBuf> {
+    if !state.config.shared_read_only {
+        return Ok(file_path(&state.config, id));
+    }
+    let storage_path: Option<String> = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    let Some(relative) = storage_path else {
+        // Unpublished uploads stay in the original private directory.
+        return Ok(file_path(&state.config, id));
+    };
+    crate::shared_storage::require_ready(&state.config).await?;
+    let name = relative
+        .strip_prefix("attachments/")
+        .filter(|name| crate::webdav::names::valid_name(name))
+        .ok_or_else(|| crate::error::AppError::internal("Invalid attachment path in database"))?;
+    let dir = state.config.shared_dir().join("attachments");
+    let path = dir.join(name);
+    if !tokio::fs::symlink_metadata(&dir)
+        .await
+        .is_ok_and(|m| m.is_dir())
+        || !tokio::fs::symlink_metadata(&path)
+            .await
+            .is_ok_and(|m| m.is_file())
+    {
+        return Err(crate::shared_storage::unavailable());
+    }
+    Ok(path)
+}
+
 pub fn thumb_path(config: &Config, id: &str) -> PathBuf {
     config.files_dir().join(format!("{id}.thumb"))
 }

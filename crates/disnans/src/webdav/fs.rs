@@ -508,7 +508,9 @@ impl SharedFs {
                 let name = attachment_name(&segs).ok_or(FsError::NotFound)?;
                 let item = self.attachment(name).await?.ok_or(FsError::NotFound)?;
                 Ok(ReadTarget {
-                    path: crate::files::file_path(&self.state.config, &item.file_id),
+                    path: crate::files::read_path(&self.state, &item.file_id)
+                        .await
+                        .map_err(trash::vfs_err)?,
                     mime: Some(item.mime),
                 })
             }

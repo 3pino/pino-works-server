@@ -43,6 +43,22 @@ pub struct Apps {
 
 /// Opens every app's data and starts their background tasks.
 pub async fn build(config: &Config) -> Result<Apps, BoxError> {
+    let disnans_config =
+        disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
+    if disnans_config.shared_read_only
+        && (config.auto_update
+            || !config.bind.ip().is_loopback()
+            || config
+                .local_bind
+                .is_some_and(|addr| !addr.ip().is_loopback())
+            || config
+                .legacy_disnans
+                .iter()
+                .chain(&config.legacy_offsave)
+                .any(|addr| !addr.ip().is_loopback()))
+    {
+        return Err("The Disnans rehearsal requires loopback listeners and no auto-update".into());
+    }
     // pinohub first: the other apps hand their notifications to it
     let pinohub_config = pinohub_server::Config {
         data_dir: config.pinohub_dir(),
@@ -56,8 +72,6 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     });
     let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify.clone()).await?;
 
-    let disnans_config =
-        disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
     let push: Arc<dyn disnans_server::notify::PushSink> =
         Arc::new(AppPush::new(&pinohub, "disnans"));
     let (disnans_router, disnans) =

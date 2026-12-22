@@ -14,11 +14,14 @@ use crate::attachment_names::key;
 use crate::noreplace::rename_no_replace;
 use crate::webdav::names::valid_name;
 
-const MANIFEST: &str = "attachment-paths.json";
+pub(crate) const MANIFEST: &str = "attachment-paths.json";
 const MAX_BYTES: usize = 255;
 
 type StageError = Box<dyn std::error::Error + Send + Sync>;
 type SourceRow = (String, String, i64);
+const PUBLIC_ROWS: &str = "SELECT id, file_name, size FROM files
+    WHERE deleted_at IS NULL AND (message_id IS NOT NULL OR library = 1)
+    ORDER BY COALESCE(first_posted_at, created_at), id";
 
 #[derive(Serialize)]
 struct Entry {
@@ -54,16 +57,59 @@ pub async fn stage(snapshot: &Path, stage: &Path) -> Result<usize, StageError> {
             .immutable(true),
     )
     .await?;
-    let rows: Vec<SourceRow> = sqlx::query_as(
-        "SELECT id, file_name, size FROM files
-         WHERE deleted_at IS NULL AND (message_id IS NOT NULL OR library = 1)
-         ORDER BY COALESCE(first_posted_at, created_at), id",
-    )
-    .fetch_all(&mut conn)
-    .await?;
+    let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut conn).await?;
     conn.close().await?;
 
     tokio::task::spawn_blocking(move || copy_all(&files, &stage, rows)).await?
+}
+
+/// Check, then bind the prepared files to the disposable rehearsal DB. Never write to the share.
+pub(crate) async fn bind_manifest(
+    pool: &sqlx::SqlitePool,
+    data: &Path,
+    root: &Path,
+) -> Result<(), StageError> {
+    let mut tx = pool.begin().await?;
+    let rows = sqlx::query_as(PUBLIC_ROWS).fetch_all(&mut *tx).await?;
+    let data = data.to_owned();
+    let root = root.to_owned();
+    let entries = tokio::task::spawn_blocking(move || -> Result<_, StageError> {
+        let data = checked_dir(&data)?;
+        let root = checked_dir(&root)?;
+        if data.starts_with(&root) || root.starts_with(&data) {
+            return Err("Rehearsal data and share must be disjoint".into());
+        }
+        let entries = plan(rows)?;
+        let manifest = data.join(MANIFEST);
+        let expected = serde_json::to_vec_pretty(&entries)?;
+        if regular(&manifest)?.len() != expected.len() as u64 || fs::read(&manifest)? != expected {
+            return Err("Rehearsal manifest does not match its database".into());
+        }
+        let attachments = checked_dir(&root.join("attachments"))?;
+        let old = checked_dir(&data.join("files"))?;
+        check_attachments_dir(&attachments, &entries)?;
+        for e in &entries {
+            let src = old.join(&e.id);
+            let dest = attachments.join(basename(e));
+            if regular(&src)?.len() != e.size || !same_file(&src, &dest, e.size)? {
+                return Err(format!("Rehearsal attachment differs from snapshot: {}", e.id).into());
+            }
+        }
+        Ok(entries)
+    })
+    .await??;
+    sqlx::query("UPDATE files SET path = NULL WHERE path IS NOT NULL")
+        .execute(&mut *tx)
+        .await?;
+    for e in entries {
+        sqlx::query("UPDATE files SET path = ? WHERE id = ?")
+            .bind(e.path)
+            .bind(e.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 fn checked_dir(path: &Path) -> io::Result<PathBuf> {
@@ -107,18 +153,7 @@ fn copy_all(files: &Path, stage: &Path, rows: Vec<SourceRow>) -> Result<usize, S
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    let expected: HashSet<&str> = entries.iter().map(basename).collect();
-    for item in fs::read_dir(&dir)? {
-        let item = item?;
-        if !item
-            .file_name()
-            .to_str()
-            .is_some_and(|name| expected.contains(name))
-            || !item.file_type()?.is_file()
-        {
-            return Err(format!("Unexpected entry in staging: {}", item.path().display()).into());
-        }
-    }
+    check_attachments_dir(&dir, &entries)?;
     for e in &entries {
         let src = files.join(&e.id);
         if regular(&src)?.len() != e.size {
@@ -150,6 +185,22 @@ fn copy_all(files: &Path, stage: &Path, rows: Vec<SourceRow>) -> Result<usize, S
     }
     sync_dir(stage)?;
     Ok(entries.len())
+}
+
+fn check_attachments_dir(dir: &Path, entries: &[Entry]) -> Result<(), StageError> {
+    let expected: HashSet<&str> = entries.iter().map(basename).collect();
+    for item in fs::read_dir(dir)? {
+        let item = item?;
+        if !item
+            .file_name()
+            .to_str()
+            .is_some_and(|name| expected.contains(name))
+            || !item.file_type()?.is_file()
+        {
+            return Err(format!("Unexpected entry in staging: {}", item.path().display()).into());
+        }
+    }
+    Ok(())
 }
 
 fn basename(entry: &Entry) -> &str {
@@ -400,5 +451,72 @@ mod tests {
             fs::read(dest.join("attachments/posted.txt")).unwrap(),
             b"bad"
         );
+
+        fs::write(dest.join("attachments/posted.txt"), b"msg").unwrap();
+        fs::copy(dest.join(MANIFEST), source.join(MANIFEST)).unwrap();
+        live.close().await;
+        check_http_rehearsal(source, &dest, &posted).await;
+    }
+
+    async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str) {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let marker = share.join(crate::shared_storage::MARKER);
+        fs::write(&marker, "disk-test\n").unwrap();
+        let shared_storage = crate::shared_storage::SharedStorage::from_vars(
+            Some(share.to_str().unwrap().into()),
+            Some("disk-test".into()),
+        )
+        .unwrap();
+        let config = crate::config::Config {
+            data_dir: data_dir.clone(),
+            dev: true,
+            image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
+            shared_storage,
+            shared_read_only: true,
+        };
+        let (app, state) = crate::build(config, None).await.unwrap();
+        fs::remove_file(data_dir.join("files").join(posted)).unwrap();
+        let get = |method: &'static str, uri: String| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let id_endpoint = format!("/api/files/{posted}");
+        for uri in [
+            id_endpoint.clone(),
+            "/api/shared/attachments/posted.txt".into(),
+            "/dav/attachments/posted.txt".into(),
+        ] {
+            let response = get("GET", uri).await.unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(to_bytes(response.into_body(), 32).await.unwrap(), "msg");
+        }
+        let root = get("GET", "/api/shared".into()).await.unwrap();
+        assert_eq!(root.status(), 200);
+        let body = to_bytes(root.into_body(), 8192).await.unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains(crate::shared_storage::MARKER));
+        assert_eq!(
+            get("POST", "/api/shared".into()).await.unwrap().status(),
+            503
+        );
+        assert_eq!(
+            get("PUT", "/dav/attachments/posted.txt".into())
+                .await
+                .unwrap()
+                .status(),
+            405
+        );
+        fs::remove_file(&marker).unwrap();
+        for uri in [id_endpoint, "/api/shared".into(), "/dav/".into()] {
+            assert_eq!(get("GET", uri).await.unwrap().status(), 503);
+        }
+        state.pool.close().await;
     }
 }
