@@ -327,6 +327,29 @@ pub async fn rename(
 ) -> AppResult<()> {
     if state.config.external_share() {
         let _guard = state.write_lock().await;
+        let other = store::live_by_key(&state.pool, &key(new_name))
+            .await?
+            .filter(|other| other.id != id);
+        if let Some(other) = other {
+            if !overwrite {
+                return Err(exists());
+            }
+            // Check the source before destroying the target.
+            store::get(&state.pool, id)
+                .await?
+                .filter(|r| r.deleted_at.is_none())
+                .ok_or_else(not_found)?;
+            files::mapped_body(state, id)
+                .await?
+                .ok_or_else(crate::shared_storage::unavailable)?;
+            if portable(new_name) != new_name {
+                return Err(AppError::bad_request_with(
+                    "invalid_name",
+                    "この名前は使えません",
+                ));
+            }
+            remove_external(state, &other.id).await?;
+        }
         return crate::attachment_change::edit(state, id, Some(new_name), None).await;
     }
     let mut removed: Option<FileRow> = None;
@@ -362,7 +385,8 @@ pub async fn rename(
 /// 投稿されていない直接の添付は、行ごと消す。
 pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
     if state.config.external_share() {
-        return crate::trash::trash_attachment(state, id).await.map(|_| ());
+        let _guard = state.write_lock().await;
+        return remove_external(state, id).await;
     }
     let name = {
         let _guard = state.write_lock().await;
@@ -377,6 +401,38 @@ pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
     };
     files::remove_stored(&state.config, &[id.to_owned()]).await;
     announce(state, &name);
+    Ok(())
+}
+
+/// [`remove`] on the external share: permanent, like the original layout. The caller holds the
+/// write lock.
+async fn remove_external(state: &SharedState, id: &str) -> AppResult<()> {
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
+    let current = store::get(&state.pool, id)
+        .await?
+        .filter(|r| r.deleted_at.is_none())
+        .ok_or_else(not_found)?;
+    let mut tx = state.pool.begin().await?;
+    let body = crate::attachment_removal::locate(state, &mut tx, id).await?;
+    sqlx::query("DELETE FROM attachment_publication WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    remove_row(&mut tx, &current).await?;
+    // A row kept for the message must not keep the name.
+    sqlx::query("UPDATE files SET path = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(body) = body {
+        crate::attachment_removal::record(&mut tx, &body).await?;
+    }
+    tx.commit().await?;
+    if let Err(err) = crate::attachment_removal::recover(state).await {
+        tracing::warn!("Attachment removal is pending: {err:?}");
+    }
+    files::remove_stored(&state.config, &[id.to_owned()]).await;
+    announce(state, &current.file_name);
     Ok(())
 }
 

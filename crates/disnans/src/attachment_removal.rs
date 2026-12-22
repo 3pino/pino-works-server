@@ -147,7 +147,11 @@ mod tests {
     use crate::state::SharedState;
     use crate::store::users;
 
-    async fn post(state: &SharedState, user: &disnans_shared::User, name: &str) -> (String, String) {
+    async fn post(
+        state: &SharedState,
+        user: &disnans_shared::User,
+        name: &str,
+    ) -> (String, String) {
         let upload = state.config.tmp_dir().join("upload");
         fs::write(&upload, b"abc").unwrap();
         let row = create(
@@ -251,6 +255,28 @@ mod tests {
         assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"LIbrary");
         let read = send("GET", None, "").await.unwrap();
         assert_eq!(to_bytes(read.into_body(), 32).await.unwrap(), "LIbrary");
+
+        // As in the original layout, DELETE is permanent and a move may replace its target.
+        post(&state, &user, "other.txt").await;
+        let response = app.clone().oneshot(
+            Request::builder()
+                .method("MOVE")
+                .uri("/dav/attachments/other.txt")
+                .header("destination", "/dav/attachments/lib.txt")
+                .header("overwrite", "T")
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+                .body(Body::empty())
+                .unwrap(),
+        );
+        let moved = response.await.unwrap();
+        assert!(moved.status().is_success(), "{}", moved.status());
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"abc");
+        assert!(!bodies.join("other.txt").exists());
+        assert_eq!(send("DELETE", None, "").await.unwrap().status(), 204);
+        assert!(!bodies.join("lib.txt").exists());
+        assert!(crate::trash::list(&state).await.unwrap().is_empty());
+        assert_eq!(journaled(&state).await, 0);
+        assert_eq!(send("PUT", None, "LIbrary").await.unwrap().status(), 201);
 
         // The staged manifest is now stale. The bound database starts again in write mode only.
         let config = state.config.clone();
