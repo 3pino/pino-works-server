@@ -1,6 +1,6 @@
 # disnans-server
 
-最終更新: v0.3.9
+最終更新: v0.3.10
 
 Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
 
@@ -17,7 +17,7 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 | `DISNANS_SHARED_ID` | なし | 共有フォルダの `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
 | `DISNANS_SHARED_MODE` | なし | `external` で共有フォルダに保存する（[切り替え](../../CONTRIBUTING.md#共有に切り替える)の後に設定する）。`rehearsal`・`write-rehearsal` は[移行の予行](../../CONTRIBUTING.md#disnans-の添付移行を試す) |
 
-`DISNANS_SHARED_*` と下の `storage` は、v0.3.9 より後の未リリースの機能です。`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` のみを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
+`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` のみを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
 
 ## PDF のサムネイル
 
@@ -67,7 +67,7 @@ cargo test -p disnans-server
 - `PINO_DEV=1` は絶対に付けないこと（誰でも任意のユーザーになれてしまう）
 - Tailscale の IP 以外（`0.0.0.0` など）で待ち受けないこと。whois で特定できない接続は `401` になるが、
   インターネットに公開する想定はない
-- バックアップは `<データ>/disnans` を丸ごと取ればよい（SQLite は WAL モード。止めてから取るのが確実）
+- バックアップは `<データ>/disnans` を丸ごと取り、`external` では共有フォルダも取ります（サーバーを止めて取るのが確実です）
 
 ## 障害の切り分け（ログ・診断）
 
@@ -137,6 +137,8 @@ cargo test -p disnans-server
 - 残す数: 20 組。古い組の DB とフォルダは消す。
 - 含まないもの: 一時ファイル（`.disnans-tmp-*`）。アバターとプラグインも含む（どちらも書き換えず、一時ファイルから差し替える）。
 - 注意: 外から（エディタなどで）直接ファイルの中身を書き換えると、バックアップも変わる。Disnans の経路で書けば安全。
+
+`DISNANS_SHARED_MODE=external` では、`backup/generations/<時刻>/` の `data/` と `share/` に全体をコピーします。残すのは7世代です。空きが必要な量の2倍より少ないときは作りません。
 
 ## 自動更新
 

@@ -72,7 +72,7 @@ DISNANS_SHARED_DIR=/path/to/share DISNANS_SHARED_ID=<印> \
 
 切り戻し用の世代を作り、その内容を共有にコピーし、DB と照合してから印を置きます。途中で止まったら、新しい世代のパスを指定してやり直します。
 
-切り替え後は、`DISNANS_SHARED_DIR`・`DISNANS_SHARED_ID`・`DISNANS_SHARED_MODE=external` をサービスに設定します。共有のディスクがない間もサーバーは起動し、共有だけが使えません。バックアップは `data/backup/generations/` に、DB と共有のコピーを7世代残します。
+切り替え後は、`DISNANS_SHARED_DIR`・`DISNANS_SHARED_ID`・`DISNANS_SHARED_MODE=external` を `~/.config/systemd/user/pino-works-server.service.d/disnans-share.conf` に設定します。`scripts/deploy.sh` はこのファイルを変えません。共有のディスクがない間もサーバーは起動し、共有だけが使えません。バックアップは `data/backup/generations/` に、DB と共有のコピーを7世代残します。
 
 切り戻すときは、サーバーを停止して切り戻し用の世代を Disnans のデータフォルダに戻し、追加した環境変数を外します。起動には切り替えに使った版以降が必要です。切り替え後の変更は含まれません。
 
