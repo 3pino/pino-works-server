@@ -11,6 +11,15 @@ use ulid::{Generator, Ulid};
 /// DB を開き（なければ作り）、マイグレーションを適用する。
 /// （開き方は server-kit のもの。他のアプリと同じ）
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open(path, true).await
+}
+
+/// Preserve the copied database's attachment and message metadata during rehearsal.
+pub(crate) async fn connect_rehearsal(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+    open(path, false).await
+}
+
+async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
     let pool = server_kit::db::open(path).await?;
 
     let migrator = sqlx::migrate!("./migrations");
@@ -22,6 +31,9 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
         backed_up = true;
     }
     migrator.run(&pool).await?;
+    if !backfill {
+        return Ok(pool);
+    }
     // 既存の添付に別名を割り当てる（冪等。割り当てる行が無ければ何もしない）
     let assigned = crate::attachment_names::backfill(&pool).await?;
     if assigned > 0 {

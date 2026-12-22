@@ -81,10 +81,13 @@ pub async fn build_with_push(
     let _ = std::fs::remove_dir_all(config.tmp_dir());
     std::fs::create_dir_all(config.tmp_dir())?;
 
-    let pool = db::connect(&config.db_path()).await?;
-    if config.shared_read_only {
+    let pool = if config.shared_read_only {
+        let pool = db::connect_rehearsal(&config.db_path()).await?;
         attachment_stage::bind_manifest(&pool, &config.data_dir, &config.shared_dir()).await?;
-    }
+        pool
+    } else {
+        db::connect(&config.db_path()).await?
+    };
     let hub = Arc::new(Hub::new());
     let mut notifier = WsNotifier::new(hub.clone());
     if let Some(sink) = push {

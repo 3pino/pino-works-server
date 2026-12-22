@@ -460,7 +460,9 @@ mod tests {
 
     async fn check_http_rehearsal(data_dir: PathBuf, share: &Path, posted: &str) {
         use axum::body::{Body, to_bytes};
+        use axum::extract::ConnectInfo;
         use axum::http::Request;
+        use std::net::SocketAddr;
         use tower::ServiceExt;
 
         let marker = share.join(crate::shared_storage::MARKER);
@@ -484,6 +486,7 @@ mod tests {
                 Request::builder()
                     .method(method)
                     .uri(uri)
+                    .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
                     .body(Body::empty())
                     .unwrap(),
             )

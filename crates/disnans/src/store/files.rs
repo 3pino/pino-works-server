@@ -298,7 +298,7 @@ pub async fn attachment_items(pool: &SqlitePool) -> sqlx::Result<Vec<Item>> {
         mime: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT f.id AS id, f.file_name AS file_name, f.size AS size,
+        "SELECT f.id AS id, COALESCE(substr(f.path, length('attachments/') + 1), f.file_name) AS file_name, f.size AS size,
                 COALESCE(f.first_posted_at, f.created_at) AS at, f.message_id AS message_id, f.mime AS mime
          FROM files f
          WHERE f.deleted_at IS NULL AND (f.message_id IS NOT NULL OR f.library = 1)
