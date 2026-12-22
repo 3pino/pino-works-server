@@ -132,7 +132,7 @@ async fn copying_a_file_to_a_new_root_name_is_refused() {
     assert!(!dir.join("b.txt").exists());
 }
 
-// ---- 第 5 段: 添付の名前の [ ] | は、書き換えず、アップロードで断る ----
+// ---- アップロード時は、添付の名前の [ ] | を _ に直す ----
 
 async fn upload_status(server: &TestServer, name: &str) -> (u16, serde_json::Value) {
     let part = reqwest::multipart::Part::bytes(b"data".to_vec())
@@ -154,13 +154,12 @@ async fn upload_status(server: &TestServer, name: &str) -> (u16, serde_json::Val
 }
 
 #[tokio::test]
-async fn attachment_names_with_brackets_or_bar_are_refused_at_upload() {
+async fn attachment_names_with_brackets_or_bar_are_normalized_at_upload() {
     let server = TestServer::start().await;
-    for name in ["a[1].txt", "x]y.png", "p|q.pdf"] {
+    for (name, expected) in [("a[1].txt", "a_1_.txt"), ("x]y.png", "x_y.png"), ("p|q.pdf", "p_q.pdf")] {
         let (status, body) = upload_status(&server, name).await;
-        assert_eq!(status, 400, "{name}");
-        assert_eq!(body["code"], "invalid_name", "{name}");
-        assert!(body["message"].as_str().unwrap().contains("[ ] |"), "{body}");
+        assert_eq!(status, 200, "{name}");
+        assert_eq!(body["file_name"], expected, "{name}");
     }
     // ふつうの名前は今までどおり（同じ名前は name (2) になる）
     assert_eq!(upload_status(&server, "report.txt").await.0, 200);

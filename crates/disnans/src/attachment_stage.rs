@@ -100,9 +100,23 @@ pub(crate) async fn bind_manifest(
         Ok(entries)
     })
     .await??;
-    sqlx::query("UPDATE files SET path = NULL WHERE path IS NOT NULL")
-        .execute(&mut *tx)
-        .await?;
+    let mapped: HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT id, path FROM files WHERE path IS NOT NULL")
+            .fetch_all(&mut *tx)
+            .await?
+            .into_iter()
+            .collect();
+    if !mapped.is_empty() {
+        if mapped.len() != entries.len()
+            || entries
+                .iter()
+                .any(|entry| mapped.get(&entry.id) != Some(&entry.path))
+        {
+            return Err("The database already has a different attachment mapping".into());
+        }
+        tx.commit().await?;
+        return Ok(());
+    }
     for e in entries {
         sqlx::query("UPDATE files SET path = ? WHERE id = ?")
             .bind(e.path)
@@ -369,7 +383,7 @@ mod tests {
         .unwrap();
         for (id, name, message, is_library, deleted_at, created) in [
             (&library, "library.txt", None, true, None, 1),
-            (&posted, "posted.txt", Some("m"), false, None, 2),
+            (&posted, "posted[1].txt", Some("m"), false, None, 2),
             (&private, "private.txt", None, false, None, 3),
             (&deleted, "deleted.txt", None, true, Some(1_i64), 4),
         ] {
@@ -399,21 +413,21 @@ mod tests {
             serde_json::from_slice(&fs::read(dest.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(manifest[0]["id"], library);
         assert_eq!(manifest[1]["id"], posted);
-        assert_eq!(manifest[1]["path"], "attachments/posted.txt");
+        assert_eq!(manifest[1]["path"], "attachments/posted_1_.txt");
         assert!(!dest.join("attachments/private.txt").exists());
         assert!(!dest.join("attachments/deleted.txt").exists());
         assert_eq!(stage(&source, &dest).await.unwrap(), 2);
         assert_eq!(fs::read(&snapshot).unwrap(), db_before);
         assert_eq!(fs::read(files.join(&private)).unwrap(), b"pvt");
         // Same-sized corruption is detected, not overwritten.
-        fs::write(dest.join("attachments/posted.txt"), b"bad").unwrap();
+        fs::write(dest.join("attachments/posted_1_.txt"), b"bad").unwrap();
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
-            fs::read(dest.join("attachments/posted.txt")).unwrap(),
+            fs::read(dest.join("attachments/posted_1_.txt")).unwrap(),
             b"bad"
         );
 
-        fs::write(dest.join("attachments/posted.txt"), b"msg").unwrap();
+        fs::write(dest.join("attachments/posted_1_.txt"), b"msg").unwrap();
         fs::copy(dest.join(MANIFEST), source.join(MANIFEST)).unwrap();
         live.close().await;
         check_http_rehearsal(source, &dest, &posted).await;
@@ -442,6 +456,29 @@ mod tests {
             shared_read_only: true,
         };
         let (app, state) = crate::build(config, None).await.unwrap();
+        assert!(
+            crate::db::connect(&data_dir.join("disnans.db"))
+                .await
+                .is_err()
+        );
+        bind_manifest(&state.pool, &data_dir, share).await.unwrap();
+        sqlx::query("UPDATE files SET path = 'attachments/other.txt' WHERE id = ?")
+            .bind(posted)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        assert!(bind_manifest(&state.pool, &data_dir, share).await.is_err());
+        let unchanged: String = sqlx::query_scalar("SELECT path FROM files WHERE id = ?")
+            .bind(posted)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(unchanged, "attachments/other.txt");
+        sqlx::query("UPDATE files SET path = 'attachments/posted_1_.txt' WHERE id = ?")
+            .bind(posted)
+            .execute(&state.pool)
+            .await
+            .unwrap();
         fs::remove_file(data_dir.join("files").join(posted)).unwrap();
         let get = |method: &'static str, uri: String| {
             app.clone().oneshot(
@@ -456,8 +493,8 @@ mod tests {
         let id_endpoint = format!("/api/files/{posted}");
         for uri in [
             id_endpoint.clone(),
-            "/api/shared/attachments/posted.txt".into(),
-            "/dav/attachments/posted.txt".into(),
+            "/api/shared/attachments/posted_1_.txt".into(),
+            "/dav/attachments/posted_1_.txt".into(),
         ] {
             let response = get("GET", uri).await.unwrap();
             assert_eq!(response.status(), 200);
@@ -472,7 +509,7 @@ mod tests {
             503
         );
         assert_eq!(
-            get("PUT", "/dav/attachments/posted.txt".into())
+            get("PUT", "/dav/attachments/posted_1_.txt".into())
                 .await
                 .unwrap()
                 .status(),
