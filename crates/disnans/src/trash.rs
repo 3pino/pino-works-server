@@ -49,6 +49,8 @@ const BROKEN: &str = "broken";
 const KIND_DIR: &str = "dir";
 const KIND_FILE: &str = "file";
 const KIND_ATTACHMENT: &str = "attachment";
+/// `payload` of a file which was deleted over SMB (attachments keep their row there instead).
+const RECYCLED: &str = "smb";
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Row {
@@ -313,6 +315,38 @@ pub async fn trash_shared(
     ))
 }
 
+/// A file which Samba moved aside instead of deleting it. `segs` is where it was. The caller
+/// holds the write lock and announces the change.
+pub(crate) async fn adopt(
+    state: &SharedState,
+    source: &Path,
+    segs: &[String],
+    deleted_at: i64,
+) -> AppResult<()> {
+    let meta = std::fs::symlink_metadata(source).map_err(io_app)?;
+    let row = Row {
+        id: db::new_id(),
+        kind: KIND_FILE.to_owned(),
+        state: PENDING.to_owned(),
+        original_path: rel(segs),
+        size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
+        deleted_at,
+        file_id: None,
+        payload: Some(RECYCLED.to_owned()),
+    };
+    insert_pending(&state.pool, &row).await?;
+    let dir = entry_dir(state, &row.id);
+    let item = dir.join("item");
+    if let Err(e) = std::fs::create_dir(&dir).and_then(|_| rename_no_replace(source, &item)) {
+        let _ = std::fs::remove_dir(&dir);
+        delete_row(&state.pool, &row.id).await?;
+        return Err(io_app(e));
+    }
+    flush_external_move(state, source, &item).await?;
+    set_state(&state.pool, &row.id, READY).await?;
+    Ok(())
+}
+
 // ---- 添付をゴミ箱へ ----
 
 /// 添付をゴミ箱へ入れる。`attachments/<名前>` の添付（投稿済み・ライブラリのもの）。
@@ -456,6 +490,10 @@ pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
         let parent_path = fs
             .real_path(parent, true)
             .map_err(|_| conflict("parent_missing", "親のフォルダがありません"))?;
+        // Deleting a folder over SMB deletes its files one by one and then the folder itself.
+        if row.payload.as_deref() == Some(RECYCLED) {
+            std::fs::create_dir_all(&parent_path).map_err(io_app)?;
+        }
         let is_dir = std::fs::symlink_metadata(&parent_path)
             .map(|m| m.is_dir() && !m.file_type().is_symlink())
             .unwrap_or(false);
@@ -780,6 +818,17 @@ async fn recover_shared(state: &SharedState, row: &Row) -> Result<(), RecoverErr
         .join(segments(&row.original_path).join("/"));
     let item_here = exists_at(&item);
     let orig_here = exists_at(&original);
+    // Its source was in the recycle folder, and a new file may already be at the original path.
+    if row.state == PENDING && row.payload.as_deref() == Some(RECYCLED) {
+        if item_here {
+            set_state(&state.pool, &row.id, READY).await?;
+        } else {
+            // Still in the recycle folder: the next import takes it.
+            delete_row(&state.pool, &row.id).await?;
+            let _ = std::fs::remove_dir(&dir);
+        }
+        return Ok(());
+    }
     match (row.state.as_str(), item_here, orig_here) {
         // 動かす前に止まった（元がある）か、動かした後に止まった（項目だけ trash にある）
         (PENDING, true, false) => {

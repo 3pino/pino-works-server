@@ -279,6 +279,7 @@ pub(crate) mod tests {
             )
             .unwrap(),
             shared_mode: crate::config::SharedMode::WriteRehearsal,
+            smb_group: None,
         };
         let (_, state) = crate::build(config, None).await.unwrap();
         (state, share)

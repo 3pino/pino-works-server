@@ -14,6 +14,21 @@ pub enum SharedMode {
     External,
 }
 
+fn smb_group(value: Option<String>, mode: SharedMode) -> Result<Option<String>, String> {
+    let Some(group) = value else { return Ok(None) };
+    if mode == SharedMode::Legacy {
+        return Err("DISNANS_SMB_GROUP needs DISNANS_SHARED_MODE".into());
+    }
+    // It becomes part of a `setfacl` argument.
+    if !group
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+    {
+        return Err("Invalid DISNANS_SMB_GROUP".into());
+    }
+    Ok(Some(group))
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// DB とアップロードされたファイルを置くディレクトリ（ホストの `<データ>/disnans`）。
@@ -26,6 +41,8 @@ pub struct Config {
     pub shared_storage: Option<SharedStorage>,
     /// The original layout, the share after the cutover, or a disposable rehearsal of it.
     pub shared_mode: SharedMode,
+    /// `DISNANS_SMB_GROUP`: the Unix group through which Samba writes to the share.
+    pub smb_group: Option<String>,
 }
 
 impl Config {
@@ -54,6 +71,7 @@ impl Config {
             dev,
             shared_storage,
             shared_mode,
+            smb_group: smb_group(var("DISNANS_SMB_GROUP"), shared_mode)?,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()
