@@ -19,6 +19,8 @@ fi
 
 trial=$(mktemp -d "$mnt/.disnans-access-rehearsal.XXXXXXXX")
 trap 'rm -rf -- "$trial"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 cd -- "$trial"
 # Use an inherited current directory so we do not give the new Unix user any
 # access to the real mount parents during this experiment.
@@ -38,22 +40,23 @@ for f in "attachments/$name" "attachments/$long"; do
 done
 printf '%s\n' hidden > .trash/proof
 
-as_smb() { runuser -u "$smb" -- "$@"; }
+as_smb() { runuser -u "$smb" -- "$@" </dev/null; }
 refuse() {
     if as_smb "$@" 2>/dev/null; then
         printf 'Unexpected permission: %s\n' "$1" >&2
         exit 1
     fi
 }
+printf 'Checking attachment and ordinary folder permissions on ext4\n'
 for f in "attachments/$name" "attachments/$long"; do
     as_smb cmp -s -- "$f" "$f"
     refuse sh -c 'printf new >> "$1"' sh "$f"
-    refuse mv -- "$f" ordinary/moved
-    refuse rm -- "$f"
+    refuse mv -f -- "$f" ordinary/moved
+    refuse rm -f -- "$f"
     refuse ln -- "$f" ordinary/linked
     as_smb cp -- "$f" "ordinary/${f##*/}"
     runuser -u "$app" -- cmp -s -- "$f" "ordinary/${f##*/}"
-    as_smb rm -- "ordinary/${f##*/}"
+    as_smb rm -f -- "ordinary/${f##*/}"
 done
 refuse mkdir -- new-top-level
 refuse sh -c 'test -r "$1"' sh .trash/proof
@@ -61,5 +64,5 @@ refuse ls -- .trash
 as_smb sh -c 'printf first > ordinary/both.txt'
 runuser -u "$app" -- sh -c 'printf checked > ordinary/both.txt'
 as_smb sh -c 'printf checked | cmp -s ordinary/both.txt -'
-as_smb rm -- ordinary/both.txt
+as_smb rm -f -- ordinary/both.txt
 printf 'Dedicated Unix user: attachment and root protection, ordinary writes, and 255-byte names verified\n'
