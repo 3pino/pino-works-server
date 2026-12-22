@@ -14,6 +14,7 @@ pub mod backup;
 pub mod calls;
 pub mod chat;
 pub mod config;
+pub mod cutover;
 pub mod db;
 pub mod diag;
 pub mod error;
@@ -99,7 +100,8 @@ pub async fn build_with_push(
     use shared_storage::StorageStatus;
 
     let storage_status = config.shared_storage_status().await;
-    if config.external_share() && (!config.dev || storage_status != StorageStatus::Ready) {
+    // After the cutover a missing disk only takes the share away: the server still starts.
+    if config.rehearsal() && (!config.dev || storage_status != StorageStatus::Ready) {
         return Err("The shared storage rehearsal requires dev mode and a verified marker".into());
     }
     match storage_status {
@@ -120,13 +122,16 @@ pub async fn build_with_push(
         .as_ref()
         .filter(|_| config.external_share())
     {
-        let pool = db::connect_rehearsal(&config.db_path()).await?;
+        let pool = db::connect_mapped(&config.db_path()).await?;
         let bound: Option<String> =
             sqlx::query_scalar("SELECT shared_id FROM shared_layout WHERE slot = 1")
                 .fetch_optional(&pool)
                 .await?;
         if bound.as_deref().is_some_and(|id| id != storage.id()) {
             return Err("This database belongs to a different shared folder".into());
+        }
+        if bound.is_none() && !config.rehearsal() {
+            return Err("Run cutover-disnans-share before DISNANS_SHARED_MODE=external".into());
         }
         // Once writes are allowed the staged manifest and trash are history. Before that, check.
         if bound.is_none() || config.shared_read_only() {
@@ -162,17 +167,20 @@ pub async fn build_with_push(
         std::fs::create_dir_all(state.config.trash_dir())?;
     }
     // 途中で止まったゴミ箱の操作を先に回復する（終わるまで、ルートも周期の処理も始めない）
-    trash::recover(&state).await?;
+    // Without the disk, pending entries are recovered when the trash is next used.
+    if shared_storage::require_ready(&state.config).await.is_ok() {
+        trash::recover(&state).await?;
+    }
     files::spawn_cleanup_task(state.clone());
     calls::spawn_sweep_task(state.clone());
     if state.config.external_share() {
         spawn_attachment_retry(state.clone());
     } else {
         files::spawn_pdf_thumb_backfill(state.clone());
-        // 内蔵のバックアップ（既定で有効。DISNANS_BACKUP=0 で止める）
-        if backup::enabled() {
-            backup::spawn_daily_task(state.clone());
-        }
+    }
+    // 内蔵のバックアップ（既定で有効。DISNANS_BACKUP=0 で止める）
+    if backup::enabled() {
+        backup::spawn_daily_task(state.clone());
     }
     Ok((routes::router(state.clone()), state))
 }

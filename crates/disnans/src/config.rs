@@ -10,6 +10,8 @@ pub enum SharedMode {
     Legacy,
     ReadRehearsal,
     WriteRehearsal,
+    /// The library was moved to the share by `cutover-disnans-share`.
+    External,
 }
 
 #[derive(Debug, Clone)]
@@ -22,7 +24,7 @@ pub struct Config {
     pub image_max_edge: u32,
     /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`.
     pub shared_storage: Option<SharedStorage>,
-    /// Use a stable directory on disk for a disposable rehearsal, or use the original layout.
+    /// The original layout, the share after the cutover, or a disposable rehearsal of it.
     pub shared_mode: SharedMode,
 }
 
@@ -40,8 +42,9 @@ impl Config {
             Some("write-rehearsal") if dev && shared_storage.is_some() => {
                 SharedMode::WriteRehearsal
             }
-            Some("rehearsal" | "write-rehearsal") => {
-                return Err("The shared storage rehearsal requires PINO_DEV=1 and a configured storage marker".into());
+            Some("external") if shared_storage.is_some() => SharedMode::External,
+            Some("rehearsal" | "write-rehearsal" | "external") => {
+                return Err("DISNANS_SHARED_MODE needs a configured storage marker; rehearsals also need PINO_DEV=1".into());
             }
             Some(_) => return Err("Invalid DISNANS_SHARED_MODE".into()),
         };
@@ -68,6 +71,14 @@ impl Config {
 
     pub(crate) fn shared_read_only(&self) -> bool {
         self.shared_mode == SharedMode::ReadRehearsal
+    }
+
+    /// Disposable copies only: dev mode, loopback listeners and no automatic update.
+    pub fn rehearsal(&self) -> bool {
+        matches!(
+            self.shared_mode,
+            SharedMode::ReadRehearsal | SharedMode::WriteRehearsal
+        )
     }
 
     pub async fn shared_storage_status(&self) -> StorageStatus {

@@ -50,6 +50,21 @@ async fn main() -> Result<(), BoxError> {
             println!("Verified staged Disnans share and {count} attachments");
             return Ok(());
         }
+        Some("cutover-disnans-share") => {
+            let (Some(data), Some(generation), None) = (args.next(), args.next(), args.next())
+            else {
+                return Err(
+                    "Usage: pino-works-server cutover-disnans-share <disnans-data> <new-generation>"
+                        .into(),
+                );
+            };
+            let count =
+                disnans_server::cutover::cutover(Path::new(&data), Path::new(&generation)).await?;
+            println!(
+                "The Disnans share holds {count} attachments; set DISNANS_SHARED_MODE=external"
+            );
+            return Ok(());
+        }
         Some(command @ ("backup-disnans-legacy" | "backup-disnans-shared")) => {
             let (Some(data), Some(generation), None) = (args.next(), args.next(), args.next())
             else {

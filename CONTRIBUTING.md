@@ -60,6 +60,22 @@ REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用
 
 書き込みを試すには、`DISNANS_SHARED_MODE=write-rehearsal` を指定します。データと共有は使い捨てのコピーにします。このモードで起動したデータは、移行前の構成では起動できません。
 
+## 共有に切り替える
+
+サーバーを停止し、共有にする空のフォルダを用意します。Samba が別のユーザーで読むときは、先にそのグループの既定の ACL を付けます。
+
+```sh
+setfacl -m g:disnans-smb:rX -m d:g:disnans-smb:rX /path/to/share
+DISNANS_SHARED_DIR=/path/to/share DISNANS_SHARED_ID=<印> \
+  pino-works-server cutover-disnans-share /path/to/disnans-data /path/to/new-rollback-generation
+```
+
+切り戻し用の世代を作り、その内容を共有にコピーし、DB と照合してから印を置きます。途中で止まったら、新しい世代のパスを指定してやり直します。
+
+切り替え後は、`DISNANS_SHARED_DIR`・`DISNANS_SHARED_ID`・`DISNANS_SHARED_MODE=external` をサービスに設定します。共有のディスクがない間もサーバーは起動し、共有だけが使えません。バックアップは `data/backup/generations/` に、DB と共有のコピーを7世代残します。
+
+切り戻すときは、サーバーを停止して切り戻し用の世代を Disnans のデータフォルダに戻し、追加した環境変数を外します。切り替え後の変更は含まれません。
+
 ## 移行後のバックアップを試す
 
 Disnans と SMB の書き込みを止めます。`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` を指定し、非公開フォルダの中に新しい世代を作ります。

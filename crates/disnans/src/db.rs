@@ -14,8 +14,9 @@ pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     open(path, true).await
 }
 
-/// Preserve the copied database's attachment and message metadata during rehearsal.
-pub(crate) async fn connect_rehearsal(path: &Path) -> Result<SqlitePool, sqlx::Error> {
+/// For a library on the share: durable commits, and none of the original layout's metadata
+/// backfills (they would change attachments that already have a place on disk).
+pub(crate) async fn connect_mapped(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     open(path, false).await
 }
 

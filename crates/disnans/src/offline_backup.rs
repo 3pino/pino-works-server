@@ -47,8 +47,10 @@ pub(crate) async fn create_generation(
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty());
     let parent = checked_dir(parent.unwrap_or(Path::new(".")))?;
     let output = parent.join(name);
+    // The server keeps its own generations inside `data/backup/`, which no generation copies.
+    let inside_backup = output.starts_with(data.join("backup"));
     if (external && overlaps(&data, &share))
-        || overlaps(&output, &data)
+        || (overlaps(&output, &data) && !inside_backup)
         || overlaps(&output, &share)
     {
         return Err("Backup locations must be disjoint".into());
