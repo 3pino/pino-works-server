@@ -40,7 +40,13 @@ cargo test --workspace
 
 ## Disnans の添付移行を試す
 
-同じ世代から取得した `disnans.db`、`files/`、`shared/`、`trash/` のコピーを用意します。DB はチェックポイント済みのもの、または `VACUUM INTO` で取得したものを使います。出力先は公開していない別のディレクトリを用意します。
+同じ世代から取得した `disnans.db`、`files/`、`shared/`、`trash/` のコピーを使います。移行直前に取得するときは、サーバーを停止して次を実行します。既存の世代と元データは上書きしません。
+
+```sh
+pino-works-server backup-disnans-legacy /path/to/disnans-data /path/to/new-snapshot
+```
+
+ステージ先には非公開の別ディレクトリを用意します。
 
 ```sh
 pino-works-server stage-disnans-share /path/to/snapshot /path/to/stage

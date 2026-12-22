@@ -34,6 +34,15 @@ async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
     if !backfill {
         return Ok(pool);
     }
+    let mapped: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL)")
+            .fetch_one(&pool)
+            .await?;
+    if mapped {
+        return Err(sqlx::Error::Protocol(
+            "This database uses mapped attachments; do not start it in legacy mode".into(),
+        ));
+    }
     // 既存の添付に別名を割り当てる（冪等。割り当てる行が無ければ何もしない）
     let assigned = crate::attachment_names::backfill(&pool).await?;
     if assigned > 0 {
