@@ -74,7 +74,7 @@ DISNANS_SHARED_DIR=/path/to/share DISNANS_SHARED_ID=<印> \
 
 切り替え後は、`DISNANS_SHARED_DIR`・`DISNANS_SHARED_ID`・`DISNANS_SHARED_MODE=external` をサービスに設定します。共有のディスクがない間もサーバーは起動し、共有だけが使えません。バックアップは `data/backup/generations/` に、DB と共有のコピーを7世代残します。
 
-切り戻すときは、サーバーを停止して切り戻し用の世代を Disnans のデータフォルダに戻し、追加した環境変数を外します。切り替え後の変更は含まれません。
+切り戻すときは、サーバーを停止して切り戻し用の世代を Disnans のデータフォルダに戻し、追加した環境変数を外します。起動には切り替えに使った版以降が必要です。切り替え後の変更は含まれません。
 
 ## 移行後のバックアップを試す
 
