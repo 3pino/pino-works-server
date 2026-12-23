@@ -441,7 +441,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let bodies = share.join("attachments");
+        let bodies = share.join("disnans-attachments");
         let from = bodies.join("One.txt");
         let occupied = bodies.join("Occupied.txt");
         fs::write(&occupied, b"bad").unwrap();

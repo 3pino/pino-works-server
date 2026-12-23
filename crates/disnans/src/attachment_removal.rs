@@ -45,7 +45,7 @@ pub(crate) async fn locate(
                 .ok_or_else(|| AppError::internal("Invalid attachment path in database"))?
                 .to_owned();
             crate::shared_storage::require_ready(&state.config).await?;
-            let source = state.config.shared_dir().join(path_of(&name));
+            let source = state.config.attachments_dir().join(&name);
             (name, source)
         }
         Some((None, Some(name))) => (name, files::file_path(&state.config, id)),
@@ -203,7 +203,7 @@ mod tests {
             user: &user,
             conn: None,
         };
-        let bodies = share.join("attachments");
+        let bodies = share.join("disnans-attachments");
         let marker = share.join(crate::shared_storage::MARKER);
 
         let (_, message) = post(&state, &user, "gone.txt").await;

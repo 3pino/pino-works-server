@@ -9,6 +9,7 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::attachment_stage::{self, MANIFEST, checked_dir, regular, sync_dir};
+use crate::config::{ATTACHMENTS_STORE, PUBLIC_DIR};
 use crate::shared_storage::{MARKER, SharedStorage};
 use crate::trash::NAMESPACE;
 
@@ -41,7 +42,8 @@ pub(crate) async fn run(
     match committed_id(&database).await? {
         // The database is already bound; only the marker may be missing.
         Some(id) if id == storage.id() => {
-            checked_dir(&share.join("attachments"))?;
+            checked_dir(&share.join(ATTACHMENTS_STORE))?;
+            checked_dir(&share.join(PUBLIC_DIR))?;
             checked_dir(&share.join(NAMESPACE))?;
             mark(storage, &share)?;
             return mapped_count(&database).await;
@@ -213,10 +215,10 @@ mod tests {
 
         assert_eq!(run(&data, &generation, &storage).await.unwrap(), 1);
         assert_eq!(
-            fs::read(share.join("attachments/old.txt")).unwrap(),
+            fs::read(share.join("disnans-attachments/old.txt")).unwrap(),
             b"before"
         );
-        assert_eq!(fs::read(share.join("note.txt")).unwrap(), b"note");
+        assert_eq!(fs::read(share.join("public/note.txt")).unwrap(), b"note");
         assert!(!share.join(MANIFEST).exists());
         assert_eq!(
             fs::read(generation.join("files").join(&id)).unwrap(),
@@ -228,17 +230,40 @@ mod tests {
         assert_eq!(run(&data, &generation, &storage).await.unwrap(), 1);
         assert!(storage.check_marker(&share));
 
-        let (_, state) = crate::build(external.clone(), None).await.unwrap();
+        let (app, state) = crate::build(external.clone(), None).await.unwrap();
         let body = crate::files::read_path(&state, &id).await.unwrap();
-        assert_eq!(body, share.join("attachments/old.txt"));
+        assert_eq!(body, share.join("disnans-attachments/old.txt"));
+        // The root of the API is `public/`, where files may be made. The share root stays fixed.
+        let put = Request::builder()
+            .method("PUT")
+            .uri("/api/shared/top.txt")
+            .header("x-dev-user", "cut@test")
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))))
+            .body(Body::from("top"))
+            .unwrap();
+        assert_eq!(app.oneshot(put).await.unwrap().status(), 200);
+        assert_eq!(fs::read(share.join("public/top.txt")).unwrap(), b"top");
+        assert!(!share.join("top.txt").exists());
+        crate::trash::trash_shared(&state, &user.id, &["top.txt".to_owned()])
+            .await
+            .unwrap();
+        let row = crate::trash::ready_rows(&state).await.unwrap().remove(0);
+        assert_eq!(
+            crate::trash::restore(&state, &row.id).await.unwrap(),
+            "top.txt"
+        );
+        assert!(share.join("public/top.txt").is_file());
         add(&state, &user.id, "new.txt", b"after").await;
         let ts = crate::backup::run(&state).await.unwrap();
         let copy = data.join("backup/generations").join(ts);
         assert_eq!(
-            fs::read(copy.join("share/attachments/new.txt")).unwrap(),
+            fs::read(copy.join("share/disnans-attachments/new.txt")).unwrap(),
             b"after"
         );
-        assert_eq!(fs::read(copy.join("share/note.txt")).unwrap(), b"note");
+        assert_eq!(
+            fs::read(copy.join("share/public/note.txt")).unwrap(),
+            b"note"
+        );
         assert!(copy.join("data/disnans.db").is_file());
         state.pool.close().await;
 

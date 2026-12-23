@@ -262,7 +262,8 @@ pub(crate) async fn ops(
 /// ルート直下に新しく作るものを、理由つきで断る（WebDAV は理由を返せないので、REST だけがこれを使う）。
 fn refuse_root(state: &SharedState, segs: &[String], is_dir: bool) -> AppResult<()> {
     let exists = std::fs::symlink_metadata(state.config.shared_dir().join(segs.join("/"))).is_ok();
-    match crate::webdav::names::root_creation_refusal(segs, is_dir, exists) {
+    let files_allowed = state.config.external_share();
+    match crate::webdav::names::root_creation_refusal(segs, is_dir, exists, files_allowed) {
         Some(reason) => Err(AppError::forbidden(reason)),
         None => Ok(()),
     }

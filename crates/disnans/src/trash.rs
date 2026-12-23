@@ -472,8 +472,9 @@ pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
         return restore_attachment(state, row).await;
     }
     let segs = segments(&row.original_path);
-    // ルート直下のファイルへは戻さない（ルートにはフォルダだけ）。項目はゴミ箱に残る（fs_rules.rs）
-    if row.kind == KIND_FILE && segs.len() == 1 {
+    // ルート直下のファイルへは戻さない（ルートにはフォルダだけ）。項目はゴミ箱に残る（fs_rules.rs）。
+    // Pinohub Share の `public/` は直下にもファイルを置ける
+    if !state.config.external_share() && row.kind == KIND_FILE && segs.len() == 1 {
         return Err(AppError::forbidden(
             "ルート直下のファイルは戻せません（ゴミ箱の項目は残ります）。フォルダの中へ戻すか、名前を変えてください",
         ));
@@ -546,7 +547,7 @@ async fn restore_attachment(state: &SharedState, row: Row) -> AppResult<String> 
     if let Some(name) = mapped_name {
         crate::shared_storage::require_ready(&state.config).await?;
         let relative = crate::attachments::path_of(&name);
-        let target = state.config.shared_dir().join(&relative);
+        let target = state.config.attachments_dir().join(&name);
         if !crate::attachment_stage::regular(&blob).is_ok_and(|meta| meta.len() == row.size as u64)
         {
             return Err(conflict(
@@ -954,10 +955,7 @@ async fn recover_mapped_attachment(state: &SharedState, row: &Row) -> Result<(),
     let dir = entry_dir(state, &row.id);
     let blob = dir.join("blob");
     let name = crate::attachment_names::portable(&payload.file_name);
-    let original = state
-        .config
-        .shared_dir()
-        .join(crate::attachments::path_of(&name));
+    let original = state.config.attachments_dir().join(&name);
     let body_here = |path: &Path| match crate::attachment_stage::regular(path) {
         Ok(meta) if meta.len() == row.size as u64 => Ok(true),
         Ok(_) => Err(RecoverError::Stuck(

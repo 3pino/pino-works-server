@@ -8,6 +8,7 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::attachment_stage::{MANIFEST, checked_dir, regular, same_file, sync_dir};
+use crate::config::{ATTACHMENTS_STORE, PUBLIC_DIR};
 use crate::noreplace::rename_no_replace;
 use crate::shared_storage::SharedStorage;
 use crate::webdav::names::{is_internal, valid_name};
@@ -63,7 +64,8 @@ pub(crate) async fn create_generation(
     check_storage(storage.as_ref())?;
     checked_dir(&data.join("files"))?;
     let external_trash = if external {
-        checked_dir(&share.join("attachments"))?;
+        checked_dir(&share.join(ATTACHMENTS_STORE))?;
+        checked_dir(&share.join(PUBLIC_DIR))?;
         let trash = share.join(crate::trash::NAMESPACE);
         match fs::symlink_metadata(&trash) {
             Ok(_) => {
@@ -236,8 +238,8 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
     .await?;
     conn.close().await?;
     let private = checked_dir(&data.join("files"))?;
-    let public = share
-        .map(|root| checked_dir(&root.join("attachments")))
+    let bodies = share
+        .map(|root| checked_dir(&root.join(ATTACHMENTS_STORE)))
         .transpose()?;
     for (id, path, size) in rows {
         if ulid::Ulid::from_string(&id).is_err() {
@@ -250,7 +252,7 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
                     .strip_prefix("attachments/")
                     .filter(|name| valid_name(name))
                     .ok_or("Invalid attachment path in backup database")?;
-                public
+                bodies
                     .as_ref()
                     .ok_or("Mapped attachment in legacy snapshot")?
                     .join(name)
@@ -359,7 +361,10 @@ mod tests {
         let stage = temp.path().join("stage");
         fs::create_dir(&stage).unwrap();
         assert_eq!(crate::share_stage::stage(&dest, &stage).await.unwrap(), 1);
-        assert_eq!(fs::read(stage.join("attachments/a.txt")).unwrap(), b"abc");
+        assert_eq!(
+            fs::read(stage.join("disnans-attachments/a.txt")).unwrap(),
+            b"abc"
+        );
         assert!(create_legacy(&data, &dest).await.is_err());
         fs::remove_file(data.join("files").join(&id)).unwrap();
         let missing_body = temp.path().join("missing-body");
@@ -375,14 +380,15 @@ mod tests {
         for dir in [
             data.join("files"),
             data.join("trash"),
-            share.join("attachments"),
+            share.join(ATTACHMENTS_STORE),
+            share.join(PUBLIC_DIR),
         ] {
             fs::create_dir_all(dir).unwrap();
         }
         let db = crate::db::connect(&data.join("disnans.db")).await.unwrap();
         db.close().await;
         fs::write(share.join(".pino-shared-id"), "disk-test").unwrap();
-        let ordinary = share.join("notes.txt");
+        let ordinary = share.join("public/notes.txt");
         fs::write(&ordinary, b"old").unwrap();
         let st = SharedStorage::from_vars(
             Some(share.to_str().unwrap().into()),
@@ -398,7 +404,10 @@ mod tests {
         assert!(dest.join("data/trash").is_dir());
         assert!(!dest.join("share/.pino-shared-id").exists());
         fs::write(&ordinary, b"new").unwrap();
-        assert_eq!(fs::read(dest.join("share/notes.txt")).unwrap(), b"old");
+        assert_eq!(
+            fs::read(dest.join("share/public/notes.txt")).unwrap(),
+            b"old"
+        );
         assert!(
             create_generation(&data, &dest, Some(st.clone()))
                 .await

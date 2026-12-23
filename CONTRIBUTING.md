@@ -1,6 +1,6 @@
 # 開発
 
-最終更新: ver.0.3.9
+最終更新: ver.0.3.13
 
 ## 構成
 
@@ -52,9 +52,9 @@ pino-works-server backup-disnans-legacy /path/to/disnans-data /path/to/new-snaps
 pino-works-server stage-disnans-share /path/to/snapshot /path/to/stage
 ```
 
-共有の通常ファイルとゴミ箱のコピー、`attachments/`、`attachment-paths.json` が出力されます。同じスナップショットで再実行できます。既存のコピーと内容が異なれば停止します。添付だけを試す場合は `stage-disnans-attachments` を使います。
+`public/`（共有の通常ファイル）、`.trash/`（ゴミ箱）、`disnans-attachments/`（添付）、`attachment-paths.json` が出力されます。同じスナップショットで再実行できます。既存のコピーと内容が異なれば停止します。添付だけを試す場合は `stage-disnans-attachments` を使います。
 
-REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用のデータフォルダを指定し、その `disnans/` にスナップショットと `attachment-paths.json` のコピーを置きます。`DISNANS_SHARED_DIR` は `attachments/` と `.trash/` を置いた出力先にします。`attachment-paths.json` は共有直下から検証専用のデータフォルダに移します。予行コマンドが成功してから、共有の直下に `.pino-shared-id` を置き、同じ値を `DISNANS_SHARED_ID` に設定します。
+REST と WebDAV の読み出しを試すには、`PINO_DATA_DIR` に検証専用のデータフォルダを指定し、その `disnans/` にスナップショットと `attachment-paths.json` のコピーを置きます。`DISNANS_SHARED_DIR` はその出力先にします。`attachment-paths.json` は共有直下から検証専用のデータフォルダに移します。予行コマンドが成功してから、共有の直下に `.pino-shared-id` を置き、同じ値を `DISNANS_SHARED_ID` に設定します。
 
 `PINO_DEV=1` と `DISNANS_SHARED_MODE=rehearsal` を指定して起動します。待ち受けはループバックだけにし、自動更新は有効にしません。Disnans の書き込みと WebSocket は使えません。
 

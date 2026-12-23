@@ -5,6 +5,11 @@ use std::path::PathBuf;
 
 use crate::shared_storage::{SharedStorage, StorageStatus};
 
+/// Pinohub Share の、利用者が自由に使うフォルダ。
+pub const PUBLIC_DIR: &str = "public";
+/// Pinohub Share の、Disnans の添付の本体を置くフォルダ。
+pub const ATTACHMENTS_STORE: &str = "disnans-attachments";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedMode {
     Legacy,
@@ -102,8 +107,8 @@ impl Config {
     pub async fn shared_storage_status(&self) -> StorageStatus {
         let status = SharedStorage::status(self.shared_storage.as_ref()).await;
         if status == StorageStatus::Ready && self.external_share() {
-            let root = self.shared_dir();
-            for folder in ["attachments", crate::trash::NAMESPACE] {
+            let root = self.share_root();
+            for folder in [PUBLIC_DIR, ATTACHMENTS_STORE, crate::trash::NAMESPACE] {
                 if !tokio::fs::symlink_metadata(root.join(folder))
                     .await
                     .is_ok_and(|m| m.is_dir())
@@ -139,14 +144,29 @@ impl Config {
         self.data_dir.join("avatars")
     }
 
-    /// 共有フォルダ（WebDAV の `/dav/`）。全員で共有する 1 つのフォルダ。
-    pub fn shared_dir(&self) -> PathBuf {
+    /// ディスク上の共有の直下。外部モードでは Pinohub Share で、直下には何も作らせない。
+    pub fn share_root(&self) -> PathBuf {
         if self.external_share()
             && let Some(storage) = &self.shared_storage
         {
             return storage.dir().to_owned();
         }
         self.data_dir.join("shared")
+    }
+
+    /// Disnans の「ファイル」のルート（WebDAV の `/dav/`、REST の `/api/shared`）。
+    /// Pinohub Share では `public/`。
+    pub fn shared_dir(&self) -> PathBuf {
+        if self.external_share() {
+            self.share_root().join(PUBLIC_DIR)
+        } else {
+            self.share_root()
+        }
+    }
+
+    /// Pinohub Share の添付の本体。画面と API では `attachments/`。
+    pub fn attachments_dir(&self) -> PathBuf {
+        self.share_root().join(ATTACHMENTS_STORE)
     }
 
     /// バックアップの置き場所（`backup/`。DB のマイグレーション前のものも同じ場所）。
@@ -157,7 +177,7 @@ impl Config {
     /// ゴミ箱の実体。HTTP 上の名前とアクセスは DB で管理する。
     pub fn trash_dir(&self) -> PathBuf {
         if self.external_share() {
-            self.shared_dir().join(crate::trash::NAMESPACE)
+            self.share_root().join(crate::trash::NAMESPACE)
         } else {
             self.data_dir.join("trash")
         }

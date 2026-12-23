@@ -10,6 +10,7 @@ use sqlx::Connection;
 use crate::attachment_stage::{
     MANIFEST, checked_dir, open_snapshot, publish, regular, same_file, sync_dir,
 };
+use crate::config::PUBLIC_DIR;
 use crate::shared_storage::MARKER;
 use crate::trash::NAMESPACE;
 use crate::webdav::names::{is_internal, valid_name};
@@ -44,7 +45,10 @@ pub async fn stage(snapshot: &Path, output: &Path) -> Result<usize, StageError> 
     tokio::task::spawn_blocking(move || -> Result<(), StageError> {
         check_trash(&trash, &rows)?;
         check_shared_names(&shared, true)?;
-        copy_children(&shared, &into, &into)?;
+        let public = into.join(PUBLIC_DIR);
+        ensure_dir(&public)?;
+        copy_children(&shared, &public, &into)?;
+        sync_dir(&into)?;
         let target = into.join(NAMESPACE);
         ensure_dir(&target)?;
         copy_children(&trash, &target, &into)?;
@@ -278,11 +282,14 @@ mod tests {
         fs::create_dir(&ordinary).unwrap();
         fs::write(ordinary.join("first.txt"), b"first").unwrap();
         fs::write(ordinary.join("second.txt"), b"second").unwrap();
-        fs::create_dir(dest.join("docs")).unwrap();
-        fs::write(dest.join("docs/first.txt"), b"first").unwrap();
+        fs::create_dir_all(dest.join("public/docs")).unwrap();
+        fs::write(dest.join("public/docs/first.txt"), b"first").unwrap();
         assert_eq!(stage(&snapshot, &dest).await.unwrap(), 0);
         assert_eq!(stage(&snapshot, &dest).await.unwrap(), 0);
-        assert_eq!(fs::read(dest.join("docs/second.txt")).unwrap(), b"second");
+        assert_eq!(
+            fs::read(dest.join("public/docs/second.txt")).unwrap(),
+            b"second"
+        );
         assert_eq!(
             fs::read(dest.join(NAMESPACE).join(&ids[0]).join("item")).unwrap(),
             b"v1"
@@ -292,9 +299,12 @@ mod tests {
             b"v2"
         );
         assert!(!dest.join(MARKER).exists());
-        fs::write(dest.join("docs/first.txt"), b"wrong").unwrap();
+        fs::write(dest.join("public/docs/first.txt"), b"wrong").unwrap();
         assert!(stage(&snapshot, &dest).await.is_err());
-        assert_eq!(fs::read(dest.join("docs/first.txt")).unwrap(), b"wrong");
+        assert_eq!(
+            fs::read(dest.join("public/docs/first.txt")).unwrap(),
+            b"wrong"
+        );
 
         let data = tmp.path().join("data");
         fs::create_dir_all(data.join("files")).unwrap();
@@ -315,7 +325,7 @@ mod tests {
             smb_group: None,
         };
         let (_, state) = crate::build(config, None).await.unwrap();
-        let restored = dest.join("docs/note.txt");
+        let restored = dest.join("public/docs/note.txt");
         assert_eq!(
             crate::trash::restore(&state, &ids[0]).await.unwrap(),
             "docs/note.txt"
@@ -324,7 +334,7 @@ mod tests {
         let conflict = crate::trash::restore(&state, &ids[1]).await.unwrap_err();
         assert_eq!(conflict.status, 409);
         assert_eq!(fs::read(&restored).unwrap(), b"v1");
-        fs::rename(&restored, dest.join("docs/first-version.txt")).unwrap();
+        fs::rename(&restored, dest.join("public/docs/first-version.txt")).unwrap();
         assert_eq!(
             crate::trash::restore(&state, &ids[1]).await.unwrap(),
             "docs/note.txt"

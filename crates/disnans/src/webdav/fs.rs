@@ -630,7 +630,8 @@ impl SharedFs {
             Err(e) => return Err(io_err(&e)),
         };
         // ルート直下には、新しいファイルも予約名も作れない（既存のファイルの上書きは許す）
-        if root_creation_refusal(segs, false, exists).is_some() {
+        let files_allowed = self.state.config.external_share();
+        if root_creation_refusal(segs, false, exists, files_allowed).is_some() {
             return Err(FsError::Forbidden);
         }
         if options.create_new && exists {
@@ -750,7 +751,11 @@ impl SharedFs {
                         return Err(FsError::Exists);
                     }
                     // 中のファイルを、ルート直下に新しく置くことはしない（名前を変えるだけのルート直下のファイルは別）
-                    if to.len() == 1 && from.len() != 1 && std::fs::symlink_metadata(&dst).is_err() {
+                    if !self.state.config.external_share()
+                        && to.len() == 1
+                        && from.len() != 1
+                        && std::fs::symlink_metadata(&dst).is_err()
+                    {
                         return Err(FsError::Forbidden);
                     }
                     dst
@@ -852,7 +857,10 @@ impl SharedFs {
                     return Err(FsError::Exists);
                 }
                 // ルート直下に、ファイルを新しく作ることはしない（上書きは許す）
-                if to.len() == 1 && std::fs::symlink_metadata(&dst).is_err() {
+                if !self.state.config.external_share()
+                    && to.len() == 1
+                    && std::fs::symlink_metadata(&dst).is_err()
+                {
                     return Err(FsError::Forbidden);
                 }
                 let tmp = parent.join(format!("{TMP_PREFIX}{}", ulid::Ulid::new()));
