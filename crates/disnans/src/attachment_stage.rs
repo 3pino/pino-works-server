@@ -577,8 +577,9 @@ mod tests {
         share: &Path,
         id: &str,
     ) {
-        let relative = "disnans-attachments/posted_1_.txt";
-        let body = share.join(relative);
+        // The apps know the attachment as `attachments/`; its body is in `disnans-attachments/`.
+        let relative = "attachments/posted_1_.txt";
+        let body = share.join("disnans-attachments/posted_1_.txt");
         let entry = crate::trash::trash_attachment(state, id).await.unwrap();
         let blob = share
             .join(crate::trash::NAMESPACE)
