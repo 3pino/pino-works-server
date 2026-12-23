@@ -20,7 +20,7 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 
 `DISNANS_SMB_GROUP` を設定すると、SMB の変更をアプリに知らせ、SMB で削除したファイルをゴミ箱に入れます。次のものはゴミ箱に入りません。
 
-- 上書きされる前の内容
+- 上書きされる前の内容（削除してから書き直すアプリでは入ります）
 - `~$*`・`*.tmp`・`*.part` の名前のファイル
 
 `DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` のみを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。

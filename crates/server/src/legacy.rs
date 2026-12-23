@@ -50,10 +50,29 @@ impl Seen {
     }
 }
 
-async fn note(State(seen): State<Seen>, req: Request, next: Next) -> Response {
-    // Through Tailscale Serve (/dav) the peer is loopback; the header names the user
-    let who = req
-        .headers()
+/// Logs who still uses the WebDAV mount of the disnans router on the current address, so that
+/// the log shows when WebDAV can be removed.
+pub fn note_dav_use(router: Router) -> Router {
+    router.layer(middleware::from_fn_with_state(
+        Seen::new("disnans WebDAV"),
+        note_dav,
+    ))
+}
+
+async fn note_dav(State(seen): State<Seen>, req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    if path == "/dav" || path.starts_with("/dav/") {
+        let who = who(&req);
+        if seen.should_log(&who, Instant::now()) {
+            tracing::info!(who, method = %req.method(), path, "WebDAV still in use");
+        }
+    }
+    next.run(req).await
+}
+
+/// Through Tailscale Serve (/dav) the peer is loopback; the header names the user.
+fn who(req: &Request) -> String {
+    req.headers()
         .get("tailscale-user-login")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
@@ -62,7 +81,11 @@ async fn note(State(seen): State<Seen>, req: Request, next: Next) -> Response {
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|ConnectInfo(addr)| addr.ip().to_string())
         })
-        .unwrap_or_else(|| "unknown".into());
+        .unwrap_or_else(|| "unknown".into())
+}
+
+async fn note(State(seen): State<Seen>, req: Request, next: Next) -> Response {
+    let who = who(&req);
     if seen.should_log(&who, Instant::now()) {
         tracing::info!(
             listener = seen.label,

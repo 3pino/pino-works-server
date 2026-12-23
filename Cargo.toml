@@ -8,7 +8,7 @@ version = "0.3.11"
 
 [workspace.dependencies]
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
-disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.96" }
+disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.97" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.18" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }

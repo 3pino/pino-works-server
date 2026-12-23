@@ -199,7 +199,10 @@ impl Apps {
             .route("/api/health", get(health))
             .with_state(self.clone());
         Router::new()
-            .nest("/disnans", self.disnans_router.clone())
+            .nest(
+                "/disnans",
+                legacy::note_dav_use(self.disnans_router.clone()),
+            )
             .nest("/offsave", self.offsave_router.clone())
             .nest("/pinohub", self.pinohub_router.clone())
             .merge(health)
