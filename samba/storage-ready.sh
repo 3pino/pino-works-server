@@ -3,12 +3,14 @@
 # Fail closed before entering the share. This does not mount anything.
 set -eu
 mnt=/media/sanpino/ssd_share01
-root=$mnt/disnans
+root=$mnt/pinohub-share
 uuid=ea707946-db3f-4d64-a1e4-7ef4e0c3e1ab
 marker=$root/.pino-shared-id
 
 [ -d "$root" ] && [ ! -L "$root" ] || exit 1
-[ -d "$root/attachments" ] && [ ! -L "$root/attachments" ] || exit 1
+for folder in public disnans-attachments; do
+    [ -d "$root/$folder" ] && [ ! -L "$root/$folder" ] || exit 1
+done
 # Samba deletes for good when it cannot move a file into the recycle folder.
 recycle=$root/.disnans-recycle
 [ -d "$recycle" ] && [ ! -L "$recycle" ] && [ -w "$recycle" ] && [ -x "$recycle" ] || exit 1

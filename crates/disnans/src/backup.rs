@@ -134,7 +134,7 @@ async fn require_room(state: &SharedState, root: &Path) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let folders = [
-            state.config.shared_dir(),
+            state.config.share_root(),
             state.config.files_dir(),
             state.config.avatars_dir(),
             state.config.plugins_dir(),

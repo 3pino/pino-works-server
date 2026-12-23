@@ -206,7 +206,8 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                         // ルート直下の既存のファイルへの Overwrite: T も同じく先消しになる（新しく作るのと同じ扱いの
                         // 拒否が後から掛かると、中身が消えたまま失敗する）。Overwrite: F にして、同名は 412 で止める
                         let root_file_over = mount_relative(&dest).is_some_and(|rel| {
-                            rel.len() == 1
+                            !state.config.external_share()
+                                && rel.len() == 1
                                 && std::fs::symlink_metadata(
                                     state.config.shared_dir().join(&rel[0]),
                                 )

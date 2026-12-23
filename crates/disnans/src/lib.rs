@@ -140,7 +140,7 @@ pub async fn build_with_push(
             attachment_stage::bind_manifest(
                 &pool,
                 &config.data_dir,
-                &config.shared_dir(),
+                &config.share_root(),
                 storage.id(),
             )
             .await?;

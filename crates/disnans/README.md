@@ -1,6 +1,6 @@
 # disnans-server
 
-最終更新: v0.3.10
+最終更新: v0.3.13
 
 Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://github.com/3pino/disnans/blob/master/docs/api/shared-folder.md) を参照。
 
@@ -13,10 +13,10 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 |---|---|---|
 | `DISNANS_IMAGE_MAX_EDGE` | `800` | 保存する静止画の長辺の最大ピクセル数（これより大きい画像は縮小する） |
 | `DISNANS_BACKUP` | なし | `0` で内蔵のバックアップ（`<データ>/disnans/backup/`）を止める |
-| `DISNANS_SHARED_DIR` | なし | 共有フォルダの絶対パス |
-| `DISNANS_SHARED_ID` | なし | 共有フォルダの `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
+| `DISNANS_SHARED_DIR` | なし | [Pinohub Share](../../README.md#pinohub-share) の絶対パス |
+| `DISNANS_SHARED_ID` | なし | その直下の `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
 | `DISNANS_SHARED_MODE` | なし | `external` で共有フォルダに保存する（[切り替え](../../CONTRIBUTING.md#共有に切り替える)の後に設定する）。`rehearsal`・`write-rehearsal` は[移行の予行](../../CONTRIBUTING.md#disnans-の添付移行を試す) |
-| `DISNANS_SMB_GROUP` | なし | Samba が書き込む Unix グループ。共有直下の通常フォルダをこのグループに書き込み可にする（Linux のみ） |
+| `DISNANS_SMB_GROUP` | なし | Samba が書き込む Unix グループ。`public/` をこのグループに書き込み可にする（Linux のみ） |
 
 `DISNANS_SMB_GROUP` を設定すると、SMB の変更をアプリに知らせ、SMB で削除したファイルをゴミ箱に入れます。次のものはゴミ箱に入りません。
 

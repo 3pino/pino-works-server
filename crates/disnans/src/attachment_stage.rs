@@ -11,6 +11,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::attachment_names::{name_key, portable, portable_name, portable_numbered};
+use crate::config::ATTACHMENTS_STORE;
 use crate::noreplace::rename_no_replace;
 
 pub(crate) const MANIFEST: &str = "attachment-paths.json";
@@ -98,7 +99,7 @@ pub(crate) async fn bind_manifest(
         if regular(&manifest)?.len() != expected.len() as u64 || fs::read(&manifest)? != expected {
             return Err("Rehearsal manifest does not match its database".into());
         }
-        let attachments = checked_dir(&root.join("attachments"))?;
+        let attachments = checked_dir(&root.join(ATTACHMENTS_STORE))?;
         let old = checked_dir(&data.join("files"))?;
         check_attachments_dir(&attachments, &entries)?;
         for e in &entries {
@@ -165,7 +166,7 @@ pub(crate) fn regular(path: &Path) -> io::Result<fs::Metadata> {
 
 fn copy_all(files: &Path, stage: &Path, rows: Vec<SourceRow>) -> Result<usize, StageError> {
     let entries = plan(rows)?;
-    let dir = stage.join("attachments");
+    let dir = stage.join(ATTACHMENTS_STORE);
     match fs::create_dir(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -425,7 +426,7 @@ mod tests {
         // A missing file after a successful first copy leaves no manifest.
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
-            fs::read(dest.join("attachments/library.txt")).unwrap(),
+            fs::read(dest.join("disnans-attachments/library.txt")).unwrap(),
             webp
         );
         assert!(!dest.join(MANIFEST).exists());
@@ -436,20 +437,20 @@ mod tests {
         assert_eq!(manifest[0]["id"], library);
         assert_eq!(manifest[1]["id"], posted);
         assert_eq!(manifest[1]["path"], "attachments/posted_1_.txt");
-        assert!(!dest.join("attachments/private.txt").exists());
-        assert!(!dest.join("attachments/deleted.txt").exists());
+        assert!(!dest.join("disnans-attachments/private.txt").exists());
+        assert!(!dest.join("disnans-attachments/deleted.txt").exists());
         assert_eq!(stage(&source, &dest).await.unwrap(), 2);
         assert_eq!(fs::read(&snapshot).unwrap(), db_before);
         assert_eq!(fs::read(files.join(&private)).unwrap(), b"pvt");
         // Same-sized corruption is detected, not overwritten.
-        fs::write(dest.join("attachments/posted_1_.txt"), b"bad").unwrap();
+        fs::write(dest.join("disnans-attachments/posted_1_.txt"), b"bad").unwrap();
         assert!(stage(&source, &dest).await.is_err());
         assert_eq!(
-            fs::read(dest.join("attachments/posted_1_.txt")).unwrap(),
+            fs::read(dest.join("disnans-attachments/posted_1_.txt")).unwrap(),
             b"bad"
         );
 
-        fs::write(dest.join("attachments/posted_1_.txt"), b"msg").unwrap();
+        fs::write(dest.join("disnans-attachments/posted_1_.txt"), b"msg").unwrap();
         fs::copy(dest.join(MANIFEST), source.join(MANIFEST)).unwrap();
         live.close().await;
         check_http_rehearsal(source, &dest, &posted, &library).await;
@@ -465,6 +466,7 @@ mod tests {
         let marker = share.join(crate::shared_storage::MARKER);
         fs::write(&marker, "disk-test\n").unwrap();
         fs::create_dir(share.join(crate::trash::NAMESPACE)).unwrap();
+        fs::create_dir(share.join(crate::config::PUBLIC_DIR)).unwrap();
         let shared_storage = crate::shared_storage::SharedStorage::from_vars(
             Some(share.to_str().unwrap().into()),
             Some("disk-test".into()),
@@ -575,7 +577,7 @@ mod tests {
         share: &Path,
         id: &str,
     ) {
-        let relative = "attachments/posted_1_.txt";
+        let relative = "disnans-attachments/posted_1_.txt";
         let body = share.join(relative);
         let entry = crate::trash::trash_attachment(state, id).await.unwrap();
         let blob = share

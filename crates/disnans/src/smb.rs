@@ -1,5 +1,6 @@
-//! The SMB side of a library on the share: the Samba group may write inside ordinary folders,
-//! what it deletes moves into the trash, and its changes reach the apps.
+//! The SMB side of a library on the share: the Samba group may write inside `public/`, what it
+//! deletes there moves into the trash, and its changes reach the apps. The apps see `public/` as
+//! their root, so paths given to the trash and to them are relative to it.
 //!
 //! Samba (`vfs_recycle`) moves a deleted file to `.disnans-recycle/<time>/<original path>`.
 //! It deletes for good when that move fails, so the folder must stay writable to the Samba user
@@ -13,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use disnans_shared::ServerEvent;
 
+use crate::config::PUBLIC_DIR;
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
 use crate::trash::{self, NAMESPACE};
@@ -37,7 +39,13 @@ fn strip_copy(name: &str) -> Option<&str> {
     (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(original)
 }
 
-/// Inside a top-level folder which people may write.
+/// The path the apps know for an entry of the share: only what is below `public/`.
+fn public_path(segments: &[String]) -> Option<&[String]> {
+    let (first, rest) = segments.split_first()?;
+    (first == PUBLIC_DIR && ordinary(rest)).then_some(rest)
+}
+
+/// A path below `public/` which the apps can show.
 fn ordinary(segments: &[String]) -> bool {
     segments.first().is_some_and(|first| {
         !first.eq_ignore_ascii_case(ATTACHMENTS_DIR) && !first.eq_ignore_ascii_case(NAMESPACE)
@@ -136,7 +144,7 @@ fn remove_empty(dir: &Path) {
 async fn import_deleted(state: &SharedState, settle: Duration) -> AppResult<usize> {
     let _guard = state.write_lock().await;
     crate::shared_storage::require_ready(&state.config).await?;
-    let root = state.config.shared_dir().join(RECYCLE);
+    let root = state.config.share_root().join(RECYCLE);
     let batches = match tokio::task::spawn_blocking(move || scan(&root, settle))
         .await
         .map_err(AppError::internal)?
@@ -149,12 +157,12 @@ async fn import_deleted(state: &SharedState, settle: Duration) -> AppResult<usiz
     let mut parents = BTreeSet::new();
     for (time_folder, files) in batches {
         for file in files {
-            if file.original.len() < 2 || !ordinary(&file.original) {
+            let Some(original) = public_path(&file.original) else {
                 tracing::warn!(path = %file.source.display(), "Left an unexpected deleted entry");
                 continue;
-            }
-            trash::adopt(state, &file.source, &file.original, file.deleted_at).await?;
-            parents.insert(file.original[..file.original.len() - 1].join("/"));
+            };
+            trash::adopt(state, &file.source, original, file.deleted_at).await?;
+            parents.insert(original[..original.len() - 1].join("/"));
             count += 1;
         }
         remove_empty(&time_folder);
@@ -249,21 +257,13 @@ mod watch {
         Ok(())
     }
 
-    /// The recycle folder and the ordinary top-level folders.
+    /// The recycle folder and `public/`. The share root itself stays read-only.
     fn prepare(share: &Path, group: &str) -> io::Result<()> {
         match fs::create_dir(share.join(RECYCLE)) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        let mut folders = vec![share.join(RECYCLE)];
-        for item in fs::read_dir(share)? {
-            let item = item?;
-            let name = item.file_name().to_string_lossy().into_owned();
-            if item.file_type()?.is_dir() && ordinary(&[name]) {
-                folders.push(item.path());
-            }
-        }
-        share_with_group(&folders, group)
+        share_with_group(&[share.join(RECYCLE), share.join(PUBLIC_DIR)], group)
     }
 
     pub(crate) fn spawn(state: SharedState, group: String) {
@@ -302,7 +302,7 @@ mod watch {
     /// Watch until the share goes away.
     async fn run(state: &SharedState, group: &str) -> Result<(), String> {
         ready(state).await?;
-        let share = state.config.shared_dir();
+        let share = state.config.share_root();
         let (root, owner) = (share.clone(), group.to_owned());
         tokio::task::spawn_blocking(move || prepare(&root, &owner))
             .await
@@ -380,10 +380,10 @@ mod watch {
                         .collect();
                     if segments.first().is_some_and(|s| s == RECYCLE) {
                         recycled = true;
-                    } else if ordinary(&segments)
-                        && !segments.last().is_some_and(|name| temporary(name))
+                    } else if let Some(shown) = public_path(&segments)
+                        && !shown.last().is_some_and(|name| temporary(name))
                     {
-                        changed.insert(segments.join("/"));
+                        changed.insert(shown.join("/"));
                         if made && path.symlink_metadata().is_ok() {
                             appeared.insert(path);
                         }
@@ -454,9 +454,9 @@ mod tests {
         };
         let (_, state) = crate::build(external, None).await.unwrap();
 
-        // What Samba leaves after deleting `docs/sub/a.txt` twice and then the folders.
-        fs::create_dir(share.join("docs")).unwrap();
-        let recycled = share.join(RECYCLE).join("20261222_120000/docs/sub");
+        // What Samba leaves after deleting `public/docs/sub/a.txt` twice and then the folders.
+        fs::create_dir(share.join("public/docs")).unwrap();
+        let recycled = share.join(RECYCLE).join("20261222_120000/public/docs/sub");
         fs::create_dir_all(&recycled).unwrap();
         fs::write(recycled.join("a.txt"), b"first").unwrap();
         fs::write(recycled.join("Copy #1 of a.txt"), b"second").unwrap();
@@ -477,11 +477,21 @@ mod tests {
             trash::restore(&state, &rows[0].id).await.unwrap(),
             "docs/sub/a.txt"
         );
-        assert!(share.join("docs/sub/a.txt").is_file());
+        assert!(share.join("public/docs/sub/a.txt").is_file());
         assert_eq!(
             trash::restore(&state, &rows[1].id).await.unwrap_err().code,
             "exists"
         );
+
+        // A file right below `public/` is as ordinary as any other.
+        let recycled = share.join(RECYCLE).join("20261222_120001/public");
+        fs::create_dir_all(&recycled).unwrap();
+        fs::write(recycled.join("top.txt"), b"top").unwrap();
+        assert_eq!(import_deleted(&state, Duration::ZERO).await.unwrap(), 1);
+        let rows = trash::ready_rows(&state).await.unwrap();
+        let row = rows.iter().find(|r| r.original_path == "top.txt").unwrap();
+        assert_eq!(trash::restore(&state, &row.id).await.unwrap(), "top.txt");
+        assert!(share.join("public/top.txt").is_file());
         state.pool.close().await;
     }
 }

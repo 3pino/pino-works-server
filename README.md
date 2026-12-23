@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.9
+最終更新: v0.3.13
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -13,6 +13,22 @@
 - 今は、アプリごとに DB・データ・ユーザーが別々。ユーザーの共通化は未実装。
 - サーバー全体の死活: `GET /api/health`（認証なし。版と、各アプリの DB の応答）。
 - ログインは Tailscale のアカウントで自動（接続元の IP を tailscaled の whois に問い合わせる）。
+
+## Pinohub Share
+
+サーバー機の共有フォルダ。`smb://<ホスト>/pinohub-share/`（Windows は `\\<ホスト>\pinohub-share`）で開く。
+
+| フォルダ | 中身 | SMB |
+| --- | --- | --- |
+| `public/` | 利用者のファイル | 読み書き |
+| `disnans-attachments/` | Disnans の添付 | 読み取りのみ |
+| `.trash/` | ゴミ箱 | 見えない |
+
+- 直下には、フォルダもファイルも作れない。
+- Disnans の「ファイル」は、`public/` の中身と添付（`attachments`）を表示する。
+- `public/` で削除したファイルは、Disnans のゴミ箱に入る。
+
+設定は [crates/disnans/README.md](crates/disnans/README.md) と [CONTRIBUTING.md](CONTRIBUTING.md#smb-で公開する)。
 
 ## 動かす（管理者）
 

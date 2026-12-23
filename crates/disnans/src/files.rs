@@ -55,7 +55,7 @@ pub(crate) async fn mapped_body(
         .strip_prefix("attachments/")
         .filter(|name| crate::webdav::names::valid_name(name))
         .ok_or_else(|| crate::error::AppError::internal("Invalid attachment path in database"))?;
-    let dir = state.config.shared_dir().join("attachments");
+    let dir = state.config.attachments_dir();
     let path = dir.join(name);
     if !tokio::fs::symlink_metadata(&dir)
         .await

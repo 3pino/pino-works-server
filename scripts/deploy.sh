@@ -48,7 +48,7 @@ if [[ $CHECK_SAMBA == 1 ]]; then
   fi
   samba=$(cd "$(dirname "$0")/../samba" && pwd)
   stage=$(ssh "$HOST" 'umask 077; mktemp -d "$HOME/.local/state/disnans-samba.XXXXXXXX"')
-  scp -- "$samba/disnans.conf" "$samba/storage-ready.sh" "$samba/check-config.sh" \
+  scp -- "$samba/pinohub-share.conf" "$samba/storage-ready.sh" "$samba/check-config.sh" \
     "$samba/rehearse-access.sh" "$samba/install.sh" "$HOST:$stage/"
   ssh "$HOST" bash "$stage/check-config.sh"
   printf 'Staged for inspection: %s:%s\n' "$HOST" "$stage"

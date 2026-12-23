@@ -92,8 +92,8 @@ impl SharedStorage {
         if !self.check_marker(root.path()) {
             return Err(unavailable());
         }
-        let bodies =
-            PinnedDirectory::open(&root.path().join("attachments")).map_err(|_| unavailable())?;
+        let bodies = PinnedDirectory::open(&root.path().join(crate::config::ATTACHMENTS_STORE))
+            .map_err(|_| unavailable())?;
         Ok((root, bodies))
     }
 

@@ -265,7 +265,8 @@ pub(crate) mod tests {
         let data_dir = root.join("data");
         let share = root.join("share");
         fs::create_dir(&data_dir).unwrap();
-        fs::create_dir_all(share.join("attachments")).unwrap();
+        fs::create_dir_all(share.join("disnans-attachments")).unwrap();
+        fs::create_dir(share.join("public")).unwrap();
         fs::create_dir(share.join(crate::trash::NAMESPACE)).unwrap();
         fs::write(share.join(crate::shared_storage::MARKER), "disk-test\n").unwrap();
         fs::write(data_dir.join(crate::attachment_stage::MANIFEST), "[]").unwrap();
@@ -315,7 +316,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let private = files::file_path(&state.config, &row.id);
-        let published = share.join("attachments/新規.txt");
+        let published = share.join("disnans-attachments/新規.txt");
         let marker = share.join(crate::shared_storage::MARKER);
         assert!(private.is_file());
         assert!(!published.exists());
@@ -394,7 +395,7 @@ pub(crate) mod tests {
         .await
         .unwrap();
         let location = files::read_path(&state, &row.id).await.unwrap();
-        assert_eq!(location, share.join("attachments/note.txt"));
+        assert_eq!(location, share.join("disnans-attachments/note.txt"));
         assert_eq!(fs::read(location).unwrap(), b"library");
         assert!(!files::file_path(&state.config, &row.id).exists());
         state.pool.close().await;
