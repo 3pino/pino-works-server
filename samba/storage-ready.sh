@@ -9,6 +9,9 @@ marker=$root/.pino-shared-id
 
 [ -d "$root" ] && [ ! -L "$root" ] || exit 1
 [ -d "$root/attachments" ] && [ ! -L "$root/attachments" ] || exit 1
+# Samba deletes for good when it cannot move a file into the recycle folder.
+recycle=$root/.disnans-recycle
+[ -d "$recycle" ] && [ ! -L "$recycle" ] && [ -w "$recycle" ] && [ -x "$recycle" ] || exit 1
 [ -f "$marker" ] && [ ! -L "$marker" ] || exit 1
 [ "$(/usr/bin/findmnt -rn --mountpoint "$mnt" -o FSTYPE,UUID)" = "ext4 $uuid" ] || exit 1
 [ "$(/usr/bin/findmnt -rn --target "$root" -o TARGET)" = "$mnt" ] || exit 1

@@ -11,7 +11,9 @@ get() {
 }
 [[ $(get 'path') == /media/sanpino/ssd_share01/disnans ]]
 [[ $(get 'available') == Yes ]]
-[[ $(get 'read only') == Yes ]]
+[[ $(get 'read only') == No ]]
+[[ $(get 'vfs objects') == 'recycle streams_xattr' ]]
+[[ $(get 'recycle:repository') == '.disnans-recycle/%t' ]]
 [[ $(get 'guest ok') == No ]]
 [[ $(get 'valid users') == sanpino ]]
 [[ $(get 'force user') == disnans-smb ]]

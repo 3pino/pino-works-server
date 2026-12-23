@@ -95,6 +95,7 @@ fn generations_dir(config: &Config) -> PathBuf {
 /// One complete `data/` + `share/` copy under `backup/generations/<time>`. The write lock stops
 /// Disnans' own writers; a file changed by another writer makes the copy fail and be retried.
 async fn run_external(state: &SharedState) -> Result<String, String> {
+    crate::smb::import_before_backup(state).await;
     let _guard = state.write_lock().await;
     let root = generations_dir(&state.config);
     std::fs::create_dir_all(&root).map_err(|e| format!("Cannot create the backup folder: {e}"))?;

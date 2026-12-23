@@ -32,6 +32,7 @@ pub mod routes;
 pub mod sessions;
 pub mod share_stage;
 pub mod shared_storage;
+mod smb;
 pub mod state;
 pub mod store;
 #[cfg(feature = "test-support")]
@@ -175,6 +176,9 @@ pub async fn build_with_push(
     calls::spawn_sweep_task(state.clone());
     if state.config.external_share() {
         spawn_attachment_retry(state.clone());
+        if let Some(group) = state.config.smb_group.clone() {
+            smb::spawn(state.clone(), group);
+        }
     } else {
         files::spawn_pdf_thumb_backfill(state.clone());
     }

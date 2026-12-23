@@ -50,6 +50,7 @@ impl DevServer {
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage: None,
             shared_mode: crate::config::SharedMode::Legacy,
+            smb_group: None,
         };
         let (app, state) = crate::build_with_push(config, None, push).await.unwrap();
         let server = Listening::start(app).await;

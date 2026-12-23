@@ -1,5 +1,6 @@
 #!/bin/bash
-# Publish the read-only [disnans] share on cucum-ubu24. Run as root from the staged folder.
+# Publish the [disnans] share on cucum-ubu24. Run as root from the staged folder. The server
+# must be running with DISNANS_SMB_GROUP, which prepares the folder for deletions.
 # Run it again to apply a changed fragment. Existing shares and passwords are not changed.
 set -euo pipefail
 umask 022
@@ -29,8 +30,10 @@ trap 'rm -f -- "$new"' EXIT
 cp -- "$conf" "$new"
 grep -qxF "$include" "$new" || printf '\n%s\n' "$include" >>"$new"
 testparm -s "$new" >/dev/null 2>&1 || { echo 'testparm rejected the new configuration' >&2; exit 1; }
-[[ $(testparm -s --section-name=disnans --parameter-name='read only' "$new" 2>/dev/null) == Yes ]]
+[[ $(testparm -s --section-name=disnans --parameter-name='vfs objects' "$new" 2>/dev/null) == 'recycle streams_xattr' ]]
 [[ -e $conf.before-disnans ]] || cp -p -- "$conf" "$conf.before-disnans"
 install -o root -g root -m 0644 "$new" "$conf"
 systemctl reload smbd
-printf 'Published [disnans] (read only)\n'
+# Connected clients keep the old settings until they reconnect.
+smbcontrol smbd close-share disnans
+printf 'Published [disnans]\n'

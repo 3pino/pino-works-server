@@ -26,7 +26,7 @@ pub async fn cutover(data: &Path, generation: &Path) -> Result<usize, CutoverErr
     run(data, generation, &storage).await
 }
 
-async fn run(
+pub(crate) async fn run(
     data: &Path,
     generation: &Path,
     storage: &SharedStorage,
@@ -192,6 +192,7 @@ mod tests {
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
             shared_storage: storage.clone(),
             shared_mode: SharedMode::Legacy,
+            smb_group: None,
         };
         let external = Config {
             shared_mode: SharedMode::External,
