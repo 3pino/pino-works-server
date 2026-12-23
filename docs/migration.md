@@ -49,6 +49,8 @@ Disnans v0.2.89・Offsave v0.3.12 から、アプリが起動のときに、保�
 ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | grep "legacy address still in use"'
 ```
 
+8100 番の `/disnans/dav/` を使った人も、同じ頻度で `WebDAV still in use` と残る。
+
 1. `scripts/deploy.sh` の service の `Environment=` から `PINO_LEGACY_*` を外す。同じスクリプトの最後にある、8080 の応答の確認も外す
 2. 配置し直す（`scripts/deploy.sh`）
 3. Tailscale Serve の `/dav` を統合に向ける
