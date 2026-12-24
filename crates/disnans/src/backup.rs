@@ -80,7 +80,7 @@ pub async fn run(state: &SharedState) -> Result<String, String> {
     .await
     .map_err(|e| format!("バックアップが止まりました: {e}"))??;
 
-    prune(&dir, KEEP).map_err(|e| format!("古いバックアップを消せません: {e}"))?;
+    prune(&dir, KEEP).map_err(|e| format!("古いバックアップを削除できません: {e}"))?;
     tracing::info!(backup = %ts, "バックアップを作りました（DB・共有フォルダ・添付・アバター・プラグイン）");
     Ok(ts)
 }

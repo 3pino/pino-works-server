@@ -512,7 +512,7 @@ async fn remove_dir(path: &Path) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => tracing::warn!(
-            "ディレクトリを消せませんでした（{}）: {err}",
+            "ディレクトリを削除できませんでした（{}）: {err}",
             path.display()
         ),
     }

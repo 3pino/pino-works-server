@@ -446,11 +446,11 @@ pub async fn discard(state: &SharedState, user_id: &str, id: &str) -> AppResult<
             .filter(|r| r.deleted_at.is_none())
             .ok_or_else(not_found)?;
         if current.uploader_id != user_id {
-            return Err(AppError::forbidden("他の人のファイルは消せません"));
+            return Err(AppError::forbidden("他の人のファイルは削除できません"));
         }
         if current.message_id.is_some() || current.library {
             return Err(AppError::forbidden(
-                "投稿済み・ライブラリの添付は、ここからは消せません",
+                "投稿済み・ライブラリの添付は、ここからは削除できません",
             ));
         }
         let mut tx = state.pool.begin().await?;
@@ -458,7 +458,7 @@ pub async fn discard(state: &SharedState, user_id: &str, id: &str) -> AppResult<
             .await?
             .is_some()
         {
-            return Err(AppError::forbidden("本文から参照されているため消せません"));
+            return Err(AppError::forbidden("本文から参照されているため削除できません"));
         }
         store::purge(&mut tx, id).await?;
         tx.commit().await?;
