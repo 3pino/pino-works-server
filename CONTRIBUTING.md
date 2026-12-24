@@ -33,6 +33,8 @@ curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/offsave/api/me
 
 ## 確かめる
 
+一度だけ `git config core.hooksPath .githooks` を実行すると、`git push` の前に、CI の検査（Rust の clippy・試験を含む）が動き、失敗すると push が止まる（3pino/works の docs/conventions.md の「push の前の検査」）。
+
 ```sh
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -99,7 +101,7 @@ pino-works-server backup-disnans-shared /path/to/disnans-data /path/to/new-gener
 版は `Cargo.toml`（`[workspace.package]`）だけが持つ（[scripts/version-files.txt](scripts/version-files.txt)）。アプリの版とは別。
 
 ```sh
-npx --yes -p github:3pino/works#v0.24.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
+npx --yes -p github:3pino/works#v0.25.0 release-version bump 0.1.1   # Cargo.toml と Cargo.lock を上げる
 git commit -am "v0.1.1" && git push
 git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここから release.yml が動く
 ```

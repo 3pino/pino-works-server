@@ -1,0 +1,10 @@
+#!/bin/sh
+# 3pino Works の共通の pre-push フック（works の hooks/pre-push の写し）。
+# push する前に、CI の検査のうちコンパイルの要らないものと Rust の clippy・試験を動かし（check-push）、失敗したら push を止める。
+# 使い方: このファイルをアプリの .githooks/pre-push に置き、一度だけ `git config core.hooksPath .githooks` を実行する。
+# works のタグは check-pins が最新に保つ。
+#
+# git は GIT_DIR などでリポジトリの場所を渡す。npx が works を git で取得するときにこれを引き継ぐと、
+# このリポジトリを書き換えるため、渡さない。
+unset $(git rev-parse --local-env-vars)
+exec npx --yes -p github:3pino/works#v0.25.0 check-push --hook "$@"
