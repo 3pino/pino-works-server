@@ -90,7 +90,7 @@ pino-works-server backup-disnans-shared /path/to/disnans-data /path/to/new-gener
 
 `scripts/deploy.sh --check-disnans-smb` で、共有の設定を実機の別フォルダに置き、`testparm` で確認します。稼働中の Samba には反映しません。
 
-公開するには、先にサービスの設定（`disnans-share.conf`）に `DISNANS_SMB_GROUP=disnans-smb` を足してサーバーを再起動します。その後、表示されたフォルダの `install.sh` を実機で管理者として実行します。やめるときは、`/etc/samba/smb.conf` から `include = /etc/samba/pino-disnans.conf` の行を消して `systemctl reload smbd` を実行します。
+公開するには、先にサービスの設定（`disnans-share.conf`）に `DISNANS_SMB_GROUP=disnans-smb` を足してサーバーを再起動します。その後、表示されたフォルダの `install.sh` を実機で管理者として実行します。Samba 専用のアカウント `pinohub`（パスワードも `pinohub`）を作ります。他の共有に `valid users` が無いと止まります。やめるときは、`/etc/samba/smb.conf` から `include = /etc/samba/pino-disnans.conf` の行を消して `systemctl reload smbd` を実行します。
 
 実機で `rehearse-access.sh` を管理者として実行すると、専用の Unix ユーザーを作り、外付け SSD 上の一時フォルダで権限を試します。既存の共有や Samba の設定は変えません。
 
