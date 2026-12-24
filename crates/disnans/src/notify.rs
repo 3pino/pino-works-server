@@ -102,7 +102,7 @@ pub trait Notifier: Send + Sync {
     /// 接続し直したユーザーに再送する、直近の通知（古い順）。既読かどうかは呼び出し側で確認する。
     fn recent(&self, user_id: &str) -> Vec<Notification>;
 
-    /// 1人のユーザーの既読の位置が進んだ（表示中の通知を消すため、push で知らせる。WebSocket には別に流れる）。
+    /// 1人のユーザーの既読の位置が進んだ（表示中の通知を消すため、push で送る。WebSocket には別に流れる）。
     fn read(&self, _user_id: &str, _last_read_id: &str) {}
 }
 

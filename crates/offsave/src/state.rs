@@ -17,7 +17,7 @@ pub struct AppState {
     pub hub: Hub,
     /// Who sent a request (dev mode, or the host's `Identify`).
     pub auth: Auth,
-    /// 監視が外れたが、まだ友達に知らせていない（猶予中の）デバイス。
+    /// 監視が外れたが、まだ友達に通知していない（猶予中の）デバイス。
     pub pending_loss: Mutex<HashSet<String>>,
     /// pinohub の push（ホストがつなぐ）。無ければ WebSocket だけで送る。
     pub push: Option<Arc<dyn PushSink>>,

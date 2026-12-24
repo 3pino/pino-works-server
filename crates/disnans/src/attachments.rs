@@ -3,7 +3,7 @@
 //! DB の行と、ファイル（`data/files/<ID>` と `<ID>.thumb`）をそろえて変える。
 //! 書き込みは `AppState::write_lock` の中で行う（別名の一意性を守るため）。
 //! 中身の差し替えは、必ず一時ファイルに書いてから rename する（バックアップのハードリンクを守るため）。
-//! 変更は `files.changed`（`attachments/<別名>`）で知らせる。
+//! 変更は `files.changed`（`attachments/<別名>`）で通知する。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

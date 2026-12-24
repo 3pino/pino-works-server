@@ -93,7 +93,7 @@ async fn update_settings(
         body.week_start,
     )
     .await?;
-    // 週の始まりは、表示だけの設定（制限に関係しない）なので、友達には知らせない
+    // 週の始まりは、表示だけの設定（制限に関係しない）なので、友達には通知しない
     if before.timezone != body.timezone || before.day_boundary_min != body.day_boundary_min {
         emit(
             &state,

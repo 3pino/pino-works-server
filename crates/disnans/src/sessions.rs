@@ -151,7 +151,7 @@ pub fn close(state: &AppState, conn: ConnId, session_id: &str) {
 
 /// セッションに紐づかない、プラグインの一時的なイベントを、送信した接続以外の全員に中継する（保存しない）。
 ///
-/// 通話のシグナリングや在室の知らせなど、「いま接続している人」だけに届けばよいものに使う。
+/// 通話のシグナリングや在室の通知など、「いま接続している人」だけに届けばよいものに使う。
 pub fn emit_plugin(
     state: &AppState,
     actor: &Actor<'_>,

@@ -168,7 +168,7 @@ pub(crate) async fn handle(
             if prev.state != "new" {
                 let before = prev.flags();
                 if before.protected() && !flags.protected() {
-                    // アプリの更新や再起動で、一瞬だけ外れることがある。少し待って、まだ外れているときだけ知らせる
+                    // アプリの更新や再起動で、一瞬だけ外れることがある。少し待って、まだ外れているときのみ通知する
                     state
                         .pending_loss
                         .lock()
@@ -176,7 +176,7 @@ pub(crate) async fn handle(
                         .insert(device_id.to_owned());
                     spawn_loss_check(state.clone(), user.id.clone(), device_id.to_owned(), before);
                 } else if !before.protected() && flags.protected() {
-                    // 猶予のうちに戻った（「無効」をまだ知らせていない）ときは、どちらも知らせない
+                    // 猶予のうちに戻った（「無効」が未通知の）ときは、どちらも通知しない
                     let quiet = state.pending_loss.lock().unwrap().remove(device_id);
                     if !quiet {
                         emit(
@@ -342,7 +342,7 @@ pub(crate) async fn handle(
     }
 }
 
-/// 監視が外れているのが猶予（`protection_grace_ms`）を超えて続いていたら、友達に知らせる。
+/// 監視が外れているのが猶予（`protection_grace_ms`）を超えて続いていたら、友達に通知する。
 fn spawn_loss_check(state: SharedState, user_id: String, device_id: String, before: DeviceFlags) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(

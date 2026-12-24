@@ -30,7 +30,7 @@ pub trait PushSink: Send + Sync {
     ) -> PushFuture;
 }
 
-/// イベントを push で保持する時間（3pino Works の決まり: offsave の知らせは 1 日）。
+/// イベントを push で保持する時間（3pino Works の決まり: offsave の通知は 1 日）。
 pub const EVENT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// イベントを push に載せる形。`event` は WebSocket の `ServerMsg::Event` と同じ。

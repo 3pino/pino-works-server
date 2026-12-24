@@ -77,7 +77,7 @@ async fn run(state: SharedState, user: User, ip: IpAddr, socket: WebSocket) {
         users,
     };
     let (conn, mut queue) = state.hub.register(&user.id, ip, &hello);
-    // 通話中なら、いまの参加者を知らせる
+    // 通話中なら、いまの参加者を送る
     if let Some(call) = state.calls.state_for_new_conn() {
         state.hub.send_to_conn(conn, &call);
     }
