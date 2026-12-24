@@ -30,7 +30,7 @@
 
 - 直下には、フォルダもファイルも作れない。
 - Disnans の「ファイル」は、`public/` の中身と添付（`attachments`）を表示する。
-- `public/` で削除したファイルは、Disnans のゴミ箱に入る。
+- `public/` で削除したファイルは、Pinohub Share のゴミ箱に入る。戻すときは、Disnans の「ファイル」のゴミ箱を開く。
 
 設定は [crates/disnans/README.md](crates/disnans/README.md) と [CONTRIBUTING.md](CONTRIBUTING.md#smb-で公開する)。
 
