@@ -318,9 +318,13 @@ mod watch {
                 .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE),
         )
         .map_err(|e| e.to_string())?;
+        // Only what Samba writes. The share root may also hold the databases, which change all the
+        // time and would hold off the periodic import.
         // Without a watch (too many folders), deletions are still imported every `TICK`.
-        if let Err(e) = watcher.watch(&share, RecursiveMode::Recursive) {
-            tracing::warn!("Changes made over SMB are not announced: {e}");
+        for folder in [PUBLIC_DIR, RECYCLE] {
+            if let Err(e) = watcher.watch(&share.join(folder), RecursiveMode::Recursive) {
+                tracing::warn!("Changes made over SMB are not announced: {e}");
+            }
         }
         // What was deleted while nothing was watching, once even the latest of it is settled.
         tokio::time::sleep(SETTLE).await;
