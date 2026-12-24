@@ -124,6 +124,16 @@ pub async fn set_state(pool: &SqlitePool, id: &str, state: &str) -> Result<(), s
     Ok(())
 }
 
+/// 電源を切った。`last_seen` は切った時刻になる。一度も連絡していないデバイスは変えない。
+pub async fn power_off(pool: &SqlitePool, id: &str, now: Ms) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE devices SET state = 'off', last_seen = ?, foreground = NULL WHERE id = ? AND state != 'new'")
+        .bind(now)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// 削除の印を付ける（利用の記録は残す）。
 pub async fn remove(pool: &SqlitePool, id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE devices SET removed_at = ?, state = 'offline' WHERE id = ?")

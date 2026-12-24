@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use offsave_core::intervals::Segment;
 use offsave_core::protocol::{
     DeviceFlags, DeviceMsg, Event, EventKind, Friend, FriendState, KeyLabel, Policy, ServerMsg,
     UserStatus,
@@ -520,6 +521,104 @@ async fn silent_device_is_reported_then_recovers() {
     phone.heartbeat(protected()).await;
     let events: Vec<Event> = serde_json::from_value(bob.get("/events").await.1).unwrap();
     assert!(events.iter().any(|e| e.kind == EventKind::DeviceOnline));
+}
+
+/// 新しいアプリが足す項目（`off_at`・`uptime_ms`）を付けたハートビート。起動した直後のもの。
+async fn heartbeat_after_boot(phone: &mut Device, off_at: i64) {
+    let mut msg = serde_json::to_value(DeviceMsg::Heartbeat {
+        flags: protected(),
+        foreground: None,
+        app_version: "0.1.0".into(),
+        last_event_id: None,
+    })
+    .unwrap();
+    msg["off_at"] = json!(off_at);
+    msg["uptime_ms"] = json!(0);
+    phone.ws.send(Message::Text(msg.to_string().into())).await.unwrap();
+    while !matches!(phone.recv().await, ServerMsg::Policy(_)) {}
+}
+
+/// alice についての、接続の状態のイベント（新しい順）。
+async fn connection_events(viewer: &Client<'_>) -> Vec<(EventKind, String)> {
+    let events: Vec<Event> = serde_json::from_value(viewer.get("/events").await.1).unwrap();
+    events
+        .into_iter()
+        .filter(|e| matches!(e.kind, EventKind::DeviceOffline | EventKind::DeviceOnline))
+        .map(|e| (e.kind, e.message))
+        .collect()
+}
+
+#[tokio::test]
+async fn power_off_is_shown_without_a_notification() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (a_id, _) = make_friends(&alice, &bob).await;
+    let mut phone = alice.device("phone").await;
+    phone.heartbeat(protected()).await;
+
+    let off_at = now_ms();
+    let bye = json!({ "type": "bye", "reason": "shutdown" });
+    phone.ws.send(Message::Text(bye.to_string().into())).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    watchdog::tick(&s.state, now_ms() + 1_000_000).await.unwrap();
+    assert_eq!(bob.status(&a_id).await.devices[0].state, "off");
+    assert!(connection_events(&bob).await.is_empty());
+
+    // 起動して戻っても、知らせない
+    heartbeat_after_boot(&mut phone, off_at).await;
+    assert_eq!(bob.status(&a_id).await.devices[0].state, "online");
+    assert!(connection_events(&bob).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_power_off_learned_later_replaces_the_no_contact_record() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    make_friends(&alice, &bob).await;
+    let mut phone = alice.device("phone").await;
+    phone.heartbeat(protected()).await;
+
+    // 圏外で切ったので `bye` は届かず、「連絡なし」になる
+    let off_at = now_ms();
+    watchdog::tick(&s.state, now_ms() + 240_000).await.unwrap();
+    assert_eq!(connection_events(&bob).await[0].0, EventKind::DeviceOffline);
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    heartbeat_after_boot(&mut phone, off_at).await;
+    let events = connection_events(&bob).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].0, EventKind::DeviceOnline);
+    assert!(events[0].1.contains("電源オフでした"), "{events:?}");
+}
+
+#[tokio::test]
+async fn usage_during_a_claimed_power_off_is_reported() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    make_friends(&alice, &bob).await;
+    let mut phone = alice.device("phone").await;
+    phone.heartbeat(protected()).await;
+
+    let hour_ago = now_ms() - 3_600_000;
+    sqlx::query("UPDATE devices SET last_seen = ? WHERE id = ?")
+        .bind(hour_ago)
+        .bind(&phone.id)
+        .execute(&s.state.pool)
+        .await
+        .unwrap();
+    phone
+        .send(&DeviceMsg::Usage {
+            segments: vec![Segment {
+                key: "android:com.example.game".into(),
+                start: hour_ago + 600_000,
+                end: hour_ago + 1_200_000,
+            }],
+            labels: vec![],
+        })
+        .await;
+    heartbeat_after_boot(&mut phone, hour_ago).await;
+    let events = connection_events(&bob).await;
+    assert!(events.iter().any(|(_, m)| m.contains("使用の記録があります")), "{events:?}");
 }
 
 #[tokio::test]

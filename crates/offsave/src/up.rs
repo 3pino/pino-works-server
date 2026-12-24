@@ -27,6 +27,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::db::now_ms;
+use crate::power::Extra;
 use crate::service::build_policy;
 use crate::state::SharedState;
 use crate::store::{devices, users};
@@ -39,7 +40,8 @@ const ROUTE_FRESH: Duration = Duration::from_secs(10 * 60);
 #[derive(Debug, Deserialize)]
 struct Up {
     token: String,
-    msg: DeviceMsg,
+    /// `DeviceMsg`。型に無い項目（[`Extra`]）も読むので、JSON のまま受ける
+    msg: Value,
 }
 
 /// 最後に pinohub 経由で届いた、offsave のデバイスごとの道。
@@ -144,7 +146,12 @@ async fn answer(state: &SharedState, login_name: &str, pinohub_device: &str, up:
         return error("このデバイスは別のユーザーのものです");
     }
 
-    let bye = matches!(up.msg, DeviceMsg::Bye);
+    let extra = Extra::deserialize(&up.msg).unwrap_or_default();
+    let msg = match DeviceMsg::deserialize(&up.msg) {
+        Ok(m) => m,
+        Err(e) => return error(format!("メッセージを読めません: {e}")),
+    };
+    let bye = matches!(msg, DeviceMsg::Bye);
     if bye {
         state.up_routes.forget(&device.id);
     } else {
@@ -161,7 +168,7 @@ async fn answer(state: &SharedState, login_name: &str, pinohub_device: &str, up:
 
     // 友達のイベントは push で届いているので、追いつきは要らない
     let mut catchup_done = true;
-    match crate::ws::handle(state, &user, &device.id, up.msg, &mut catchup_done).await {
+    match crate::ws::handle(state, &user, &device.id, msg, extra, &mut catchup_done).await {
         Ok(msgs) => msgs.iter().map(to_value).collect(),
         Err(e) => error(e.message),
     }
