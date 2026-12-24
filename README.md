@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.14
+最終更新: v0.3.15
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
