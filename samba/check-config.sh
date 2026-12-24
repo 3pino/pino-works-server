@@ -22,7 +22,7 @@ get() {
 # The password is well known, so only these addresses may connect.
 [[ $(get 'hosts allow') == '127.0.0.1 ::1 100.64.0.0/10 fd7a:115c:a1e0::/48 192.168.0.0/16 172.16.0.0/12 fe80::/10' ]]
 [[ $(get 'hosts deny') == ALL ]]
-[[ $(get 'veto files') == '/.trash/.pino-shared-id/.disnans-*/' ]]
+[[ $(get 'veto files') == '/.pino-data/.trash/.pino-shared-id/.disnans-*/' ]]
 [[ $(get 'preexec') == /usr/local/libexec/pino-disnans-storage-ready ]]
 [[ $(get 'preexec close') == Yes ]]
 testparm -s "$conf" >/dev/null

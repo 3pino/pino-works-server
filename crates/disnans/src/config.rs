@@ -9,6 +9,8 @@ use crate::shared_storage::{SharedStorage, StorageStatus};
 pub const PUBLIC_DIR: &str = "public";
 /// Pinohub Share の、Disnans の添付の本体を置くフォルダ。
 pub const ATTACHMENTS_STORE: &str = "disnans-attachments";
+/// The only place inside the share where the host's data (`PINO_DATA_DIR`) may be. SMB hides it.
+pub const APP_DATA_DIR: &str = ".pino-data";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SharedMode {
