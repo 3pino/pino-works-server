@@ -1563,8 +1563,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.18"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.18#6fa3814f94cd685071651dfb1085f2fef8b3119b"
+version = "0.3.19"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.19#af721f53fbe4d4487a6a703efb5294a2f29f9a28"
 dependencies = [
  "serde",
  "serde_json",
