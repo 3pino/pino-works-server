@@ -19,7 +19,8 @@
 サーバー機の共有フォルダ。`smb://<ホスト>/pinohub-share/`（Windows は `\\<ホスト>\pinohub-share`）で開く。
 
 - ユーザー名とパスワードは、どちらも `pinohub`。
-- Tailscale と LAN（`192.168.x.x`・`172.16`〜`31.x.x`）から接続できる。接続できる人は、誰でも読み書きできる。
+- Tailscale と LAN（`192.168.x.x`・`172.16`〜`31.x.x`）から接続できる。445 番を許可した相手を含め、接続できる人は誰でも `public/` を読み書き・削除できる。
+- サーバー機の他の Samba の共有も同じ 445 番で届くので、それぞれに `valid users` とパスワードを設定する。
 
 | フォルダ | 中身 | SMB |
 | --- | --- | --- |
@@ -39,6 +40,7 @@
 必要なもの: Tailscale。PDF のサムネイルを作るなら poppler-utils（`pdftoppm`。詳しくは [crates/disnans/README.md](crates/disnans/README.md)）。本番は [scripts/deploy.sh](scripts/deploy.sh) で、リリースのバイナリを systemd のユーザーサービスとして入れる。
 
 1. サーバー機で Tailscale を動かし、参加者にノード共有する（これが招待になる）
+   - アクセスルールで接続先を制限している場合は、共有した人に `8100`（アプリ。`PINO_BIND` のポート）と `445`（Pinohub Share）を許可する
 2. Tailscale の IP で待ち受けて起動する
 
    ```sh
@@ -93,6 +95,7 @@ journalctl --user -u pino-works-server --since "2026-12-10 18:00" | grep -E "WAR
 ```
 
 - 応答がない → 経路（Tailscale）か、サーバーが止まっている
+- アプリは使えるが、Pinohub Share が開けない → アクセスルールに 445 番が無い
 - `ok: false` / `503` → `apps` の `false` のアプリの DB の問題
 - アプリごとの詳しい見方は、各アプリの README
 
