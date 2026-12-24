@@ -2,7 +2,7 @@
 //!
 //! - 電源を切るとき: `{"type":"bye","reason":"shutdown"}`。デバイスを `off`（電源オフ）にする。通知はしない
 //! - 次の起動のあと: ハートビートの `off_at`（電源を切った時刻）と `uptime_ms`（起動してからの時間）。圏外などで
-//!   `bye` が届かなかった分も、ここで分かる。「連絡がありません」を知らせていたら、記録を直す
+//!   `bye` が届かなかった分も、ここで分かる。「連絡がありません」を通知していたら、記録を直す
 //!
 //! どちらもデバイスの自己申告。確認するのは、その間の利用の記録が無いことのみ。
 //!
@@ -46,7 +46,7 @@ fn off_period(prev: &DeviceRow, extra: &Extra, now: Ms) -> Option<(Ms, Ms)> {
     (off_at >= prev.last_seen - SLACK && off_at <= booted + SLACK).then(|| (off_at.min(booted), booted))
 }
 
-/// ハートビートを受けたときの、接続の状態の知らせと、記録の直し。
+/// ハートビートを受けたときの、接続の状態の通知と、記録の直し。
 pub(crate) async fn on_heartbeat(
     state: &AppState,
     prev: &DeviceRow,
@@ -75,7 +75,7 @@ pub(crate) async fn on_heartbeat(
     Ok(())
 }
 
-/// 電源を切るという知らせ。
+/// 電源を切るという通知。
 pub(crate) async fn shutdown(state: &AppState, device_id: &str, now: Ms) -> AppResult<()> {
     devices::power_off(&state.pool, device_id, now).await?;
     Ok(())

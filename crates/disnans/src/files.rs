@@ -215,7 +215,7 @@ pub async fn remove_stored(config: &Config, ids: &[String]) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => {
-                    tracing::warn!("ファイルを消せませんでした（{}）: {err}", path.display())
+                    tracing::warn!("ファイルを削除できませんでした（{}）: {err}", path.display())
                 }
             }
         }

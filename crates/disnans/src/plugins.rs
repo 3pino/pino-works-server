@@ -2,7 +2,7 @@
 //!
 //! ファイルは `<data_dir>/plugins/<id>/` に置く。サーバーはプラグインのコードを実行せず、
 //! 保存して配るだけ。配布・更新・削除のたびに `plugin.updated` / `plugin.removed` を配信する
-//! （チャットにお知らせは流さない）。
+//! （チャットに通知は流さない）。
 //!
 //! 配布の範囲は「みんな」（public）か「自分だけ」（private）。自分だけのものは持ち主にだけ見え、
 //! イベントも持ち主の接続にだけ送る。ID はプラグインとテーマ、みんなのものと自分だけのものを通して一意。
@@ -512,7 +512,7 @@ async fn remove_dir(path: &Path) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => tracing::warn!(
-            "ディレクトリを消せませんでした（{}）: {err}",
+            "ディレクトリを削除できませんでした（{}）: {err}",
             path.display()
         ),
     }

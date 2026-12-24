@@ -238,7 +238,7 @@ async fn ready_row(state: &SharedState, id: &str) -> AppResult<Row> {
         READY => Ok(row),
         BROKEN => Err(conflict(
             "trash_broken",
-            "中身が合わないため、ここからは操作できません（ログを確認してください）",
+            "内容が一致しないため、ここからは操作できません（ログを確認してください）",
         )),
         _ => Err(conflict(
             "trash_busy",
@@ -552,7 +552,7 @@ async fn restore_attachment(state: &SharedState, row: Row) -> AppResult<String> 
         {
             return Err(conflict(
                 "trash_broken",
-                "中身が合わないため、ここからは操作できません",
+                "内容が一致しないため、ここからは操作できません",
             ));
         }
         set_state(&state.pool, &row.id, RESTORING).await?;
@@ -702,7 +702,7 @@ async fn finish_purge(state: &SharedState, row: &Row) -> AppResult<()> {
             if is_dir {
                 crate::webdav::fs::remove_tree_blocking(item)
                     .await
-                    .map_err(|_| AppError::internal("ゴミ箱の中身を消せません"))?;
+                    .map_err(|_| AppError::internal("ゴミ箱内のファイルを削除できません"))?;
             } else {
                 std::fs::remove_file(&item).map_err(io_app)?;
             }
@@ -752,7 +752,7 @@ async fn reconcile(state: &SharedState) -> sqlx::Result<()> {
     .await?;
     for row in rows {
         if row.state == BROKEN {
-            tracing::error!(trash = %row.id, "ゴミ箱の項目が壊れています（消さずに残しています）");
+            tracing::error!(trash = %row.id, "ゴミ箱の項目が壊れています（削除せずに残しています）");
             continue;
         }
         check_recovery_storage(state).await?;
@@ -1031,7 +1031,7 @@ pub async fn namespace_active(state: &SharedState) -> bool {
     if conflict {
         if !CONFLICT_WARNED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
-                "共有フォルダに実際の `.trash` があるため、仮想のゴミ箱の名前は使いません（中身はそのまま）"
+                "共有フォルダに実際の `.trash` があるため、仮想のゴミ箱の名前は使いません（内容は変更しません）"
             );
         }
     } else {
@@ -1112,7 +1112,7 @@ pub async fn by_alias(state: &SharedState, alias: &str) -> AppResult<Option<Row>
         BROKEN => Err(AppError::new(
             StatusCode::FORBIDDEN,
             "trash_broken",
-            "中身が合わないため、ここからは操作できません",
+            "内容が一致しないため、ここからは操作できません",
         )),
         _ => Err(AppError::new(
             StatusCode::FORBIDDEN,
@@ -1164,7 +1164,7 @@ fn fs_to_app(e: FsError) -> AppError {
     match e {
         FsError::NotFound => AppError::not_found("見つかりません"),
         FsError::Forbidden => AppError::forbidden("この場所は読めません"),
-        _ => AppError::internal("ゴミ箱の中身を読めませんでした"),
+        _ => AppError::internal("ゴミ箱の内容を読めませんでした"),
     }
 }
 

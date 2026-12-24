@@ -125,7 +125,7 @@ async fn remove_file(path: &Path) {
     match tokio::fs::remove_file(path).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => tracing::warn!("ファイルを消せませんでした（{}）: {err}", path.display()),
+        Err(err) => tracing::warn!("ファイルを削除できませんでした（{}）: {err}", path.display()),
     }
 }
 

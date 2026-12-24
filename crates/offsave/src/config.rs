@@ -13,8 +13,8 @@ pub struct Config {
     pub default_timezone: String,
     /// ハートビートがこの時間（ミリ秒）途絶えたら「疑い」にする（`OFFSAVE_SUSPECT_AFTER_SECS`、既定 600 秒）。
     pub suspect_after_ms: i64,
-    /// 監視が外れてから友達に知らせるまでの猶予（ミリ秒、`OFFSAVE_PROTECTION_GRACE_SECS`、既定 15 秒）。
-    /// アプリの更新や再起動で、一瞬外れてすぐ戻るときに、知らせないため。
+    /// 監視が外れてから友達に通知するまでの猶予（ミリ秒、`OFFSAVE_PROTECTION_GRACE_SECS`、既定 15 秒）。
+    /// アプリの更新や再起動で、一瞬外れてすぐ戻るときに、通知しないため。
     pub protection_grace_ms: u64,
     /// 一時解除の長さ（分）。
     pub unlock_minutes: u32,

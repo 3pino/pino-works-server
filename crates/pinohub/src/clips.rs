@@ -358,7 +358,7 @@ pub async fn data(
     let clip = find(&state.pool, &id, &me).await?;
     let file = tokio::fs::File::open(state.config.clips_dir().join(&clip.id))
         .await
-        .map_err(|_| AppError::not_found("中身が見つかりません"))?;
+        .map_err(|_| AppError::not_found("ファイルが見つかりません"))?;
     let mut res = Body::from_stream(ReaderStream::new(file)).into_response();
     let headers = res.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&clip.mime) {
@@ -393,7 +393,7 @@ pub async fn delete(
 ) -> AppResult<StatusCode> {
     let clip = find(&state.pool, &id, &me).await?;
     if clip.from != me.login_name {
-        return Err(AppError::forbidden("消せるのは送った人のみです"));
+        return Err(AppError::forbidden("削除できるのは送った人のみです"));
     }
     remove(&state, &id).await?;
     let message = json!({ "type": "clip_deleted", "id": id });

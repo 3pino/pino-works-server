@@ -27,7 +27,7 @@ const LOSSY_BACKLOG: usize = 32;
 /// 映像と同じ上限だと、映像の 40KB のかけらが続いたときに音声まで捨てられる。
 pub const AUDIO_BACKLOG: usize = QUEUE_SIZE / 2;
 
-/// 間引いてよいものの中でも、小さい通知（画面共有の「共有中」の知らせや問い合わせなど）の大きさの上限（バイト）。
+/// 間引いてよいものの中でも、小さい通知（画面共有の「共有中」の状態や問い合わせなど）の大きさの上限（バイト）。
 /// 映像は 40KB ずつに分けて送り、音声は 1 本が 2KB を超えるので、これより小さいものだけがこの特例を受ける。
 const CONTROL_MAX_BYTES: usize = 1024;
 /// 小さい通知を間引く送信待ちの上限。映像より後まで残すが、キューが満杯になる前に止める（切断はしない）。
@@ -124,7 +124,7 @@ impl Hub {
     /// 指定した接続に送るが、送信待ちが多い接続には送らずに捨てる（切断しない）。
     /// 通話の音声・映像のように、遅れて届くより捨てたほうがよいもの用。
     /// ただし [`CONTROL_MAX_BYTES`] 以下の小さい通知は、送信待ちが [`CONTROL_BACKLOG`] 件までは捨てない
-    /// （捨てると、画面共有の「共有中」の知らせや問い合わせが届かず、相手に見えないため）。
+    /// （捨てると、画面共有の「共有中」の通知や問い合わせが届かず、相手に見えないため）。
     pub fn send_lossy_to_conns(&self, conns: &[ConnId], event: &ServerEvent) {
         self.deliver_with(event, |id, _| conns.contains(&id), true);
     }
@@ -217,7 +217,7 @@ mod tests {
         }
     }
 
-    /// 小さい通知（画面共有の状態の知らせ）
+    /// 小さい通知（画面共有の状態）
     fn small_event() -> ServerEvent {
         ServerEvent::CallEvent {
             peer: "p".into(),
@@ -278,7 +278,7 @@ mod tests {
         for _ in 0..100 {
             hub.send_lossy_to_conns(&[id], &big_event());
         }
-        // そのあとの「共有中」の知らせは、送信待ちが詰まっていても届く
+        // そのあとの「共有中」の通知は、送信待ちが詰まっていても届く
         for _ in 0..10 {
             hub.send_lossy_to_conns(&[id], &small_event());
         }
