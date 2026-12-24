@@ -29,6 +29,21 @@ pub async fn insert_segments(
     tx.commit().await
 }
 
+/// このデバイスに、`[lo, hi)` に重なる利用の記録があるか。
+pub async fn used_between(pool: &SqlitePool, device_id: &str, lo: Ms, hi: Ms) -> Result<bool, sqlx::Error> {
+    if lo >= hi {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM usage_segments WHERE device_id = ? AND \"end\" > ? AND start < ?)",
+    )
+    .bind(device_id)
+    .bind(lo)
+    .bind(hi)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn insert_pages(
     pool: &SqlitePool,
     device_id: &str,

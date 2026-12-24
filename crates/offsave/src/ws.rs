@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::db::now_ms;
 use crate::error::{AppError, AppResult};
 use crate::hub::Outgoing;
+use crate::power::{self, Extra};
 use crate::service::{build_policy, emit, recipients};
 use crate::state::SharedState;
 use crate::store::devices::{self, DeviceRow};
@@ -79,7 +80,10 @@ async fn run(state: SharedState, user: UserRow, device: DeviceRow, socket: WebSo
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let replies = match serde_json::from_str::<DeviceMsg>(&text) {
-                            Ok(msg) => handle(&state, &user, &device.id, msg, &mut catchup_done).await,
+                            Ok(msg) => {
+                                let extra = serde_json::from_str(&text).unwrap_or_default();
+                                handle(&state, &user, &device.id, msg, extra, &mut catchup_done).await
+                            }
                             Err(e) => Err(AppError::bad_request(format!("メッセージを読めません: {e}"))),
                         };
                         match replies {
@@ -143,6 +147,7 @@ pub(crate) async fn handle(
     user: &UserRow,
     device_id: &str,
     msg: DeviceMsg,
+    extra: Extra,
     catchup_done: &mut bool,
 ) -> AppResult<Vec<ServerMsg>> {
     let now = now_ms();
@@ -159,16 +164,7 @@ pub(crate) async fn handle(
                 .ok_or_else(|| AppError::not_found("デバイスがありません"))?;
             devices::heartbeat(&state.pool, device_id, now, &flags, foreground.as_deref()).await?;
 
-            if prev.state == "suspect" {
-                emit(
-                    state,
-                    &user.id,
-                    Some(device_id),
-                    EventKind::DeviceOnline,
-                    &format!("{} が再び接続しました", prev.name),
-                )
-                .await?;
-            }
+            power::on_heartbeat(state, &prev, &extra, now).await?;
             if prev.state != "new" {
                 let before = prev.flags();
                 if before.protected() && !flags.protected() {
@@ -336,7 +332,11 @@ pub(crate) async fn handle(
             Ok(vec![])
         }
         DeviceMsg::Bye => {
-            devices::set_state(&state.pool, device_id, "offline").await?;
+            if extra.reason.as_deref() == Some("shutdown") {
+                power::shutdown(state, device_id, now).await?;
+            } else {
+                devices::set_state(&state.pool, device_id, "offline").await?;
+            }
             Ok(vec![])
         }
     }

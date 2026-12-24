@@ -34,7 +34,7 @@ pub async fn tick(state: &AppState, now: Ms) -> Result<(), crate::error::AppErro
             &d.user_id,
             Some(&d.id),
             EventKind::DeviceOffline,
-            &format!("{} からの連絡が {minutes} 分以上途絶えています", d.name),
+            &format!("{} から {minutes} 分以上連絡がありません", d.name),
         )
         .await?;
     }

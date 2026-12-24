@@ -91,6 +91,17 @@ async fn insert_with(
     Ok(row.into_event().expect("今書いた種類は読める"))
 }
 
+/// `since` より後の、このデバイスの「連絡がありません」を消す（電源オフと分かったとき）。
+pub async fn delete_offline(pool: &SqlitePool, device_id: &str, since: Ms) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM events WHERE device_id = ? AND kind = ? AND at >= ?")
+        .bind(device_id)
+        .bind(kind_to_str(EventKind::DeviceOffline))
+        .bind(since)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 fn placeholders(n: usize) -> String {
     vec!["?"; n].join(",")
 }

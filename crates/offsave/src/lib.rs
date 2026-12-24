@@ -9,6 +9,7 @@ pub mod db;
 pub mod error;
 pub mod favicon;
 pub mod hub;
+mod power;
 pub mod push;
 pub mod routes;
 pub mod service;
