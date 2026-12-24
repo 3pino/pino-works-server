@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.13
+最終更新: v0.3.14
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -26,6 +26,7 @@
 | `public/` | 利用者のファイル | 読み書き |
 | `disnans-attachments/` | Disnans の添付 | 読み取りのみ |
 | `.trash/` | ゴミ箱 | 見えない |
+| `.pino-data/` | アプリのデータ（`PINO_DATA_DIR`） | 見えない |
 
 - 直下には、フォルダもファイルも作れない。
 - Disnans の「ファイル」は、`public/` の中身と添付（`attachments`）を表示する。
@@ -50,6 +51,7 @@
 - Tailscale の IP 以外（`0.0.0.0` など）で待ち受けない。インターネットに公開する想定はない。
 - `PINO_DEV=1` は本番で絶対に付けない（誰でも任意のユーザーになれる）。
 - バックアップは `PINO_DATA_DIR` を丸ごと取ればよい（SQLite は WAL モード。止めてから取るのが確実）。Disnans と Offsave は、自分のバックアップも持つ。
+- `PINO_DATA_DIR` を共有の中に置く場所は、`<共有>/.pino-data` のみ。所有者のみ読める権限にする。
 
 ## 環境変数
 

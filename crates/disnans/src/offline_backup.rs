@@ -8,7 +8,7 @@ use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
 use crate::attachment_stage::{MANIFEST, checked_dir, regular, same_file, sync_dir};
-use crate::config::{ATTACHMENTS_STORE, PUBLIC_DIR};
+use crate::config::{APP_DATA_DIR, ATTACHMENTS_STORE, PUBLIC_DIR};
 use crate::noreplace::rename_no_replace;
 use crate::shared_storage::SharedStorage;
 use crate::webdav::names::{is_internal, valid_name};
@@ -50,9 +50,11 @@ pub(crate) async fn create_generation(
     let output = parent.join(name);
     // The server keeps its own generations inside `data/backup/`, which no generation copies.
     let inside_backup = output.starts_with(data.join("backup"));
-    if (external && overlaps(&data, &share))
+    // The data may live in the share's own folder for it, which no generation copies as share.
+    let in_share = external && data.starts_with(share.join(APP_DATA_DIR));
+    if (external && overlaps(&data, &share) && !in_share)
         || (overlaps(&output, &data) && !inside_backup)
-        || overlaps(&output, &share)
+        || (overlaps(&output, &share) && !(in_share && inside_backup))
     {
         return Err("Backup locations must be disjoint".into());
     }
@@ -107,7 +109,7 @@ pub(crate) async fn create_generation(
                 let source = data.join(folder);
                 let dest = data_copy.join(folder);
                 match fs::symlink_metadata(&source) {
-                    Ok(_) => copy_tree(&source, &dest, false)?,
+                    Ok(_) => copy_tree(&source, &dest, false, None)?,
                     Err(e)
                         if e.kind() == io::ErrorKind::NotFound
                             && !matches!(folder, "files" | "trash") =>
@@ -126,7 +128,8 @@ pub(crate) async fn create_generation(
                 Err(e) => return Err(e.into()),
             }
             check_storage(disk_check.as_ref())?;
-            copy_tree(&share, &share_copy, external)?;
+            let app_data = external.then(|| share.join(APP_DATA_DIR));
+            copy_tree(&share, &share_copy, external, app_data.as_deref())?;
             sync_dir(&data_copy)?;
             Ok(())
         })
@@ -265,7 +268,7 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
     Ok(())
 }
 
-fn copy_tree(src: &Path, dest: &Path, skip_internal: bool) -> io::Result<()> {
+fn copy_tree(src: &Path, dest: &Path, skip_internal: bool, skip: Option<&Path>) -> io::Result<()> {
     if !fs::symlink_metadata(src)?.is_dir() {
         return Err(io::Error::other(format!(
             "Not a real directory: {}",
@@ -280,10 +283,13 @@ fn copy_tree(src: &Path, dest: &Path, skip_internal: bool) -> io::Result<()> {
             continue;
         }
         let from = item.path();
+        if skip == Some(from.as_path()) {
+            continue;
+        }
         let to = dest.join(item.file_name());
         let kind = item.file_type()?;
         if kind.is_dir() {
-            copy_tree(&from, &to, skip_internal)?;
+            copy_tree(&from, &to, skip_internal, skip)?;
         } else if kind.is_file() {
             copy_file(&from, &to)?;
         } else {
@@ -370,6 +376,60 @@ mod tests {
         let missing_body = temp.path().join("missing-body");
         assert!(create_legacy(&data, &missing_body).await.is_err());
         assert!(!missing_body.exists());
+    }
+
+    #[tokio::test]
+    async fn backs_up_data_that_lives_in_the_share() {
+        let temp = tempfile::tempdir().unwrap();
+        let share = temp.path().join("share");
+        let data = share.join(APP_DATA_DIR).join("disnans");
+        for dir in [
+            data.join("files"),
+            data.join("backup/generations"),
+            share.join(ATTACHMENTS_STORE),
+            share.join("public").join(APP_DATA_DIR),
+            share.join(".trash"),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let db = crate::db::connect(&data.join("disnans.db")).await.unwrap();
+        db.close().await;
+        fs::write(share.join(".pino-shared-id"), "disk-test").unwrap();
+        // Only the folder at the top of the share holds data; a user's folder of that name stays.
+        fs::write(share.join("public").join(APP_DATA_DIR).join("a.txt"), b"a").unwrap();
+        let st = SharedStorage::from_vars(
+            Some(share.to_str().unwrap().into()),
+            Some("disk-test".into()),
+        )
+        .unwrap()
+        .unwrap();
+        let dest = data.join("backup/generations/one");
+        create_generation(&data, &dest, Some(st.clone()))
+            .await
+            .unwrap();
+        assert!(dest.join("data/disnans.db").is_file());
+        assert!(!dest.join("share").join(APP_DATA_DIR).exists());
+        assert!(
+            dest.join("share/public")
+                .join(APP_DATA_DIR)
+                .join("a.txt")
+                .is_file()
+        );
+
+        // Elsewhere in the share the data would be copied as share content.
+        let misplaced = share.join("public/disnans");
+        fs::create_dir_all(misplaced.join("files")).unwrap();
+        let db = crate::db::connect(&misplaced.join("disnans.db"))
+            .await
+            .unwrap();
+        db.close().await;
+        let outside = temp.path().join("generation");
+        assert!(
+            create_generation(&misplaced, &outside, Some(st))
+                .await
+                .is_err()
+        );
+        assert!(!outside.exists());
     }
 
     #[tokio::test]

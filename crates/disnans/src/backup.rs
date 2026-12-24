@@ -148,7 +148,8 @@ async fn require_room(state: &SharedState, root: &Path) -> Result<(), String> {
                 .len();
             for folder in folders {
                 if folder.is_dir() {
-                    needed += crate::webdav::usage::usage(&folder, &[])
+                    // The share root also holds the data itself, with these generations.
+                    needed += crate::webdav::usage::usage(&folder, &[crate::config::APP_DATA_DIR])
                         .map_err(|e| e.to_string())?
                         .size;
                 }
