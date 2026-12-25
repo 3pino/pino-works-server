@@ -89,6 +89,23 @@ async fn health_reports_the_version_and_every_app() {
     // The apps' own health stays under their names
     let (status, _) = get_json(&format!("{base}/disnans/api/health"), "x").await;
     assert_eq!(status, 200);
+
+    // Root health rejects foreign Origin and Host headers
+    let client = reqwest::Client::new();
+    let res = client
+        .get(format!("{base}/api/health"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let res = client
+        .get(format!("{base}/api/health"))
+        .header("host", "evil.example:8100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
 }
 
 #[tokio::test]

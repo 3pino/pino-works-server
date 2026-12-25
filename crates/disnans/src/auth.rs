@@ -5,7 +5,8 @@
 //! ホストの `Identify`: Tailscale Serve のヘッダーか whois）。
 //!
 //! OPTIONS も素通しにしない（offsave・pinohub と違う）。`/dav` は WebDAV の OPTIONS に、
-//! 利用者として答えるため。`/api` の CORS のプリフライトは、外側の CORS の層が先に答える。
+//! 利用者として答えるため。`/api` の許可されたオリジンからの CORS のプリフライトは、
+//! 外側の CORS の層が先に答える（許可外のオリジンはさらに外側の検査で 403 になる）。
 
 use std::net::SocketAddr;
 

@@ -101,7 +101,7 @@
 3. **v0.3.14 以前へ戻す場合のみ**: Pinohub の DB から、診断ログの表を追加した移行の記録を削除する。削除しないと、サーバー全体（Disnans・Offsave を含む）が起動しない。`reports` の表と `reports/` は、残しても古い版に影響しない（古い版の実行中は、30 日を過ぎたレポートも削除されない）。
 
    ```sh
-   sqlite3 "<PINO_DATA_DIR>/pinohub/pinohub.db" 'DELETE FROM _sqlx_migrations WHERE version = 2;'
+   sqlite3 "<PINO_DATA_DIR>/pinohub/pinohub.db" 'DELETE FROM _sqlx_migrations WHERE version >= 2;'
    ```
 
 4. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。

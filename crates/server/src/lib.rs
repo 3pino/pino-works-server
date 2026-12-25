@@ -197,6 +197,10 @@ impl Apps {
     pub fn router(&self) -> Router {
         let health = Router::new()
             .route("/api/health", get(health))
+            .layer(axum::middleware::from_fn_with_state(
+                server_kit::origin::AllowedOrigins::none(),
+                server_kit::origin::check,
+            ))
             .with_state(self.clone());
         Router::new()
             .nest(

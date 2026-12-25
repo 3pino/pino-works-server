@@ -33,7 +33,6 @@ use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{get, post};
 use sqlx::SqlitePool;
-use tower_http::cors::CorsLayer;
 
 use crate::hub::Hub;
 use crate::up::{UpHandler, UpHandlers};
@@ -139,6 +138,8 @@ impl Pinohub {
 }
 
 /// The router with `/api`. Run it with `into_make_service_with_connect_info::<SocketAddr>()`.
+/// No CORS or browser `Origin` is allowed: every app calls pinohub from native code (Rust,
+/// Kotlin, or a CLI), and a web page in the user's browser must not read or change its data.
 pub fn app(state: SharedState) -> Router {
     let api = Router::new()
         .route("/me", get(clips::me))
@@ -153,10 +154,7 @@ pub fn app(state: SharedState) -> Router {
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware,
-        ))
-        .layer(CorsLayer::very_permissive());
-    // Without CORS: the apps and the CLI send these from native code, and a web page in the
-    // user's browser must not read their reports
+        ));
     let reports = Router::new()
         .route("/reports", get(reports::list).post(reports::create))
         .route(
@@ -171,6 +169,10 @@ pub fn app(state: SharedState) -> Router {
         ));
     Router::new()
         .nest("/api", api.merge(reports))
+        .layer(middleware::from_fn_with_state(
+            server_kit::origin::AllowedOrigins::none(),
+            server_kit::origin::check,
+        ))
         .with_state(state)
 }
 

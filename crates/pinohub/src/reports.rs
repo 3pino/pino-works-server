@@ -36,8 +36,9 @@ pub const MAX_BODY_BYTES: usize = 6 * MAX_TEXT_BYTES + 64 * 1024;
 /// The most reports being received at once (each may hold [`MAX_BODY_BYTES`] and its parsed
 /// copy in the memory the other apps of the server share).
 pub const MAX_UPLOADS: usize = 4;
-/// The longest wait for a request's body (a stalled sender must not keep its slot).
-const BODY_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest wait for a request's body (a stalled sender must not keep its slot, while slow
+/// mobile connections still have room to upload 2 MiB).
+const BODY_TIMEOUT: Duration = Duration::from_secs(180);
 /// The most reports of one user (one list request shows all of them).
 pub const MAX_REPORTS: i64 = 200;
 /// The most text of one user.

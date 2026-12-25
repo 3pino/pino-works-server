@@ -50,7 +50,7 @@ PINO_DEV=1 cargo run -p pino-works-server
 curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/disnans/api/me
 ```
 
-CORS は `/api` についてすべてのオリジンを許可している（開発中のフロントエンドや Tauri の WebView はサーバーと別のオリジンになるため）。
+CORS は `/api` について、アプリの Tauri の画面（`tauri://localhost`・`http://tauri.localhost`。開発モード時は `http://localhost:5173` も）のみを許可している。許可外の `Origin` を持つ要求は、CORS・WebSocket・`/dav` を含め `403` で拒否する。
 
 テスト:
 
