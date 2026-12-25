@@ -190,7 +190,7 @@ pub async fn touch_device(pool: &SqlitePool, device: &str) -> Result<(), sqlx::E
     Ok(())
 }
 
-/// Removes the expired messages and the clips older than [`MAX_TTL`].
+/// Removes the expired messages, the clips older than [`MAX_TTL`] and the expired reports.
 pub async fn cleanup(state: &SharedState, now: i64) -> Result<(), sqlx::Error> {
     let gone = sqlx::query("DELETE FROM messages WHERE expires_at <= ?")
         .bind(now)
@@ -205,10 +205,12 @@ pub async fn cleanup(state: &SharedState, now: i64) -> Result<(), sqlx::Error> {
     for id in &old {
         crate::clips::remove(state, id).await?;
     }
-    if gone > 0 || !old.is_empty() {
+    let reports = crate::reports::cleanup(state, now).await?;
+    if gone > 0 || !old.is_empty() || reports > 0 {
         tracing::info!(
             messages = gone,
             clips = old.len(),
+            reports,
             "pinohub: removed old data"
         );
     }

@@ -129,7 +129,7 @@ pub async fn users(
     ))
 }
 
-/// The user and their devices.
+/// The user and their devices. `reports: true` tells the apps this server takes reports.
 pub async fn me(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser<Profile>,
@@ -152,7 +152,7 @@ pub async fn me(
         })
         .collect();
     Ok(Json(
-        json!({ "login": me.login_name, "name": me.display_name, "devices": devices }),
+        json!({ "login": me.login_name, "name": me.display_name, "devices": devices, "reports": true }),
     ))
 }
 

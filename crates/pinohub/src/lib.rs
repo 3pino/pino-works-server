@@ -4,16 +4,20 @@
 //!   server hand their messages to [`Pinohub::send`]; pinohub on the device passes them on to the
 //!   app (in place of Google's FCM). Messages wait in SQLite until the device confirms them.
 //! - **clips**: the shared clipboard and files of the server's users (`/api/clips`), kept 30 days.
+//! - **reports**: the apps' diagnostic reports (`/api/reports`), kept 30 days, seen by their
+//!   sender only.
 //!
 //! Users are known by their Tailscale login name, like in the other apps. The host decides who
 //! sent a request ([`Identify`]); in dev mode `X-Dev-User` / `?dev_user=` does.
 
 pub mod auth;
+pub mod backup;
 pub mod clips;
 pub mod db;
 pub mod error;
 pub mod hub;
 pub mod push;
+pub mod reports;
 pub mod up;
 pub mod ws;
 
@@ -38,7 +42,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// `<PINO_DATA_DIR>/pinohub`: `pinohub.db` and `clips/`.
+    /// `<PINO_DATA_DIR>/pinohub`: `pinohub.db`, `clips/` and `reports/`.
     pub data_dir: PathBuf,
     /// The host's dev mode: the user comes from `X-Dev-User` / `?dev_user=`.
     pub dev: bool,
@@ -51,6 +55,10 @@ impl Config {
 
     pub fn clips_dir(&self) -> PathBuf {
         self.data_dir.join("clips")
+    }
+
+    pub fn reports_dir(&self) -> PathBuf {
+        self.data_dir.join("reports")
     }
 }
 
@@ -69,6 +77,10 @@ pub struct AppState {
     pub auth: server_kit::auth::Auth,
     /// The apps' handlers of what their devices send up ([`Pinohub::on_up`]).
     pub up: UpHandlers,
+    /// Held while a report's row and file change ([`reports`]).
+    pub reports_lock: tokio::sync::Mutex<()>,
+    /// The slots of the reports being received ([`reports::MAX_UPLOADS`]).
+    pub report_uploads: Arc<tokio::sync::Semaphore>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -143,7 +155,23 @@ pub fn app(state: SharedState) -> Router {
             auth::middleware,
         ))
         .layer(CorsLayer::very_permissive());
-    Router::new().nest("/api", api).with_state(state)
+    // Without CORS: the apps and the CLI send these from native code, and a web page in the
+    // user's browser must not read their reports
+    let reports = Router::new()
+        .route("/reports", get(reports::list).post(reports::create))
+        .route(
+            "/reports/{id}",
+            get(reports::get_one).delete(reports::delete),
+        )
+        .route("/reports/{id}/raw", get(reports::raw))
+        .layer(DefaultBodyLimit::max(reports::MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::middleware,
+        ));
+    Router::new()
+        .nest("/api", api.merge(reports))
+        .with_state(state)
 }
 
 /// Opens the data directory and the DB, starts the cleanup, and builds the router.
@@ -151,12 +179,14 @@ pub async fn build(
     config: Config,
     identify: Option<Identify>,
 ) -> Result<(Router, Pinohub), BoxError> {
-    std::fs::create_dir_all(config.clips_dir()).map_err(|e| {
-        format!(
-            "cannot create the pinohub data directory ({}): {e}",
-            config.clips_dir().display()
-        )
-    })?;
+    for dir in [config.clips_dir(), config.reports_dir()] {
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            format!(
+                "cannot create the pinohub data directory ({}): {e}",
+                dir.display()
+            )
+        })?;
+    }
     let pool = db::connect(&config.db_path()).await?;
     let auth = server_kit::auth::Auth::new(config.dev, identify);
     let state: SharedState = Arc::new(AppState {
@@ -165,6 +195,8 @@ pub async fn build(
         hub: Hub::default(),
         auth,
         up: UpHandlers::default(),
+        reports_lock: Default::default(),
+        report_uploads: Arc::new(tokio::sync::Semaphore::new(reports::MAX_UPLOADS)),
     });
     push::spawn_cleanup(state.clone());
     Ok((app(state.clone()), Pinohub(state)))
