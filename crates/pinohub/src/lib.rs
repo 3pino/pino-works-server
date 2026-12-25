@@ -141,6 +141,14 @@ impl Pinohub {
 /// No CORS or browser `Origin` is allowed: every app calls pinohub from native code (Rust,
 /// Kotlin, or a CLI), and a web page in the user's browser must not read or change its data.
 pub fn app(state: SharedState) -> Router {
+    app_with_origin_check(state, server_kit::origin::OriginCheckMode::Enforce)
+}
+
+/// Same as [`app`], with an explicit [`server_kit::origin::OriginCheckMode`].
+pub fn app_with_origin_check(
+    state: SharedState,
+    mode: server_kit::origin::OriginCheckMode,
+) -> Router {
     let api = Router::new()
         .route("/me", get(clips::me))
         .route("/users", get(clips::users))
@@ -170,7 +178,7 @@ pub fn app(state: SharedState) -> Router {
     Router::new()
         .nest("/api", api.merge(reports))
         .layer(middleware::from_fn_with_state(
-            server_kit::origin::AllowedOrigins::none(),
+            server_kit::origin::AllowedOrigins::none().with_mode(mode),
             server_kit::origin::check,
         ))
         .with_state(state)

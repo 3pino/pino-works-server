@@ -63,6 +63,7 @@
 | `PINO_LOCAL_BIND` | なし | ループバックの待ち受け（例 `127.0.0.1:8100`。中身は `PINO_BIND` と同じ）。Tailscale Serve 用。ループバック以外は起動時に拒否 |
 | `PINO_DATA_DIR` | `./data` | データの置き場所。アプリごとに `pinohub/`・`disnans/`・`offsave/` を作る |
 | `PINO_DEV` | なし | `1` で開発モード（whois を使わない。`X-Dev-User` か `?dev_user=` でユーザーを決める） |
+| `PINO_ORIGIN_CHECK` | `enforce` | `Origin` と `Host` の検査。`enforce` は `403` で拒否し警告を記録。`log` は拒否せず警告のみ記録し、CORS も要求の `Origin` を返す。不正な値は警告を出して `enforce` で動く |
 | `PINO_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock`（なければ snap 版の `/var/snap/tailscale/common/socket/tailscaled.sock`） | tailscaled の LocalAPI のソケット |
 | `PINO_AUTO_UPDATE` | なし | `1` で自動更新（下記。Linux x86_64 のみ） |
 | `PINO_LEGACY_DISNANS_BIND` | なし | 旧 disnans-server と同じ形（根に `/api/…`・`/dav/…`）で Disnans を出す待ち受け。`,` 区切りで複数 |
@@ -118,6 +119,17 @@ journalctl --user -u pino-works-server --since "2026-12-10 18:00" | grep -E "WAR
 - 応答がない → 経路（Tailscale）か、サーバーが止まっている
 - アプリは使えるが、Pinohub Share が開けない → アクセスルールに 445 番が無い
 - `ok: false` / `503` → `apps` の `false` のアプリの DB の問題
+- `403` が出る → ログで `origin/host check` を検索する。`reason`・`method`・`path`・`origin`・`host` を記録し、同じ `reason` と値の組は 1 分に 1 回まで出る
+  - 許可する `Host` の形: IP アドレス、1 語の名前（`localhost` や短いホスト名）、`*.ts.net`
+  - 開発中のアプリ（`tauri dev`）を本番のサーバーにつなぐと `403` になる。開発時は `PINO_DEV=1` のサーバーを使う
+  - 一時的に拒否を止めて記録のみにするには、`systemctl --user edit pino-works-server` に次を書いて再起動する
+
+    ```ini
+    [Service]
+    Environment=PINO_ORIGIN_CHECK=log
+    ```
+
+    確認が終わったら、この設定を削除して再起動する
 - アプリごとの詳しい見方は、各アプリの README
 
 開発・リリースは [CONTRIBUTING.md](CONTRIBUTING.md)。

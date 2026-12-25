@@ -2,10 +2,12 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pinohub_server::{Config, Identify, Pinohub, Profile, build};
 use reqwest::{Method, Response};
 use serde_json::json;
+use server_kit::origin::OriginCheckMode;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -199,4 +201,94 @@ async fn host_header_blocks_foreign_domains_and_allows_tailscale_forms() {
             .unwrap();
         assert_eq!(res.status(), 403, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn rejection_runs_before_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_auth = calls.clone();
+    let identify: Identify = Arc::new(move |_, _| {
+        calls_in_auth.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(None) })
+    });
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        dev: false,
+    };
+    let (router, _pinohub) = build(config, Some(identify)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let res = client
+        .get(format!("{base}/api/me"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let res = client
+        .get(format!("{base}/api/clips"))
+        .header("host", "evil.example:8100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let res = client.get(format!("{base}/api/me")).send().await.unwrap();
+    assert_eq!(res.status(), 401);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn log_mode_allows_foreign_origin_without_cors_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        dev: false,
+    };
+    let (_, pinohub) = build(config, Some(test_identify())).await.unwrap();
+    let router =
+        pinohub_server::app_with_origin_check(pinohub.state().clone(), OriginCheckMode::Log);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let res = client
+        .get(format!("{base}/api/me"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_no_cors(&res, "pinohub log mode");
+
+    let host = client
+        .get(format!("{base}/api/me"))
+        .header("host", "evil.example:8100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(host.status(), 200);
+    assert_no_cors(&host, "pinohub log mode host");
 }

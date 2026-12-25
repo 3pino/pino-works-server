@@ -2,12 +2,14 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use disnans_server::config::{Config, SharedMode};
 use disnans_server::state::SharedState;
 use reqwest::{Method, Response};
 use server_kit::Profile;
 use server_kit::auth::Identify;
+use server_kit::origin::OriginCheckMode;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
@@ -106,6 +108,42 @@ async fn prod_allows_only_tauri_origins_and_rejects_others() {
                 .get("access-control-allow-credentials")
                 .is_none()
         );
+
+        for (path, method, req_headers) in [
+            ("/api/me", "PATCH", "content-type"),
+            ("/api/shared/file.txt", "PUT", "content-type,range"),
+        ] {
+            let preflight = client
+                .request(Method::OPTIONS, format!("{base}{path}"))
+                .header("origin", origin)
+                .header("access-control-request-method", method)
+                .header("access-control-request-headers", req_headers)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(preflight.status(), 200, "preflight {method} {origin}");
+            assert_eq!(
+                preflight
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .and_then(|v| v.to_str().ok()),
+                Some(origin)
+            );
+            assert!(
+                preflight
+                    .headers()
+                    .get("access-control-allow-methods")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|m| m.contains(method)),
+                "preflight {method} {origin}: missing {method} in allow-methods"
+            );
+            assert!(
+                preflight
+                    .headers()
+                    .get("access-control-allow-credentials")
+                    .is_none()
+            );
+        }
     }
 
     for bad in [
@@ -282,4 +320,132 @@ async fn host_header_blocks_foreign_domains_and_allows_tailscale_forms() {
             .unwrap();
         assert_eq!(res.status(), 403, "{bad}");
     }
+}
+
+#[tokio::test]
+async fn rejection_runs_before_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_auth = calls.clone();
+    let identify: Identify = Arc::new(move |_, _| {
+        calls_in_auth.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(None) })
+    });
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        dev: false,
+        image_max_edge: disnans_server::image_proc::DEFAULT_MAX_EDGE,
+        shared_storage: None,
+        shared_mode: SharedMode::Legacy,
+        smb_group: None,
+    };
+    let (router, _state) = disnans_server::build(config, Some(identify)).await.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let res = client
+        .get(format!("{base}/api/me"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let res = client
+        .get(format!("{base}/api/me"))
+        .header("host", "evil.example:8100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    let res = client
+        .request(Method::OPTIONS, format!("{base}/dav/"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 403);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // A request passing origin/host checks reaches auth
+    let res = client.get(format!("{base}/api/me")).send().await.unwrap();
+    assert_eq!(res.status(), 401);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn log_mode_allows_foreign_origin_and_mirrors_cors() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        dev: false,
+        image_max_edge: disnans_server::image_proc::DEFAULT_MAX_EDGE,
+        shared_storage: None,
+        shared_mode: SharedMode::Legacy,
+        smb_group: None,
+    };
+    let (_, state) = disnans_server::build(config, Some(test_identify()))
+        .await
+        .unwrap();
+    let router = disnans_server::routes::router_with_origin_check(state, OriginCheckMode::Log);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let res = client
+        .get(format!("{base}/api/me"))
+        .header("origin", "https://example.com")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(
+        res.headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://example.com")
+    );
+
+    let preflight = client
+        .request(Method::OPTIONS, format!("{base}/api/me"))
+        .header("origin", "https://example.com")
+        .header("access-control-request-method", "PATCH")
+        .header("access-control-request-headers", "content-type")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 200);
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://example.com")
+    );
+
+    let host = client
+        .get(format!("{base}/api/me"))
+        .header("host", "evil.example:8100")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(host.status(), 200);
 }

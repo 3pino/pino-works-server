@@ -18,7 +18,7 @@ use axum::http::{Method, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
-use server_kit::origin::{self, AllowedOrigins};
+use server_kit::origin::{self, AllowedOrigins, OriginCheckMode};
 use tower_http::cors::{AllowHeaders, AllowOrigin, Any, CorsLayer};
 
 /// Disnans' Vite dev server origin (`disnans/app/src-tauri/tauri.conf.json`).
@@ -52,9 +52,18 @@ async fn require_share(
 }
 
 pub fn router(state: SharedState) -> Router {
-    let origins = AllowedOrigins::app(state.config.dev, DEV_ORIGIN);
+    router_with_origin_check(state, OriginCheckMode::Enforce)
+}
+
+/// Same as [`router`], with an explicit [`OriginCheckMode`] (`log` also mirrors CORS origins).
+pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Router {
+    let origins = AllowedOrigins::app(state.config.dev, DEV_ORIGIN).with_mode(mode);
+    let allow_origin = match mode {
+        OriginCheckMode::Enforce => AllowOrigin::list(origins.header_values()),
+        OriginCheckMode::Log => AllowOrigin::mirror_request(),
+    };
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins.header_values()))
+        .allow_origin(allow_origin)
         .allow_methods([
             Method::GET,
             Method::HEAD,
