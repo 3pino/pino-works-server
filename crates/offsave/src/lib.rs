@@ -26,22 +26,51 @@ pub mod testing;
 use std::sync::Arc;
 
 use axum::Router;
+use axum::http::Method;
 use axum::middleware;
 use server_kit::auth::Identify;
-use tower_http::cors::CorsLayer;
+use server_kit::origin::{self, AllowedOrigins, OriginCheckMode};
+use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 use crate::config::Config;
 use crate::state::{AppState, SharedState};
 
+/// Offsave's Vite dev server origin (`offsave/app/src-tauri/tauri.conf.json`).
+const DEV_ORIGIN: &str = "http://localhost:5183";
+
 /// `/api` を持つルーター。`into_make_service_with_connect_info::<SocketAddr>()` で動かす。
 pub fn app(state: SharedState) -> Router {
+    app_with_origin_check(state, OriginCheckMode::Enforce)
+}
+
+/// Same as [`app`], with an explicit [`OriginCheckMode`] (`log` also mirrors CORS origins).
+pub fn app_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Router {
+    let origins = AllowedOrigins::app(state.config.dev, DEV_ORIGIN).with_mode(mode);
+    let allow_origin = match mode {
+        OriginCheckMode::Enforce => AllowOrigin::list(origins.header_values()),
+        OriginCheckMode::Log => AllowOrigin::mirror_request(),
+    };
+    let cors = CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(AllowHeaders::mirror_request());
     let api = routes::router()
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware,
         ))
-        .layer(CorsLayer::very_permissive());
-    Router::new().nest("/api", api).with_state(state)
+        .layer(cors);
+    Router::new()
+        .nest("/api", api)
+        .layer(middleware::from_fn_with_state(origins, origin::check))
+        .with_state(state)
 }
 
 /// Opens the data directory and the DB, starts the watchdog, and builds the router.

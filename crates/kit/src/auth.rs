@@ -89,7 +89,8 @@ impl Auth {
 
 /// A CORS preflight or other `OPTIONS` request. offsave and pinohub let them through without a
 /// user; disnans does not (its `/dav` answers `OPTIONS` as the signed-in user, for WebDAV
-/// clients). The CORS layer outside the middleware answers the preflights in every app.
+/// clients). In apps with CORS (disnans and offsave), the CORS layer outside the middleware
+/// answers preflights from allowed origins; disallowed origins are rejected before it.
 pub fn is_options(req: &Request) -> bool {
     req.method() == Method::OPTIONS
 }

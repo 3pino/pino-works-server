@@ -4,6 +4,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use server_kit::origin::OriginCheckMode;
+
 /// The default port of the unified listener.
 pub const DEFAULT_PORT: u16 = 8100;
 
@@ -18,6 +20,8 @@ pub struct Config {
     pub local_bind: Option<SocketAddr>,
     /// `PINO_DEV=1`: no whois; the user comes from `X-Dev-User` / `?dev_user=`. Never in production.
     pub dev: bool,
+    /// `PINO_ORIGIN_CHECK`: `enforce` (default, 403) or `log` (warn only, mirror CORS origin).
+    pub origin_check: OriginCheckMode,
     /// `PINO_TAILSCALE_SOCKET`: tailscaled's LocalAPI socket.
     pub tailscale_socket: PathBuf,
     /// `PINO_AUTO_UPDATE=1`: follow the latest release of this repository.
@@ -54,6 +58,19 @@ impl Config {
             }
             None => None,
         };
+        let origin_check = match var("PINO_ORIGIN_CHECK") {
+            None => OriginCheckMode::Enforce,
+            Some(v) => match OriginCheckMode::parse(&v) {
+                Ok(mode) => mode,
+                Err(bad) => {
+                    tracing::warn!(
+                        value = %server_kit::origin::clean_for_log(bad),
+                        "Invalid PINO_ORIGIN_CHECK value; defaulting to enforce"
+                    );
+                    OriginCheckMode::Enforce
+                }
+            },
+        };
         Ok(Self {
             data_dir: var("PINO_DATA_DIR")
                 .unwrap_or_else(|| "./data".into())
@@ -61,6 +78,7 @@ impl Config {
             bind,
             local_bind,
             dev: flag("PINO_DEV"),
+            origin_check,
             tailscale_socket: var("PINO_TAILSCALE_SOCKET")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_tailscale_socket),
@@ -146,8 +164,43 @@ mod tests {
         assert_eq!(c.offsave_dir(), PathBuf::from("./data/offsave"));
         assert_eq!(c.pinohub_dir(), PathBuf::from("./data/pinohub"));
         assert!(!c.dev && !c.auto_update);
+        assert_eq!(c.origin_check, OriginCheckMode::Enforce);
         assert!(c.local_bind.is_none());
         assert!(c.legacy_disnans.is_empty() && c.legacy_offsave.is_empty());
+    }
+
+    #[test]
+    fn origin_check_mode_defaults_to_enforce_and_accepts_log() {
+        assert_eq!(
+            config(&[("PINO_ORIGIN_CHECK", "enforce")])
+                .unwrap()
+                .origin_check,
+            OriginCheckMode::Enforce
+        );
+        assert_eq!(
+            config(&[("PINO_ORIGIN_CHECK", "log")])
+                .unwrap()
+                .origin_check,
+            OriginCheckMode::Log
+        );
+        assert_eq!(
+            config(&[("PINO_ORIGIN_CHECK", "LOG")])
+                .unwrap()
+                .origin_check,
+            OriginCheckMode::Log
+        );
+        assert_eq!(
+            config(&[("PINO_ORIGIN_CHECK", "invalid")])
+                .unwrap()
+                .origin_check,
+            OriginCheckMode::Enforce
+        );
+        assert_eq!(
+            config(&[("PINO_ORIGIN_CHECK", "  ")])
+                .unwrap()
+                .origin_check,
+            OriginCheckMode::Enforce
+        );
     }
 
     #[test]

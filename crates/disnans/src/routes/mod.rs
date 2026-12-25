@@ -18,7 +18,11 @@ use axum::http::{Method, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
-use tower_http::cors::CorsLayer;
+use server_kit::origin::{self, AllowedOrigins, OriginCheckMode};
+use tower_http::cors::{AllowHeaders, AllowOrigin, Any, CorsLayer};
+
+/// Disnans' Vite dev server origin (`disnans/app/src-tauri/tauri.conf.json`).
+const DEV_ORIGIN: &str = "http://localhost:5173";
 
 use crate::error::AppError;
 use crate::state::SharedState;
@@ -48,6 +52,29 @@ async fn require_share(
 }
 
 pub fn router(state: SharedState) -> Router {
+    router_with_origin_check(state, OriginCheckMode::Enforce)
+}
+
+/// Same as [`router`], with an explicit [`OriginCheckMode`] (`log` also mirrors CORS origins).
+pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Router {
+    let origins = AllowedOrigins::app(state.config.dev, DEV_ORIGIN).with_mode(mode);
+    let allow_origin = match mode {
+        OriginCheckMode::Enforce => AllowOrigin::list(origins.header_values()),
+        OriginCheckMode::Log => AllowOrigin::mirror_request(),
+    };
+    let cors = CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers(Any);
     let shared_routes = Router::new()
         .route("/shared", get(shared::list_root).post(shared::ops))
         .route(
@@ -128,11 +155,13 @@ pub fn router(state: SharedState) -> Router {
         .fallback(|| async { AppError::not_found("API が見つかりません") })
         .layer(from_fn_with_state(state.clone(), auth::middleware))
         .layer(from_fn_with_state(state.clone(), guard_rehearsal))
-        // どのオリジンからのリクエストも許可する。開発中のフロントエンドや Tauri の WebView は
-        // サーバーと別のオリジンになるため。認証はネットワーク（Tailscale）の層で行っており、
-        // Cookie なども使わないので、オリジンを制限しても守れるものはない。
-        // /dav には付けない（CORS の層は OPTIONS に自分で答えてしまい、WebDAV の DAV: や Allow を返せなくなる）。
-        .layer(CorsLayer::permissive());
+        // Allow only the app's Tauri WebView origins (and the Vite dev server in dev mode).
+        // Because authentication relies on the Tailscale peer (or Tailscale Serve headers from
+        // loopback), a web page opened in a Tailscale user's browser would otherwise be
+        // authenticated too.
+        // Do not apply this to /dav (the CORS layer intercepts OPTIONS and prevents WebDAV from
+        // returning DAV: and Allow headers).
+        .layer(cors);
 
     // 診断用。認証の外に置く（障害時に、認証より前でサーバーが生きているかを見るため）
     let health = Router::new().route("/api/health", get(health::get));
@@ -141,6 +170,9 @@ pub fn router(state: SharedState) -> Router {
         .nest("/api", api)
         .merge(health)
         .merge(crate::webdav::router(state.clone()))
+        // Reject disallowed Origin headers (simple POST, WebSocket, /dav) and unexpected Host
+        // headers (DNS rebinding) before CORS, auth, body reading, or WebSocket upgrades.
+        .layer(from_fn_with_state(origins, origin::check))
         // 5xx・遅延・途中切断だけを記録する（クエリ文字列は出さない。全リクエストのアクセス記録はしない）
         .layer(from_fn(crate::diag::observe))
         .with_state(state)

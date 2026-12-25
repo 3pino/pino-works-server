@@ -50,7 +50,7 @@ PINO_DEV=1 cargo run -p pino-works-server
 curl -H 'X-Dev-User: alice@example' http://127.0.0.1:8100/disnans/api/me
 ```
 
-CORS は `/api` についてすべてのオリジンを許可している（開発中のフロントエンドや Tauri の WebView はサーバーと別のオリジンになるため）。
+CORS は `/api` について、アプリの Tauri の画面（`tauri://localhost`・`http://tauri.localhost`。開発モード時は `http://localhost:5173` も）のみを許可している。許可外の `Origin` を持つ要求は、CORS・WebSocket・`/dav` を含め `403` で拒否する。
 
 テスト:
 
@@ -82,7 +82,7 @@ cargo test -p disnans-server
 - HTTP: 5xx（`サーバーエラーを返しました`、WARN）、5 秒を超えたもの（`遅いリクエストです`、WARN）、
   クライアントが応答を待たずに切ったもの（本文の送信の途中を含む。INFO）。
   メソッド・パス（クエリは出さない）・ステータス・所要ミリ秒・利用者（ログイン名）を出す。
-  401 / 403 / 404 は通常の運用なので記録しない。
+  401 / 403 / 404 は通常の運用なので記録しない。`Origin` と `Host` の検査による 403 は、ホスト側が警告として記録する。
 - WebSocket: 接続（`WebSocket 接続`）と切断（`WebSocket 切断: …`）。切断の理由は次のどれか。
   - クライアントが閉じた（コードと理由。通常の 1000 / 1001 は INFO、それ以外は WARN）
   - 閉じる合図なしに途切れた（アプリが落ちた・回線が切れた。INFO）

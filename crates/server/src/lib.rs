@@ -39,6 +39,8 @@ pub struct Apps {
     /// pinohub's part: the devices' connections (push) and the shared clips.
     pub pinohub: pinohub_server::Pinohub,
     pub pinohub_router: Router,
+    /// Origin/Host check mode (`PINO_ORIGIN_CHECK`).
+    pub origin_check: server_kit::origin::OriginCheckMode,
 }
 
 /// Opens every app's data and starts their background tasks.
@@ -70,18 +72,24 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
             config.tailscale_socket.clone(),
         )))
     });
-    let (pinohub_router, pinohub) = pinohub_server::build(pinohub_config, identify.clone()).await?;
+    let (_, pinohub) = pinohub_server::build(pinohub_config, identify.clone()).await?;
+    let pinohub_router =
+        pinohub_server::app_with_origin_check(pinohub.state().clone(), config.origin_check);
 
     let push: Arc<dyn disnans_server::notify::PushSink> =
         Arc::new(AppPush::new(&pinohub, "disnans"));
-    let (disnans_router, disnans) =
+    let (_, disnans) =
         disnans_server::build_with_push(disnans_config, identify.clone(), Some(push)).await?;
+    let disnans_router =
+        disnans_server::routes::router_with_origin_check(disnans.clone(), config.origin_check);
 
     let offsave_config =
         offsave_server::config::Config::from_env(config.offsave_dir(), config.dev)?;
     let push: Arc<dyn offsave_server::push::PushSink> = Arc::new(AppPush::new(&pinohub, "offsave"));
-    let (offsave_router, offsave) =
+    let (_, offsave) =
         offsave_server::build_with_push(offsave_config, identify, Some(push)).await?;
+    let offsave_router =
+        offsave_server::app_with_origin_check(offsave.clone(), config.origin_check);
     // offsave's app sends its device messages through pinohub when it can (`up`)
     let offsave_up = offsave.clone();
     pinohub.on_up(
@@ -108,6 +116,7 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         offsave_router,
         pinohub,
         pinohub_router,
+        origin_check: config.origin_check,
     })
 }
 
@@ -197,6 +206,10 @@ impl Apps {
     pub fn router(&self) -> Router {
         let health = Router::new()
             .route("/api/health", get(health))
+            .layer(axum::middleware::from_fn_with_state(
+                server_kit::origin::AllowedOrigins::none().with_mode(self.origin_check),
+                server_kit::origin::check,
+            ))
             .with_state(self.clone());
         Router::new()
             .nest(

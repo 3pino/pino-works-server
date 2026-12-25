@@ -205,6 +205,7 @@ async fn web_pages_get_no_cors_permission() {
             .send()
             .await
             .unwrap();
+        assert_eq!(res.status(), 403, "{method} {path}");
         for header in res.headers().keys() {
             assert!(
                 !header.as_str().starts_with("access-control-"),

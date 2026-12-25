@@ -5,6 +5,7 @@
 //!   from the loopback)
 //! - [`identify`]: both, in the order every app uses
 //! - [`auth`]: the dev-mode user, the host's [`auth::Identify`], and [`auth::CurrentUser`] for the handlers
+//! - [`origin`]: allowed browser `Origin` and `Host` checks (CORS / simple POST / WebSocket / DNS rebinding)
 //! - [`error`]: the REST error (`{ code, message }`)
 //! - [`db`]: opening an app's SQLite database (the schema stays with the app)
 //! - `testing` (feature `testing`): an app's router on a free port, for the integration tests
@@ -12,6 +13,7 @@
 pub mod auth;
 pub mod db;
 pub mod error;
+pub mod origin;
 pub mod serve;
 pub mod tailscale;
 #[cfg(feature = "testing")]

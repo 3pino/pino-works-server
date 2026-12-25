@@ -34,7 +34,7 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 
 ### 他のアプリから読む（Widfull など）
 
-`GET /api/shared-settings` が、全員で 1 つの設定をまとめて返す。認証は他の API と同じ（Tailscale の whois）で、CORS は開いている。
+`GET /api/shared-settings` が、全員で 1 つの設定をまとめて返す。認証は他の API と同じ（Tailscale の whois）。CORS はアプリの Tauri の画面（`tauri://localhost`・`http://tauri.localhost`。開発モード時は `http://localhost:5183` も）のみを許可し、許可外の `Origin` を持つ要求は `403` で拒否する。
 
 ```json
 { "pause_apps": ["android:jp.ne.paypay.android.app"], "hidden": ["android:com.example"] }

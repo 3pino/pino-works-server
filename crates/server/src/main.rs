@@ -95,6 +95,11 @@ async fn main() -> Result<(), BoxError> {
     if config.dev {
         tracing::warn!("dev mode: no whois; the user comes from X-Dev-User / ?dev_user=");
     }
+    if config.origin_check == server_kit::origin::OriginCheckMode::Log {
+        tracing::warn!(
+            "PINO_ORIGIN_CHECK=log: foreign Origin/Host requests are logged only and not rejected"
+        );
+    }
     tracing::info!(data_dir = %config.data_dir.display(), "data directory");
     let apps = pino_works_server::build(&config).await?;
 
