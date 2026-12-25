@@ -105,6 +105,12 @@
    sqlite3 "<PINO_DATA_DIR>/pinohub/pinohub.db" 'DELETE FROM _sqlx_migrations WHERE version >= 2;'
    ```
 
+   `sqlite3` コマンドが無い場合は、代わりに次を実行する。
+
+   ```sh
+   python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("DELETE FROM _sqlx_migrations WHERE version >= 2"); c.commit()' "<PINO_DATA_DIR>/pinohub/pinohub.db"
+   ```
+
 4. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。
 
 診断ログの受け取りを追加した版より後の版から、その版以降へ戻すときは、手順 3 は要らない。Pinohub は、自分より新しい版の移行の記録を無視して起動する（Disnans と Offsave は無視しないので、これらの DB の移行が増えた版からは戻せない）。自動更新を再開するときは、手順 1 の設定を削除して、サービスを再起動する。
