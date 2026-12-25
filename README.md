@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [disnans](https://github.com/3pino/disnans) | `/disnans/…`（`/disnans/api/…`・`/disnans/dav/…`） | [crates/disnans](crates/disnans/README.md) |
 | [offsave](https://github.com/3pino/offsave) | `/offsave/…`（`/offsave/api/…`） | [crates/offsave](crates/offsave/README.md) |
-| [pinohub](https://github.com/3pino/pinohub) | `/pinohub/…`（`/pinohub/api/…`） | [crates/pinohub](crates/pinohub/README.md)（通知の配達と、クリップボード・ファイルの共有） |
+| [pinohub](https://github.com/3pino/pinohub) | `/pinohub/…`（`/pinohub/api/…`） | [crates/pinohub](crates/pinohub/README.md)（通知の配達、クリップボード・ファイルの共有、診断ログの受け取り） |
 
 - 今は、アプリごとに DB・データ・ユーザーが別々。ユーザーの共通化は未実装。
 - サーバー全体の死活: `GET /api/health`（認証なし。版と、各アプリの DB の応答）。
