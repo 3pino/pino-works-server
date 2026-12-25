@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{FromRequest, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,11 @@ use server_kit::auth::CurrentUser;
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 /// The longest request: JSON may write one byte of the text as six (`\u001b`).
 pub const MAX_BODY_BYTES: usize = 6 * MAX_TEXT_BYTES + 64 * 1024;
+/// The most reports being received at once (each may hold [`MAX_BODY_BYTES`] and its parsed
+/// copy in the memory the other apps of the server share).
+pub const MAX_UPLOADS: usize = 4;
+/// The longest wait for a request's body (a stalled sender must not keep its slot).
+const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most reports of one user (one list request shows all of them).
 pub const MAX_REPORTS: i64 = 200;
 /// The most text of one user.
@@ -170,34 +175,58 @@ fn is_json(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))
 }
 
+/// The body is read only after the checks that need no body, and with a slot.
 pub async fn create(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser<Profile>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    request: Request,
 ) -> AppResult<(StatusCode, Json<Created>)> {
-    if !is_json(&headers) {
+    if !is_json(request.headers()) {
         return Err(AppError::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "unsupported_media_type",
             "Content-Type は application/json にしてください",
         ));
     }
-    let body = body.map_err(|e| {
-        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
-            too_large()
-        } else {
-            AppError::bad_request("受け取れませんでした")
-        }
-    })?;
+    let slot = state
+        .report_uploads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "busy",
+                "他のレポートを受け取り中です。少し待ってから送ってください",
+            )
+        })?;
+    let body = tokio::time::timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
+        .await
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "timeout",
+                "時間内に受け取れませんでした",
+            )
+        })?
+        .map_err(|e| {
+            if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                too_large()
+            } else {
+                AppError::bad_request("受け取れませんでした")
+            }
+        })?;
     // The parser's message may quote the content: it goes neither to the log nor to the answer
     let new: NewReport = serde_json::from_slice(&body)
         .map_err(|_| AppError::bad_request("JSON の形式が正しくありません"))?;
     drop(body);
     new.check()?;
-    let created = tokio::spawn(store(state, me.login_name, new))
-        .await
-        .map_err(AppError::internal)??;
+    let created = tokio::spawn(async move {
+        // Kept until the report is stored, even if the sender goes away
+        let _slot = slot;
+        store(state, me.login_name, new).await
+    })
+    .await
+    .map_err(AppError::internal)??;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -390,16 +419,14 @@ pub async fn raw(
 ) -> AppResult<Response> {
     let report = find(&state, &id, &me).await?;
     let file = open(&state, &report.id).await?;
+    let length = file.metadata().await?.len();
     let mut res = Body::from_stream(ReaderStream::new(file)).into_response();
     let headers = res.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    headers.insert(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(report.size as u64),
-    );
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -422,10 +449,16 @@ pub async fn delete(
     let report = find(&state, &id, &me).await?;
     tokio::spawn(async move {
         let _guard = state.reports_lock.lock().await;
-        sqlx::query("DELETE FROM reports WHERE id = ?")
+        let gone = sqlx::query("DELETE FROM reports WHERE id = ? AND login_name = ?")
             .bind(&report.id)
+            .bind(&me.login_name)
             .execute(&state.pool)
-            .await?;
+            .await?
+            .rows_affected();
+        // Deleted by another request since it was found
+        if gone == 0 {
+            return Err(AppError::not_found(NOT_FOUND));
+        }
         remove_file(
             &state
                 .config
@@ -433,11 +466,19 @@ pub async fn delete(
                 .join(format!("{}.txt", report.id)),
         )
         .await;
-        Ok::<_, sqlx::Error>(())
+        Ok(())
     })
     .await
     .map_err(AppError::internal)??;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether a file name is one [`store`] makes (`<ULID>.txt` or `.part`), so nothing else is
+/// ever removed from the directory.
+fn report_file(name: &str) -> Option<(&str, &str)> {
+    let (id, extension) = name.rsplit_once('.')?;
+    (matches!(extension, "txt" | "part") && ulid::Ulid::from_string(id).is_ok())
+        .then_some((id, extension))
 }
 
 /// Removes the expired reports, the files without a row and the rows without a file (left by a
@@ -461,13 +502,14 @@ pub async fn cleanup(state: &SharedState, now: i64) -> Result<usize, sqlx::Error
         .collect();
     let mut entries = tokio::fs::read_dir(&dir).await?;
     while let Some(entry) = entries.next_entry().await? {
+        if !entry.file_type().await?.is_file() {
+            continue;
+        }
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let orphan = name.ends_with(".part")
-            || name
-                .strip_suffix(".txt")
-                .is_some_and(|id| !ids.contains(id));
-        if orphan {
+        let Some((id, extension)) = name.to_str().and_then(report_file) else {
+            continue;
+        };
+        if extension == "part" || !ids.contains(id) {
             remove_file(&entry.path()).await;
         }
     }

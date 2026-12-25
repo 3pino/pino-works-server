@@ -8,9 +8,14 @@ use sqlx::SqlitePool;
 use ulid::{Generator, Ulid};
 
 /// Opens the DB (server-kit's settings) and applies pinohub's migrations.
+///
+/// Migrations of a newer version are ignored, so an older binary still starts after a rollback.
+/// This relies on every migration only adding (CONTRIBUTING.md, "DB の移行").
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     let pool = server_kit::db::open(path).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator.run(&pool).await?;
     Ok(pool)
 }
 

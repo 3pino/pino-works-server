@@ -342,6 +342,10 @@ async fn backup_all(apps: &Apps) {
         Ok(p) => tracing::info!("backed up offsave before the swap ({})", p.display()),
         Err(e) => tracing::warn!("offsave backup before the swap failed (swapping anyway): {e}"),
     }
+    match pinohub_server::backup::run(apps.pinohub.state()).await {
+        Ok(p) => tracing::info!("backed up pinohub before the swap ({})", p.display()),
+        Err(e) => tracing::warn!("pinohub backup before the swap failed (swapping anyway): {e}"),
+    }
 }
 
 /// Checks periodically. After a swap, closes the apps' connections and requests a restart.

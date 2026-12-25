@@ -85,7 +85,28 @@
 - 置き換えたら、WebSocket の接続を閉じ、HTTP の接続を穏やかに止め（5 秒まで待つ）、**終了コード 75** で終わる。
 - **前提**: systemd のユニットが `Restart=on-failure`（`scripts/deploy.sh` の書き方）。`SuccessExitStatus=75` や `RestartPreventExitStatus=75` を入れない。
 - 失敗は警告のログのみで、次の周期に再試行する。同じ版で 3 回失敗したら、その版は再起動まで諦める。
-- 元に戻すときは、`.prev` を元の名前に戻して、サービスを再起動する。
+- 元に戻すときは、下の「前の版に戻す」の手順に従う。
+- 置き換えの前のバックアップは、各アプリのデータの `backup/` に残る（Pinohub は `pinohub/backup/pinohub-<時刻>.db`。DB のみで、5 世代）。Pinohub のバックアップは、診断ログの受け取りを追加した版より後の更新から取る。
+
+### 前の版に戻す
+
+1. 自動更新を止める（止めないと、10 分以内に最新の版に置き換わる）。`systemctl --user edit pino-works-server` で次を書く。
+
+   ```ini
+   [Service]
+   Environment=PINO_AUTO_UPDATE=0
+   ```
+
+2. `systemctl --user stop pino-works-server` で停止する。
+3. **v0.3.14 以前へ戻す場合のみ**: Pinohub の DB から、診断ログの表を追加した移行の記録を削除する。削除しないと、サーバー全体（Disnans・Offsave を含む）が起動しない。`reports` の表と `reports/` は、残しても古い版に影響しない（古い版の実行中は、30 日を過ぎたレポートも削除されない）。
+
+   ```sh
+   sqlite3 "<PINO_DATA_DIR>/pinohub/pinohub.db" 'DELETE FROM _sqlx_migrations WHERE version = 2;'
+   ```
+
+4. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。
+
+診断ログの受け取りを追加した版より後の版から、その版以降へ戻すときは、手順 3 は要らない。Pinohub は、自分より新しい版の移行の記録を無視して起動する（Disnans と Offsave は無視しないので、これらの DB の移行が増えた版からは戻せない）。自動更新を再開するときは、手順 1 の設定を削除して、サービスを再起動する。
 
 ## 障害の切り分け
 

@@ -1,10 +1,11 @@
 //! `/api/reports` through HTTP, in dev mode.
 
 use pinohub_server::db::now_ms;
-use pinohub_server::reports::{MAX_REPORTS, MAX_TEXT_BYTES, MAX_TOTAL_BYTES};
+use pinohub_server::reports::{MAX_REPORTS, MAX_TEXT_BYTES, MAX_TOTAL_BYTES, MAX_UPLOADS};
 use pinohub_server::testing::DevServer;
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 
 const ALICE: &str = "alice@example";
 const BOB: &str = "bob@example";
@@ -185,14 +186,32 @@ async fn others_get_the_same_answer_as_for_a_missing_report() {
 #[tokio::test]
 async fn web_pages_get_no_cors_permission() {
     let s = DevServer::start().await;
-    let res = get(&s, ALICE, "/api/reports").await;
-    assert!(!res.headers().contains_key("access-control-allow-origin"));
-    let res = req(&s, Method::GET, ALICE, "/api/reports")
-        .header("origin", "https://example.com")
-        .send()
-        .await
-        .unwrap();
-    assert!(!res.headers().contains_key("access-control-allow-origin"));
+    let id = create(&s, ALICE, "x").await;
+    let one = format!("/api/reports/{id}");
+    let raw = format!("{one}/raw");
+    for (method, path) in [
+        (Method::POST, "/api/reports"),
+        (Method::GET, "/api/reports"),
+        (Method::GET, &one),
+        (Method::GET, &raw),
+        (Method::DELETE, &one),
+        (Method::OPTIONS, "/api/reports"),
+        (Method::OPTIONS, &one),
+        (Method::OPTIONS, &raw),
+    ] {
+        let res = req(&s, method.clone(), ALICE, path)
+            .header("origin", "https://example.com")
+            .header("access-control-request-method", "DELETE")
+            .send()
+            .await
+            .unwrap();
+        for header in res.headers().keys() {
+            assert!(
+                !header.as_str().starts_with("access-control-"),
+                "{method} {path}: {header}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -237,21 +256,239 @@ async fn one_report_is_at_most_2_mib() {
     create(&s, ALICE, &"a".repeat(MAX_TEXT_BYTES)).await;
     // Escaped in JSON, a text of the full size is still taken
     create(&s, ALICE, &"\u{1}".repeat(MAX_TEXT_BYTES)).await;
-    for text in [
-        "a".repeat(MAX_TEXT_BYTES + 1),
-        "a".repeat(pinohub_server::reports::MAX_BODY_BYTES),
+    // Counted in bytes, not characters ("あ" is three)
+    let japanese = "あ".repeat(MAX_TEXT_BYTES / 3) + &"a".repeat(MAX_TEXT_BYTES % 3);
+    assert_eq!(japanese.len(), MAX_TEXT_BYTES);
+    create(&s, ALICE, &japanese).await;
+    for text in ["a".repeat(MAX_TEXT_BYTES + 1), japanese + "a"] {
+        assert_eq!(post(&s, ALICE, &report(&text)).await.status(), 413);
+    }
+    // Over the request's limit, the server may close before the whole body is sent
+    let huge = "a".repeat(pinohub_server::reports::MAX_BODY_BYTES);
+    if let Ok(res) = req(&s, Method::POST, ALICE, "/api/reports")
+        .json(&report(&huge))
+        .send()
+        .await
+    {
+        assert_eq!(res.status(), 413);
+    }
+    assert_eq!(rows(&s).await, 3);
+    assert_eq!(files(&s).len(), 3);
+}
+
+#[tokio::test]
+async fn only_a_few_uploads_are_received_at_once() {
+    let s = DevServer::start().await;
+    // Senders that announce a body and never send it
+    let mut stalled = Vec::new();
+    for _ in 0..MAX_UPLOADS {
+        let mut tcp = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+        let head = "POST /api/reports HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n";
+        tcp.write_all(head.as_bytes()).await.unwrap();
+        stalled.push(tcp);
+    }
+    let slots = &s.pinohub.state().report_uploads;
+    wait_for(|| slots.available_permits() == 0).await;
+    let res = post(&s, ALICE, &report("x")).await;
+    assert_eq!(res.status(), 429);
+    assert_eq!(res.json::<Value>().await.unwrap()["code"], "busy");
+    // What needs no body is answered as always
+    let res = req(&s, Method::POST, ALICE, "/api/reports")
+        .header("content-type", "text/plain")
+        .body("x")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 415);
+    assert_eq!(get(&s, ALICE, "/api/reports").await.status(), 200);
+    drop(stalled);
+    wait_for(|| slots.available_permits() == MAX_UPLOADS).await;
+    create(&s, ALICE, "x").await;
+}
+
+async fn wait_for(done: impl Fn() -> bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("in time");
+}
+
+#[tokio::test]
+async fn concurrent_uploads_stay_within_the_limits() {
+    let s = DevServer::start().await;
+    for i in 0..MAX_REPORTS - 1 {
+        create(&s, ALICE, &i.to_string()).await;
+    }
+    let body = report("new");
+    let (a, b, c, d) = tokio::join!(
+        post(&s, ALICE, &body),
+        post(&s, ALICE, &body),
+        post(&s, ALICE, &body),
+        post(&s, ALICE, &body),
+    );
+    for res in [a, b, c, d] {
+        assert_eq!(res.status(), 201);
+    }
+    assert_eq!(rows(&s).await, MAX_REPORTS);
+    assert_eq!(files(&s).len() as i64, MAX_REPORTS);
+}
+
+#[tokio::test]
+async fn concurrent_uploads_stay_within_the_size_limit() {
+    let s = DevServer::start().await;
+    let old = create(&s, ALICE, "old").await;
+    // Room for two more of 4 bytes
+    sql(
+        &s,
+        &format!("UPDATE reports SET size = {MAX_TOTAL_BYTES} - 8 WHERE id = '{old}'"),
+    )
+    .await;
+    let body = report("new!");
+    let (a, b, c) = tokio::join!(
+        post(&s, ALICE, &body),
+        post(&s, ALICE, &body),
+        post(&s, ALICE, &body),
+    );
+    for res in [a, b, c] {
+        assert_eq!(res.status(), 201);
+    }
+    let total: i64 = sqlx::query_scalar("SELECT SUM(size) FROM reports")
+        .fetch_one(&s.pinohub.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 12);
+    assert_eq!(files(&s).len(), 3);
+}
+
+#[tokio::test]
+async fn one_upload_can_take_out_several_old_reports() {
+    let s = DevServer::start().await;
+    let a = create(&s, ALICE, "a").await;
+    let b = create(&s, ALICE, "b").await;
+    let c = create(&s, ALICE, "c").await;
+    sql(
+        &s,
+        &format!("UPDATE reports SET size = {MAX_TOTAL_BYTES} - 1 WHERE id = '{c}'"),
+    )
+    .await;
+    let new = create(&s, ALICE, "new").await;
+    assert_eq!(ids(&s, ALICE).await, vec![new.clone()]);
+    assert_eq!(files(&s), vec![format!("{new}.txt")]);
+    for gone in [a, b] {
+        assert_eq!(
+            get(&s, ALICE, &format!("/api/reports/{gone}"))
+                .await
+                .status(),
+            404
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_report_deleted_twice_at_once_is_gone_once() {
+    let s = DevServer::start().await;
+    for _ in 0..10 {
+        let id = create(&s, ALICE, "x").await;
+        let path = format!("/api/reports/{id}");
+        let delete = || async {
+            req(&s, Method::DELETE, ALICE, &path)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        let (a, b) = tokio::join!(delete(), delete());
+        let mut got = [a, b];
+        got.sort();
+        assert_eq!(got, [204, 404]);
+    }
+}
+
+#[tokio::test]
+async fn people_who_cannot_be_told_get_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let identify: pinohub_server::Identify =
+        std::sync::Arc::new(|_, _| Box::pin(async { Ok(None) }));
+    let config = pinohub_server::Config {
+        data_dir: dir.path().to_path_buf(),
+        dev: false,
+    };
+    let (router, _pinohub) = pinohub_server::build(config, Some(identify)).await.unwrap();
+    let server = server_kit::testing::Listening::start(router).await;
+    for (method, path) in [
+        (Method::POST, "/api/reports"),
+        (Method::GET, "/api/reports"),
+        (Method::GET, "/api/reports/01J00000000000000000000000"),
+        (Method::GET, "/api/reports/01J00000000000000000000000/raw"),
+        (Method::DELETE, "/api/reports/01J00000000000000000000000"),
     ] {
-        // The server may answer and close before the whole body is sent
-        if let Ok(res) = req(&s, Method::POST, ALICE, "/api/reports")
-            .json(&report(&text))
+        let res = reqwest::Client::new()
+            .request(method, server.url(path))
+            // Not trusted outside dev mode
+            .header("x-dev-user", ALICE)
             .send()
             .await
-        {
-            assert_eq!(res.status(), 413);
+            .unwrap();
+        assert_eq!(res.status(), 401, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn errors_do_not_repeat_what_was_sent_or_what_went_wrong() {
+    let s = DevServer::start().await;
+    let mut bad = report("x");
+    bad["app"] = json!("Private-Value");
+    for body in [
+        bad.to_string(),
+        "{\"text\": \"Private-Value\"".to_owned(),
+        "{\"schema\": \"Private-Value\"}".to_owned(),
+    ] {
+        let res = req(&s, Method::POST, ALICE, "/api/reports")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 400);
+        assert!(!res.text().await.unwrap().contains("Private"));
+    }
+    sql(
+        &s,
+        "CREATE TRIGGER fail BEFORE INSERT ON reports BEGIN SELECT RAISE(ABORT, 'Private-Detail'); END",
+    )
+    .await;
+    let res = post(&s, ALICE, &report("x")).await;
+    assert_eq!(res.status(), 500);
+    assert!(!res.text().await.unwrap().contains("Private"));
+}
+
+#[tokio::test]
+async fn an_id_is_never_a_path() {
+    let s = DevServer::start().await;
+    std::fs::write(s.dir.path().join("outside.txt"), "outside").unwrap();
+    for id in [
+        "..%2Foutside",
+        "..%2Fpinohub.db",
+        "..%2F..%2Fpinohub.db",
+        "%2Fetc%2Fpasswd",
+    ] {
+        for (method, suffix) in [
+            (Method::GET, ""),
+            (Method::GET, "/raw"),
+            (Method::DELETE, ""),
+        ] {
+            let res = req(&s, method, ALICE, &format!("/api/reports/{id}{suffix}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 404, "{id}{suffix}");
         }
     }
-    assert_eq!(rows(&s).await, 2);
-    assert_eq!(files(&s).len(), 2);
+    assert!(s.dir.path().join("outside.txt").exists());
 }
 
 #[tokio::test]
@@ -321,6 +558,48 @@ async fn reports_are_removed_after_30_days() {
 }
 
 #[tokio::test]
+async fn a_newer_versions_migration_does_not_stop_the_db_from_opening() {
+    let s = DevServer::start().await;
+    sql(
+        &s,
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (999, 'from a newer version', 1, x'00', 0)",
+    )
+    .await;
+    // And the rollback to before reports: its record goes, the table stays
+    sql(&s, "DELETE FROM _sqlx_migrations WHERE version = 2").await;
+    let path = s.pinohub.state().config.db_path();
+    pinohub_server::db::connect(&path)
+        .await
+        .unwrap()
+        .close()
+        .await;
+}
+
+#[tokio::test]
+async fn the_db_is_copied_before_an_update_and_old_copies_go() {
+    let s = DevServer::start().await;
+    create(&s, ALICE, "x").await;
+    let mut last = Default::default();
+    for _ in 0..pinohub_server::backup::KEEP_BACKUPS + 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        last = pinohub_server::backup::run(s.pinohub.state())
+            .await
+            .unwrap();
+    }
+    let copies = std::fs::read_dir(s.dir.path().join("backup"))
+        .unwrap()
+        .count();
+    assert_eq!(copies, pinohub_server::backup::KEEP_BACKUPS);
+    let pool = pinohub_server::db::connect(&last).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM reports")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[tokio::test]
 async fn a_failed_insert_leaves_no_file() {
     let s = DevServer::start().await;
     sql(
@@ -375,8 +654,20 @@ async fn the_cleanup_removes_what_has_no_counterpart() {
     std::fs::remove_file(dir.join(format!("{lost}.txt"))).unwrap();
     std::fs::write(dir.join("01J00000000000000000000000.txt"), "orphan").unwrap();
     std::fs::write(dir.join("01J00000000000000000000001.part"), "half").unwrap();
+    // Not names the server makes: left alone
+    std::fs::write(dir.join("notes.txt"), "mine").unwrap();
+    std::fs::write(dir.join("other.part"), "mine").unwrap();
+    std::fs::create_dir(dir.join("01J00000000000000000000002.txt")).unwrap();
     cleanup(&s, now_ms()).await;
-    assert_eq!(files(&s), vec![format!("{kept}.txt")]);
+    assert_eq!(
+        files(&s),
+        vec![
+            "01J00000000000000000000002.txt".to_owned(),
+            format!("{kept}.txt"),
+            "notes.txt".to_owned(),
+            "other.part".to_owned(),
+        ]
+    );
     assert_eq!(ids(&s, ALICE).await, vec![kept]);
     assert_eq!(rows(&s).await, 1);
 }

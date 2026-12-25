@@ -11,6 +11,7 @@
 //! sent a request ([`Identify`]); in dev mode `X-Dev-User` / `?dev_user=` does.
 
 pub mod auth;
+pub mod backup;
 pub mod clips;
 pub mod db;
 pub mod error;
@@ -78,6 +79,8 @@ pub struct AppState {
     pub up: UpHandlers,
     /// Held while a report's row and file change ([`reports`]).
     pub reports_lock: tokio::sync::Mutex<()>,
+    /// The slots of the reports being received ([`reports::MAX_UPLOADS`]).
+    pub report_uploads: Arc<tokio::sync::Semaphore>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -193,6 +196,7 @@ pub async fn build(
         auth,
         up: UpHandlers::default(),
         reports_lock: Default::default(),
+        report_uploads: Arc::new(tokio::sync::Semaphore::new(reports::MAX_UPLOADS)),
     });
     push::spawn_cleanup(state.clone());
     Ok((app(state.clone()), Pinohub(state)))

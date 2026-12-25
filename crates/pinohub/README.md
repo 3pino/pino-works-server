@@ -87,9 +87,13 @@
 | `400` | `unsupported_schema` | `schema` が `1` ではない |
 | `401` | `unauthorized` | Tailscale のユーザーを特定できない |
 | `404` | `not_found` | 存在しない・期限切れ・他の人のレポート |
+| `408` | `timeout` | 要求の本文を 60 秒以内に受け取れない |
 | `413` | `too_large` | 本文が 2 MiB を超える（要求全体は約 12 MiB まで） |
 | `415` | `unsupported_media_type` | `Content-Type` が `application/json` ではない |
+| `429` | `busy` | 同時に受け付けるのは 4 件まで（全員の合計）。少し待ってから送り直す。何も保存しない |
 | `500` | `internal` | 保存や読み出しの失敗。レポートは保存されない |
+
+前の版のサーバーに戻すときは、[サーバーの README の「前の版に戻す」](../../README.md#前の版に戻す) に従う。
 
 ## やり取り（WebSocket）
 
