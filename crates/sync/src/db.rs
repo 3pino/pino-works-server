@@ -468,7 +468,7 @@ pub(crate) async fn make_parents(
     for dir in names::ancestors(path) {
         match entry(conn, folder, dir).await?.map(|i| i.entry.kind) {
             Some(EntryKind::Dir) => {}
-            Some(EntryKind::File) => return Ok(false),
+            Some(EntryKind::File | EntryKind::Unknown) => return Ok(false),
             Some(EntryKind::Deleted) | None => {
                 record(conn, folder, dir, EntryKind::Dir, None, by, None).await?;
             }
