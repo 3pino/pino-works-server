@@ -1,6 +1,6 @@
 # 開発
 
-最終更新: ver.0.3.13
+最終更新: ver.0.3.17
 
 ## 構成
 
@@ -11,6 +11,7 @@
 | `crates/disnans` | `disnans-server`（ライブラリ）。Disnans の API・WebDAV・DB |
 | `crates/offsave` | `offsave-server`（ライブラリ）。Offsave の API・DB |
 | `crates/pinohub` | `pinohub-server`（ライブラリ）。デバイスへの配達（push）と、クリップボード・ファイルの共有、診断ログの受け取り。ほかのアプリは `Pinohub::send` でデバイスに送る |
+| `crates/sync` | `sync-server`（ライブラリ）。Pinohub Sync の API と DB（[README](crates/sync/README.md)） |
 
 アプリとクライアントが共有する型は、アプリのリポジトリの crate を、タグで固定して読む（`Cargo.toml` の `[workspace.dependencies]`）。
 
