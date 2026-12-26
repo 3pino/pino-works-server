@@ -1,6 +1,7 @@
 //! Undoing a large change of the share ("元に戻す"). Its paths are recorded before the first file
-//! changes. Until the share is as the index says again, nothing of the folder is read into the
-//! index ([`crate::scan`]); after a stop or a failure the undo goes on.
+//! changes. Until the share is as the index says again, what the change holds is not read into
+//! the index ([`crate::scan`]); after a stop or a failure the undo goes on. A path written since
+//! the person chose is not undone: it leaves the record, and what is there is a new change.
 
 use std::collections::HashSet;
 
@@ -28,7 +29,7 @@ struct Item {
     wanted: Wanted,
 }
 
-/// What concerns one path only does not stop the others. A path written to since the person chose
+/// What concerns one path only does not stop the others. A path which changes under the undo
 /// stays recorded; so does one which cannot be written, and the first such error is kept.
 fn one(result: AppResult<()>, failure: &mut Option<AppError>) -> AppResult<bool> {
     match result {
@@ -61,14 +62,54 @@ async fn items(conn: &mut SqliteConnection, folder: &str) -> AppResult<Vec<Item>
     Ok(items)
 }
 
+/// The recorded paths which are still to be undone: one whose file holds neither what the person
+/// saw nor what belongs there was written since, and is left as it is.
+async fn unwritten(
+    changing: &mut Changing<'_>,
+    conn: &mut SqliteConnection,
+    folder: &str,
+) -> AppResult<Vec<Item>> {
+    let mut unwritten = Vec::new();
+    for item in items(conn, folder).await? {
+        if matches!(look(changing, &item.path)?, Disk::File) {
+            let file = share::join(&changing.root()?, &item.path);
+            // one which cannot be read stays recorded
+            if let Ok(hash) = blocking(move || share::hash_file(&file)).await? {
+                let wanted = matches!(&item.wanted, Wanted::File(c) if c.hash == hash);
+                if !wanted && item.found.as_deref() != Some(hash.as_str()) {
+                    db::remove_undo(conn, folder, &item.path).await?;
+                    continue;
+                }
+            }
+        }
+        unwritten.push(item);
+    }
+    Ok(unwritten)
+}
+
+/// Whether something of the undo below a folder is still on the share.
+async fn holds_recorded(
+    changing: &mut Changing<'_>,
+    conn: &mut SqliteConnection,
+    folder: &str,
+    path: &str,
+) -> AppResult<bool> {
+    for (other, _) in db::undos(conn, folder).await? {
+        if names::is_under(&other, path) && !matches!(look(changing, &other)?, Disk::Missing) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Puts the share back as the index says at the recorded paths. Nothing is replaced but what the
-/// person saw when they chose. True: all of it is back.
+/// person saw when they chose. True: nothing is left to do.
 pub(crate) async fn run(
     changing: &mut Changing<'_>,
     conn: &mut SqliteConnection,
 ) -> AppResult<bool> {
     let folder = changing.folder.id.clone();
-    let mut items = items(conn, &folder).await?;
+    let mut items = unwritten(changing, conn, &folder).await?;
     let mut failure = None;
 
     // files where the index has none
@@ -97,10 +138,30 @@ pub(crate) async fn run(
                 db::keep_folder(conn, &folder, &item.path).await?;
                 kept.insert(item.path.clone());
             }
+            // it holds what was written since: it stays
+            Ok(Removal::Changed) => {
+                if !holds_recorded(changing, conn, &folder, &item.path).await? {
+                    db::remove_undo(conn, &folder, &item.path).await?;
+                }
+            }
             Ok(_) => {}
             Err(e) => {
                 one(Err(error::io(e)), &mut failure)?;
             }
+        }
+    }
+    // what a file written since stands in the way of cannot come back
+    for item in &items {
+        if matches!(item.wanted, Wanted::Nothing)
+            || !matches!(look(changing, &item.path)?, Disk::Blocked)
+        {
+            continue;
+        }
+        let in_the_way =
+            names::ancestors(&item.path).find(|dir| matches!(look(changing, dir), Ok(Disk::File)));
+        let recorded = db::undos(conn, &folder).await?;
+        if in_the_way.is_some_and(|file| !recorded.iter().any(|(path, _)| path == file)) {
+            db::remove_undo(conn, &folder, &item.path).await?;
         }
     }
     // folders which were deleted, parents first
@@ -180,7 +241,11 @@ pub(crate) async fn resume(state: &State, id: &str) -> AppResult<bool> {
         let mut changing = Changing::held(state, id).await?;
         let _share = state.config.share.lock.clone().lock_owned().await;
         let mut conn = state.pool.acquire().await?;
-        run(&mut changing, &mut conn).await
+        let done = run(&mut changing, &mut conn).await?;
+        if done {
+            db::forget_first_seen(&mut conn, id).await?;
+        }
+        Ok::<_, AppError>(done)
     };
     Ok(match done.await {
         Ok(done) => !done,

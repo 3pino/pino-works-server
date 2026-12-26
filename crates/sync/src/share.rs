@@ -485,6 +485,11 @@ fn swap_in(new: &Path, target: &Path, expected: &[String]) -> io::Result<Option<
         },
         Err(e) => Err(e),
         Ok(meta) if meta.is_file() => {
+            // A file which is not expected is not touched: moving it would make it look written
+            // just now, and so keep it from being read.
+            if !expected.contains(&hash_file(target)?) {
+                return Ok(None);
+            }
             // Swap first and check afterwards: whatever was there is then in our hands.
             exchange(new, target)?;
             match hash_file(new) {
@@ -518,6 +523,13 @@ pub(crate) fn take(root: &Path, rel: &str, expected: &str, aside: &Path) -> io::
         Disk::File => {}
     }
     let target = join(root, rel);
+    // as in [`swap_in`]
+    match hash_file(&target) {
+        Ok(found) if found != expected => return Ok(Taken::Changed),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Taken::Gone),
+        Err(e) => return Err(e),
+    }
     match fs::rename(&target, aside) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Taken::Gone),

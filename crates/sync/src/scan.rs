@@ -2,7 +2,7 @@
 //!
 //! A deletion is recorded only when the file is surely not there. A file which is being written is
 //! left for later. A large change waits for a person, as on a device; undoing it is
-//! [`crate::undo`].
+//! [`crate::undo`]. What is added while it waits is not part of it ([`FirstSeen`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -38,7 +38,7 @@ fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
 }
 
 /// The numbers of a change, and whether it is large. `deleted`, `added`: the contents; a deletion
-/// and an addition of the same content are a move.
+/// and an addition of the same content are a move. The new files are counted by the caller.
 fn count(deleted: Vec<&str>, added: Vec<&str>, changed: u64, total: u64) -> (MassCounts, bool) {
     let empties = !deleted.is_empty() && total + added.len() as u64 <= deleted.len() as u64;
     let moved = rules::moved(deleted.iter().copied(), added);
@@ -46,6 +46,7 @@ fn count(deleted: Vec<&str>, added: Vec<&str>, changed: u64, total: u64) -> (Mas
         deleted: moved.iter().filter(|m| !**m).count() as u64,
         changed,
         total,
+        added: 0,
     };
     let large = rules::is_mass_change(&counts, empties);
     (counts, large)
@@ -86,6 +87,51 @@ enum Change {
     },
 }
 
+/// What a large change of the share added and deleted when it was first seen. What is added later
+/// is not part of it: it is neither counted nor undone.
+#[derive(Debug, Default)]
+pub(crate) struct FirstSeen {
+    /// The new files, with their hash, and the new folders (None).
+    pub added: HashMap<String, Option<String>>,
+    pub deleted: HashSet<String>,
+}
+
+impl FirstSeen {
+    /// Whether a difference came after: a new file or folder, also one under a deleted name.
+    fn later(&self, change: &Change) -> bool {
+        match change {
+            Change::Folder { path } => !matches!(self.added.get(path), Some(None)),
+            Change::File {
+                path,
+                content,
+                replaces: None,
+                ..
+            } => self.added.get(path).and_then(Option::as_deref) != Some(content.hash.as_str()),
+            Change::File { path, .. } => self.deleted.contains(path),
+            Change::Delete { .. } | Change::Same { .. } => false,
+        }
+    }
+}
+
+/// The differences which are judged as one change.
+#[derive(Default)]
+struct Tally<'a> {
+    /// The contents; of a folder none.
+    deleted: Vec<&'a str>,
+    added: Vec<&'a str>,
+    changed: u64,
+    /// One for each difference, for the token.
+    lines: Vec<String>,
+}
+
+impl<'a> Tally<'a> {
+    fn delete(&mut self, path: &str, hash: Option<&'a str>) {
+        self.deleted.extend(hash);
+        self.lines
+            .push(format!("D\t{path}\t{}", hash.unwrap_or_default()));
+    }
+}
+
 /// A file of the share of which no copy could be kept.
 #[derive(Clone, Copy)]
 enum Skipped {
@@ -104,6 +150,8 @@ struct Reading {
     busy: bool,
     /// The new files which are being written, and since when.
     arriving: HashMap<String, Instant>,
+    /// Deletions are left out for a new file which is not ready.
+    held: bool,
     /// The files of the index which are not as it says and are still being written.
     unsettled: u64,
     /// Some file is not among the changes because no copy of it could be kept.
@@ -120,43 +168,25 @@ impl Reading {
             .all(|change| matches!(change, Change::Same { .. }))
     }
 
-    /// Whether the change is large once what is still being written is counted with it: then no
-    /// part of it is recorded.
-    fn going_on(&self) -> bool {
-        if self.unsettled == 0 {
-            return false;
-        }
-        let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), self.unsettled);
+    /// `first`: what the waiting change held when it was first seen; what came later is left out.
+    fn tally(&self, first: Option<&FirstSeen>) -> Tally<'_> {
+        let mut tally = Tally::default();
         for change in &self.changes {
-            match change {
-                Change::Delete { hash, .. } => deleted.extend(hash.as_deref()),
-                Change::File {
-                    content, replaces, ..
-                } => match replaces {
-                    Some(old) => changed += u64::from(*old != content.hash),
-                    None => added.push(content.hash.as_str()),
-                },
-                Change::Folder { .. } | Change::Same { .. } => {}
-            }
-        }
-        count(deleted, added, changed, self.total).1
-    }
-
-    /// The large change which this is, if it is one. `undoing`: an undo of one did not finish,
-    /// and whatever differs still waits.
-    fn waiting(&self, undoing: bool) -> Option<Waiting> {
-        let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), 0);
-        let mut lines = Vec::new();
-        for change in &self.changes {
-            match change {
-                Change::Delete { path, hash } => {
-                    deleted.extend(hash.as_deref());
-                    lines.push(format!(
-                        "D\t{path}\t{}",
-                        hash.as_deref().unwrap_or_default()
-                    ));
+            if first.is_some_and(|f| f.later(change)) {
+                // a new file under a deleted name: the old one stays deleted by the change
+                if let Change::File {
+                    path,
+                    replaces: Some(old),
+                    ..
+                } = change
+                {
+                    tally.delete(path, Some(old));
                 }
-                Change::Folder { path } => lines.push(format!("F\t{path}")),
+                continue;
+            }
+            match change {
+                Change::Delete { path, hash } => tally.delete(path, hash.as_deref()),
+                Change::Folder { path } => tally.lines.push(format!("F\t{path}")),
                 Change::File {
                     path,
                     content,
@@ -164,20 +194,70 @@ impl Reading {
                     ..
                 } => {
                     match replaces {
-                        Some(old) => changed += u64::from(*old != content.hash),
-                        None => added.push(content.hash.as_str()),
+                        Some(old) => tally.changed += u64::from(*old != content.hash),
+                        None => tally.added.push(content.hash.as_str()),
                     }
-                    lines.push(format!("W\t{path}\t{}", content.hash));
+                    tally.lines.push(format!("W\t{path}\t{}", content.hash));
                 }
                 Change::Same { .. } => {}
             }
         }
+        tally
+    }
+
+    /// What a large change which is seen now holds.
+    fn first_seen(&self) -> FirstSeen {
+        let mut first = FirstSeen::default();
+        for change in &self.changes {
+            match change {
+                Change::Delete { path, .. } => {
+                    first.deleted.insert(path.clone());
+                }
+                Change::Folder { path } => {
+                    first.added.insert(path.clone(), None);
+                }
+                Change::File {
+                    path,
+                    content,
+                    replaces: None,
+                    ..
+                } => {
+                    first.added.insert(path.clone(), Some(content.hash.clone()));
+                }
+                Change::File { .. } | Change::Same { .. } => {}
+            }
+        }
+        first
+    }
+
+    /// Whether the change is large once what is still being written is counted with it: then no
+    /// part of it is recorded.
+    fn going_on(&self, first: Option<&FirstSeen>) -> bool {
+        if self.unsettled == 0 {
+            return false;
+        }
+        let tally = self.tally(first);
+        let changed = tally.changed + self.unsettled;
+        count(tally.deleted, tally.added, changed, self.total).1
+    }
+
+    /// The large change which this is, if it is one. `undoing`: an undo of one did not finish,
+    /// and whatever differs still waits.
+    fn waiting(&self, undoing: bool, first: Option<&FirstSeen>) -> Option<Waiting> {
+        let Tally {
+            deleted,
+            added,
+            changed,
+            mut lines,
+        } = self.tally(first);
+        let new_files = added.len() as u64;
         let (mut counts, large) = count(deleted, added, changed, self.total);
         if !large && !(undoing && !lines.is_empty()) {
             return None;
         }
-        // an added file or folder which is left to take away
-        if counts.deleted == 0 && counts.changed == 0 {
+        counts.added = new_files;
+        // a folder which is left to take away, say
+        if counts.deleted == 0 && counts.changed == 0 && counts.added == 0 {
             counts.changed = lines.len() as u64;
         }
         lines.sort();
@@ -491,6 +571,7 @@ fn compare(input: Input) -> io::Result<Reading> {
         unkept,
         busy,
         arriving,
+        held: hold,
         unsettled,
         skipped,
         total,
@@ -549,10 +630,35 @@ async fn read(
 
 /// Records what was read. Returns whether the index changed.
 async fn record(conn: &mut SqliteConnection, folder: &str, reading: &Reading) -> AppResult<bool> {
+    let changes: Vec<&Change> = reading.changes.iter().collect();
+    record_changes(conn, folder, &changes, reading).await
+}
+
+/// Records what was added since the waiting change was first seen: it is not part of it. Returns
+/// whether the index changed.
+async fn take_in(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    reading: &Reading,
+    first: &FirstSeen,
+) -> AppResult<bool> {
+    let later: Vec<&Change> = reading.changes.iter().filter(|c| first.later(c)).collect();
+    if later.is_empty() {
+        return Ok(false);
+    }
+    record_changes(conn, folder, &later, reading).await
+}
+
+async fn record_changes(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    changes: &[&Change],
+    reading: &Reading,
+) -> AppResult<bool> {
     let by = share_author();
     let mut recorded = false;
     let mut tx = db::write(conn).await?;
-    for change in &reading.changes {
+    for &change in changes {
         match change {
             Change::Delete { path, .. } => {
                 let live = db::entry(&mut tx, folder, path)
@@ -641,23 +747,42 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
     if undoing && reading.unchanged() && !reading.busy && reading.skipped.is_none() {
         // nothing differs any more
         db::clear_undos(&mut conn, id).await?;
+        db::forget_first_seen(&mut conn, id).await?;
         undoing = false;
     }
-    if let Some(waiting) = reading.waiting(undoing) {
+    let first = db::first_seen(&mut conn, id).await?;
+    // While an undo is stopped, what was added since is not held back with it.
+    let taken = match &first {
+        Some(first) if undoing => take_in(&mut conn, id, &reading, first).await?,
+        _ => false,
+    };
+    if let Some(waiting) = reading.waiting(undoing, first.as_ref()) {
+        if first.is_none() {
+            db::set_first_seen(&mut conn, id, &reading.first_seen()).await?;
+        }
         let old = lock(&state.waiting).insert(id.to_owned(), waiting.clone());
         drop(conn);
-        if old.as_ref() != Some(&waiting) {
+        let new = old.as_ref() != Some(&waiting);
+        if new {
             tracing::info!(
                 deleted = waiting.counts.deleted,
                 changed = waiting.counts.changed,
+                added = waiting.counts.added,
                 "sync: a large change on the share waits for a person"
             );
+        }
+        if new || taken {
             state.notify(id, None).await;
         }
         return Ok(after);
     }
-    // Held back until it can be judged as a whole.
-    if undoing || reading.going_on() {
+    // Held back until it can be judged as a whole. So is the waiting change while deletions are
+    // left out of the reading.
+    if undoing || reading.going_on(first.as_ref()) || (first.is_some() && reading.held) {
+        drop(conn);
+        if taken {
+            state.notify(id, None).await;
+        }
         return Ok(Reconciled::Again);
     }
     lock(&state.waiting).remove(id);
@@ -666,6 +791,9 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
         return Ok(Reconciled::Done);
     }
     let recorded = record(&mut conn, id, &reading).await?;
+    if first.is_some() && reading.skipped.is_none() {
+        db::forget_first_seen(&mut conn, id).await?;
+    }
     drop(conn);
     if recorded {
         state.notify(id, None).await;
@@ -674,19 +802,40 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
 }
 
 /// Records what an undo of this reading puts back, before any of it is. What is on the share now
-/// is kept in the history.
-async fn begin_undo(conn: &mut SqliteConnection, folder: &str, reading: &Reading) -> AppResult<()> {
+/// is kept in the history. `first`: what came after the change was first seen stays.
+async fn begin_undo(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    reading: &Reading,
+    first: Option<&FirstSeen>,
+) -> AppResult<()> {
     let by = share_author();
     // path -> what the file there holds
     let mut paths: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     let mut tx = db::write(conn).await?;
     for change in &reading.changes {
+        if first.is_some_and(|f| f.later(change)) {
+            continue;
+        }
         match change {
             Change::Delete { path, .. } | Change::Folder { path } => {
                 paths.entry(path).or_insert(None);
             }
-            Change::File { path, content, .. } => {
+            Change::File {
+                path,
+                content,
+                replaces,
+                ..
+            } => {
                 db::keep_version(&mut tx, folder, path, content, &by).await?;
+                // A new file is taken away. The record of its deletion lists it among the
+                // changes, so that a person reaches its history.
+                let live = db::entry(&mut tx, folder, path)
+                    .await?
+                    .is_some_and(|i| i.entry.is_live());
+                if replaces.is_none() && !live {
+                    db::record(&mut tx, folder, path, EntryKind::Deleted, None, &by, None).await?;
+                }
                 paths.insert(path, Some(&content.hash));
             }
             Change::Same { path, stat } => {
@@ -709,11 +858,13 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
     let reading = read(state, &mut conn, &changing.folder)
         .await?
         .ok_or_else(error::storage_unavailable)?;
-    let waiting = reading.waiting(undoing);
+    let first = db::first_seen(&mut conn, id).await?;
+    let waiting = reading.waiting(undoing, first.as_ref());
     let shown = waiting.as_ref().is_some_and(|w| w.token == request.token);
     // A file which is written all the time does not stop the answer: it is judged by itself,
     // later. A large change which is still going on does.
-    if reading.going_on() || !shown {
+    let partly = first.is_some() && reading.held;
+    if reading.going_on(first.as_ref()) || partly || !shown {
         // what waits now is shown the next time the folder is asked for
         match waiting {
             Some(waiting) => lock(&state.waiting).insert(id.to_owned(), waiting),
@@ -727,6 +878,7 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
         PendingAction::Apply => {
             record(&mut conn, id, &reading).await?;
             db::clear_undos(&mut conn, id).await?;
+            db::forget_first_seen(&mut conn, id).await?;
             None
         }
         // only when everything written to the share is in the history first
@@ -736,9 +888,15 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
                 return Err(AppError::internal("a file of the share cannot be read"));
             }
             None => {
-                begin_undo(&mut conn, id, &reading).await?;
+                // what was added since the change was first seen stays, and is taken in
+                if let Some(first) = &first {
+                    take_in(&mut conn, id, &reading, first).await?;
+                }
+                begin_undo(&mut conn, id, &reading, first.as_ref()).await?;
                 Some(match undo::run(&mut changing, &mut conn).await {
-                    Ok(true) => Ok(()),
+                    Ok(true) => db::forget_first_seen(&mut conn, id)
+                        .await
+                        .map_err(AppError::from),
                     Ok(false) => Err(error::stale()),
                     Err(e) => Err(e),
                 })

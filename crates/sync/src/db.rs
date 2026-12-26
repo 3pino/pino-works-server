@@ -12,6 +12,7 @@ use pinohub_sync_protocol::{
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
 
+use crate::scan::FirstSeen;
 use crate::share::Stat;
 
 /// How long after a change a file is read once more: a second change within the same moment may
@@ -142,6 +143,10 @@ pub(crate) async fn remove_folder(
         .execute(&mut *tx)
         .await?;
     sqlx::query("DELETE FROM undos WHERE folder = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM waiting_paths WHERE folder = ?")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -829,6 +834,77 @@ pub(crate) async fn clear_undos(
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// What the waiting large change of the share held when it was first seen. None: none waits.
+pub(crate) async fn first_seen(
+    conn: &mut SqliteConnection,
+    folder: &str,
+) -> Result<Option<FirstSeen>, sqlx::Error> {
+    let waiting: Option<bool> = sqlx::query_scalar("SELECT waiting FROM folders WHERE id = ?")
+        .bind(folder)
+        .fetch_optional(&mut *conn)
+        .await?;
+    if waiting != Some(true) {
+        return Ok(None);
+    }
+    let mut first = FirstSeen::default();
+    let rows = sqlx::query("SELECT path, added, hash FROM waiting_paths WHERE folder = ?")
+        .bind(folder)
+        .fetch_all(conn)
+        .await?;
+    for row in rows {
+        let path: String = row.try_get("path")?;
+        if row.try_get("added")? {
+            first.added.insert(path, row.try_get("hash")?);
+        } else {
+            first.deleted.insert(path);
+        }
+    }
+    Ok(Some(first))
+}
+
+pub(crate) async fn set_first_seen(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    first: &FirstSeen,
+) -> Result<(), sqlx::Error> {
+    forget_first_seen(conn, folder).await?;
+    let mut tx = write(conn).await?;
+    let added = first.added.iter().map(|(path, hash)| (path, true, hash));
+    let none = None;
+    let deleted = first.deleted.iter().map(|path| (path, false, &none));
+    for (path, added, hash) in added.chain(deleted) {
+        sqlx::query("INSERT INTO waiting_paths (folder, path, added, hash) VALUES (?, ?, ?, ?)")
+            .bind(folder)
+            .bind(path)
+            .bind(added)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE folders SET waiting = 1 WHERE id = ?")
+        .bind(folder)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// The large change was answered, or is no more.
+pub(crate) async fn forget_first_seen(
+    conn: &mut SqliteConnection,
+    folder: &str,
+) -> Result<(), sqlx::Error> {
+    let mut tx = write(conn).await?;
+    sqlx::query("UPDATE folders SET waiting = 0 WHERE id = ?")
+        .bind(folder)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM waiting_paths WHERE folder = ?")
+        .bind(folder)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 /// A file taken off the share (or about to be).

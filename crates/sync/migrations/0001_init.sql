@@ -2,13 +2,15 @@
 -- stay on the share. Paths are relative to their sync folder.
 
 -- `seq`: the newest position of the folder's changes. `removed_at`: unregistered (its history stays).
+-- `waiting`: a large change of the share was seen and is not answered.
 CREATE TABLE folders (
     id TEXT PRIMARY KEY,
     path TEXT NOT NULL,
     settings TEXT NOT NULL,
     seq INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
-    removed_at INTEGER
+    removed_at INTEGER,
+    waiting INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX folders_path ON folders (path) WHERE removed_at IS NULL;
 
@@ -97,6 +99,16 @@ CREATE TABLE watchers (
     since INTEGER NOT NULL,
     seen_at INTEGER NOT NULL,
     PRIMARY KEY (folder, device)
+) WITHOUT ROWID;
+
+-- What the waiting large change added and deleted when it was first seen: what is added later is
+-- not part of it. `added`: a new file (`hash`) or folder (NULL); else the path was deleted.
+CREATE TABLE waiting_paths (
+    folder TEXT NOT NULL,
+    path TEXT NOT NULL,
+    added INTEGER NOT NULL,
+    hash TEXT,
+    PRIMARY KEY (folder, path, added)
 ) WITHOUT ROWID;
 
 -- The paths of an undo of a large change of the share which is not finished. What belongs there is
