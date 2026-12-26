@@ -3,7 +3,7 @@
 //! 参加者は WebSocket の接続ごとに1つ。サーバーが参加者の一覧を持つので、接続が切れれば自動で外れ、
 //! 通話から外す（kick）も確実に届く。音声は全員のあいだを `call.emit` で中継する
 //! （参加者 N 人なら N×(N-1) 本。1本は 50ms ごと・1KB ほど）。
-//! 負荷を抑えるため、送り手ごとに量を制限し（[`Bucket`]）、受け手の送信待ちが詰まっていたら捨てる。
+//! 負荷を抑えるため、送信者ごとに量を制限し（[`Bucket`]）、受け手の送信待ちが詰まっていたら捨てる。
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -30,7 +30,7 @@ const AUDIO_EVENT: &str = "audio";
 const MAX_PEER_CHARS: usize = 64;
 const MAX_DEVICE_CHARS: usize = 32;
 
-/// 送り手ごとの制限（トークンバケット）。1回の `call.emit` の重さは `1 + payload の KB`。
+/// 送信者ごとの制限（トークンバケット）。1回の `call.emit` の重さは `1 + payload の KB`。
 /// 音声（50ms ごと・約 1KB）は毎秒 40 ほどなので十分余る。超えた分は黙って捨てる。
 /// 画面共有の映像（base64 の JSON）が毎秒 2〜3MB 相当まで流れるように、Tailscale 内の少人数向けに広めにしている。
 /// 受け手の送信待ちが詰まったときの間引きは、これとは別に `send_lossy_to_conns` が行う。

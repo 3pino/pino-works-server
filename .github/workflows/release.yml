@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: create
-        uses: 3pino/works/.github/actions/release-create@v0.26.0
+        uses: 3pino/works/.github/actions/release-create@v0.27.0
         with:
           app: pino-works-server
 
@@ -66,7 +66,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     steps:
-      - uses: 3pino/works/.github/actions/release-publish@v0.26.0
+      - uses: 3pino/works/.github/actions/release-publish@v0.27.0
         with:
           app: pino-works-server
           version: ${{ needs.create-release.outputs.version }}

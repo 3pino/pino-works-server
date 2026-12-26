@@ -46,7 +46,7 @@ fn off_period(prev: &DeviceRow, extra: &Extra, now: Ms) -> Option<(Ms, Ms)> {
     (off_at >= prev.last_seen - SLACK && off_at <= booted + SLACK).then(|| (off_at.min(booted), booted))
 }
 
-/// ハートビートを受けたときの、接続の状態の通知と、記録の直し。
+/// ハートビートを受けたときの、接続の状態の通知と、記録の修正。
 pub(crate) async fn on_heartbeat(
     state: &AppState,
     prev: &DeviceRow,

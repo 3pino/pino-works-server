@@ -1,4 +1,4 @@
-//! ハートビートの見張り。途絶えたデバイスを「疑い」にして、友達に通知する。
+//! ハートビートの監視。途絶えたデバイスを「疑い」にして、友達に通知する。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,13 +17,13 @@ pub fn spawn(state: Arc<AppState>) {
         loop {
             interval.tick().await;
             if let Err(e) = tick(&state, now_ms()).await {
-                tracing::warn!("見張りに失敗しました: {}", e.message);
+                tracing::warn!("監視に失敗しました: {}", e.message);
             }
         }
     });
 }
 
-/// 1 回分の見張り。`now` を渡せるようにしてある（試験用）。
+/// 1 回分の監視。`now` を渡せるようにしてある（試験用）。
 pub async fn tick(state: &AppState, now: Ms) -> Result<(), crate::error::AppError> {
     let stale = devices::stale_online(&state.pool, now - state.config.suspect_after_ms).await?;
     for d in stale {

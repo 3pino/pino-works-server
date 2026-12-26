@@ -5,7 +5,7 @@
 //!   （[`crate::attachments`] が DB とファイルをそろえる）。直下だけで、中にフォルダは作れない。
 //! - それ以外（`data/shared/` の中）: 実際のファイル。作成・上書き・移動・コピー・削除ができる。
 //!
-//! 安全のための決まり:
+//! 安全のための規則:
 //! - パスは区切りごとに [`valid_name`] を通す（`..`・区切り文字・Windows で使えない名前は拒否）。
 //! - シンボリックリンクは辿らない（途中のどの要素もリンクなら拒否）。一覧にも出さない。
 //! - 共有フォルダへの書き込みは必ず一時ファイルに書いてから rename する。上書きでも既存の実体の中身は
@@ -239,7 +239,7 @@ fn app_err(e: crate::error::AppError) -> FsError {
     }
 }
 
-/// 拡張子から種類を決める（WebDAV で作ったファイル・送り手が種類を付けなかった添付用。分からなければ octet-stream）。
+/// 拡張子から種類を決める（WebDAV で作ったファイル・送信側が種類を付けなかった添付用。分からなければ octet-stream）。
 pub fn guess_mime(name: &str) -> String {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
     disnans_shared::mime::for_extension(ext)
@@ -438,7 +438,7 @@ impl SharedFs {
         }
     }
 
-    /// ゴミ箱の中の一覧: 直下は完了した項目（名前は決まりの名前）。項目の中は、フォルダの中身。
+    /// ゴミ箱の中の一覧: 直下は完了した項目（名前は仮想の名前）。項目の中は、フォルダの中身。
     async fn list_trash(&self, rest: &[String]) -> FsResult<Vec<Listed>> {
         match rest.split_first() {
             None => Ok(trash::ready_rows(&self.state)
@@ -822,7 +822,7 @@ impl SharedFs {
     }
 
     /// コピー。元は共有フォルダのファイル、または添付。先は共有フォルダ、または `attachments/` の中（新しい添付）。
-    /// `overwrite` の決まりは `rename` と同じ（添付の中身を差し替える形になる）。
+    /// `overwrite` の扱いは `rename` と同じ（添付の中身を差し替える形になる）。
     pub async fn copy(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
         match self.area_of(to).await {
             Area::Shared(to) => {
@@ -987,7 +987,7 @@ impl DavFile for ReadFile {
 enum Dest {
     /// 共有フォルダのファイル（`target` に rename する。`path` は通知の相対パス）。
     Shared { target: PathBuf, path: String },
-    /// 添付（別名 `name`。`mode` の決まりで作る・差し替える）。
+    /// 添付（別名 `name`。`mode` の指定に従って作る・差し替える）。
     Attachment { name: String, mode: Put },
 }
 

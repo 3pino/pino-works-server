@@ -13,7 +13,7 @@
 //!   付かない。アプリは、`ref` の合う方針で、送った利用区間が届いたと分かる
 //!
 //! - 認証は WebSocket と同じ: 接続元の Tailscale のユーザー（pinohub の接続のもの）と、デバイスのトークン
-//! - 友達のイベントは、もともと push で全デバイスに届くので、ここでは追いつきの送り直しをしない
+//! - 友達のイベントは、もともと push で全デバイスに届くので、ここでは追いつきの再送をしない
 //! - 友達がルールを変えたときの方針は、最後にこの経路を使ったデバイスへ、push で送る（WebSocket で
 //!   つながっているデバイスには、これまでどおり WebSocket で）
 
@@ -53,7 +53,7 @@ struct Route {
     at: Instant,
 }
 
-/// pinohub 経由のデバイスへの道と、方針の送り直しの依頼。
+/// pinohub 経由のデバイスへの道と、方針の再送の依頼。
 #[derive(Default)]
 pub struct UpRoutes {
     routes: Mutex<HashMap<String, Route>>,
@@ -174,7 +174,7 @@ async fn answer(state: &SharedState, login_name: &str, pinohub_device: &str, up:
     }
 }
 
-/// 方針の送り直しのタスク（push があるときだけ）。
+/// 方針を再送するタスク（push があるときだけ）。
 pub fn spawn(state: SharedState) {
     let Some(push) = state.push.clone() else {
         return;
