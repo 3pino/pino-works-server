@@ -196,13 +196,17 @@ pub async fn check(
     if let Some(value) = host_err.as_deref() {
         warn_failure(&allowed.seen, allowed.mode, "host", value, &req);
         if allowed.mode == OriginCheckMode::Enforce {
-            return Err(AppError::forbidden("許可されていないホストです"));
+            return Err(
+                AppError::forbidden("許可されていないホストです").with_reason("host_not_allowed")
+            );
         }
     }
     if let Some(value) = origin_err.as_deref() {
         warn_failure(&allowed.seen, allowed.mode, "origin", value, &req);
         if allowed.mode == OriginCheckMode::Enforce {
-            return Err(AppError::forbidden("許可されていないオリジンです"));
+            return Err(
+                AppError::forbidden("許可されていないオリジンです").with_reason("origin_not_allowed")
+            );
         }
     }
     Ok(next.run(req).await)

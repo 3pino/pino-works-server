@@ -12,15 +12,21 @@ pub struct AppError {
     pub code: &'static str,
     /// For people.
     pub message: String,
+    /// Why the request was refused before it reached the app (`not_tailnet`, ...), so that a client can say who
+    /// has to act. A fixed word: nothing about the user, the device or the server's state goes in it.
+    pub reason: Option<&'static str>,
 }
 
 pub type AppResult<T> = Result<T, AppError>;
 
-/// The body of an error (`{ code, message }`; disnans' `ApiError` has the same shape).
+/// The body of an error (`{ code, message }`, and `reason` where there is one; disnans' `ApiError` has the
+/// first two).
 #[derive(Serialize)]
 struct Body<'a> {
     code: &'a str,
     message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl AppError {
@@ -29,7 +35,13 @@ impl AppError {
             status,
             code,
             message: message.into(),
+            reason: None,
         }
+    }
+
+    pub fn with_reason(mut self, reason: &'static str) -> Self {
+        self.reason = Some(reason);
+        self
     }
 
     /// 400 with the code `bad_request`.
@@ -86,6 +98,7 @@ impl IntoResponse for AppError {
         let body = Body {
             code: self.code,
             message: &self.message,
+            reason: self.reason,
         };
         (self.status, Json(body)).into_response()
     }
@@ -105,6 +118,19 @@ mod tests {
         assert_eq!(
             json,
             serde_json::json!({ "code": "name_taken", "message": "使われています" })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reason_is_added_beside_code_and_message() {
+        let res = AppError::unauthorized("x")
+            .with_reason("not_tailnet")
+            .into_response();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "code": "unauthorized", "message": "x", "reason": "not_tailnet" })
         );
     }
 

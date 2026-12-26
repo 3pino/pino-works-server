@@ -109,12 +109,28 @@ pub async fn create(
     naming: Naming,
     library: bool,
 ) -> AppResult<FileRow> {
+    create_keyed(state, uploader_id, tmp, name, mime, naming, library, None).await
+}
+
+/// [`create`] for an upload that may arrive again: with an `upload_id` this uploader has used for a file that
+/// is still there, that file is returned and `tmp` is dropped.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_keyed(
+    state: &SharedState,
+    uploader_id: &str,
+    tmp: PathBuf,
+    name: &str,
+    mime: String,
+    naming: Naming,
+    library: bool,
+    upload_id: Option<&str>,
+) -> AppResult<FileRow> {
     // PUT・コピーの宛先は変えない。アップロード時は変換後の名前を直す。
     if naming == Naming::Exact && !crate::attachment_names::is_clean(name) {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(AppError::bad_request_with(
             "invalid_name",
-            "添付の名前には [ ] | は使えません。名前を変えてください",
+            "添付の名前には [ ] | は使用できません。名前を変更してください",
         ));
     }
     if library && let Err(err) = crate::shared_storage::require_ready(&state.config).await {
@@ -146,6 +162,15 @@ pub async fn create(
 
     let row = {
         let _guard = state.write_lock().await;
+        // The first copy got through and its answer did not (or both are on the way)
+        if let Some(upload_id) = upload_id
+            && let Some(existing) =
+                store::uploaded_as(&state.pool, uploader_id, upload_id).await?
+        {
+            drop(_guard);
+            files::remove_stored(&state.config, std::slice::from_ref(&id)).await;
+            return Ok(existing);
+        }
         let file_name = match naming {
             Naming::Exact => {
                 if store::live_by_key(&state.pool, &key(name)).await?.is_some() {
@@ -175,6 +200,9 @@ pub async fn create(
         let mut tx = state.pool.begin().await?;
         let queued = async {
             store::insert(&mut tx, &row).await?;
+            if let Some(upload_id) = upload_id {
+                store::record_upload(&mut tx, uploader_id, upload_id, &id).await?;
+            }
             if library && state.config.external_share() {
                 row.file_name =
                     crate::attachment_publication::queue(&mut tx, &id, naming == Naming::Exact)
@@ -345,7 +373,7 @@ pub async fn rename(
             if portable(new_name) != new_name {
                 return Err(AppError::bad_request_with(
                     "invalid_name",
-                    "この名前は使えません",
+                    "この名前は使用できません",
                 ));
             }
             remove_external(state, &other.id).await?;

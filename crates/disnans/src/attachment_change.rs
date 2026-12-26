@@ -71,7 +71,7 @@ pub(crate) async fn edit(
     if portable(to) != to {
         return Err(AppError::bad_request_with(
             "invalid_name",
-            "この名前は使えません",
+            "この名前は使用できません",
         ));
     }
     if from == to && input.is_none() {

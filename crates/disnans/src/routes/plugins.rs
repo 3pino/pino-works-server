@@ -153,8 +153,6 @@ fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
     if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
         return plugins::too_large();
     }
-    AppError::bad_request_with(
-        "invalid_upload",
-        format!("アップロードを読めませんでした: {err}"),
-    )
+    tracing::warn!("could not read the upload: {err}");
+    AppError::bad_request_with("invalid_upload", "アップロードを受信できませんでした")
 }
