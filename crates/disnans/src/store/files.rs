@@ -82,6 +82,40 @@ pub async fn get(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<FileRow>> {
         .await
 }
 
+/// The file the uploader's upload `client_id` became, if it is still there.
+pub async fn uploaded_as(
+    pool: &SqlitePool,
+    uploader_id: &str,
+    client_id: &str,
+) -> sqlx::Result<Option<FileRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM files WHERE deleted_at IS NULL AND id =
+           (SELECT file_id FROM sent_uploads WHERE uploader_id = ? AND client_id = ?)"
+    ))
+    .bind(uploader_id)
+    .bind(client_id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Remembers an upload, in the transaction that inserts its file.
+pub async fn record_upload(
+    conn: &mut SqliteConnection,
+    uploader_id: &str,
+    client_id: &str,
+    file_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO sent_uploads (uploader_id, client_id, file_id) VALUES (?, ?, ?)",
+    )
+    .bind(uploader_id)
+    .bind(client_id)
+    .bind(file_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// 生きている添付で、この別名（キー）のもの。
 pub async fn live_by_key(pool: &SqlitePool, alias_key: &str) -> sqlx::Result<Option<FileRow>> {
     sqlx::query_as(&format!(

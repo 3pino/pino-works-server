@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, Method};
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::tailscale::{Profile, Tailscale, default_display_name};
+use crate::tailscale::{Profile, Tailscale, default_display_name, is_tailnet_addr};
 
 /// The header that names the user in dev mode.
 pub const DEV_USER_HEADER: &str = "x-dev-user";
@@ -59,8 +59,16 @@ impl Auth {
     }
 
     /// The user who sent the request. 401 when they cannot be told (outside the tailnet, or no
-    /// [`Identify`]); 500 when tailscaled could not be asked. The future does not borrow the
-    /// request (a request's body is not `Sync`, so a borrow would make the middleware not `Send`).
+    /// [`Identify`]); 500 when tailscaled could not be asked. The error's `reason` says which:
+    /// - `not_tailnet`: the request did not come from a tailnet address
+    /// - `unknown_device`: it did, but this host's tailscaled does not know the device
+    /// - `tagged_device`: it came through Tailscale Serve from a tailnet device that has no user (Serve names
+    ///   none for a tagged device)
+    /// - `no_identify`: this server has no way to tell users apart
+    /// - `tailscale_unavailable`: tailscaled could not be asked
+    ///
+    /// The future does not borrow the request (a request's body is not `Sync`, so a borrow would
+    /// make the middleware not `Send`).
     pub fn profile(
         &self,
         addr: SocketAddr,
@@ -72,19 +80,46 @@ impl Auth {
             match &self.identify {
                 Some(identify) => Ok(identify(addr, req.headers())),
                 // No way to tell users apart: refuse rather than let everyone be the same user
-                None => Err(Err(AppError::unauthorized("利用者を確認できません"))),
+                None => Err(Err(
+                    AppError::unauthorized("利用者を確認できません").with_reason("no_identify")
+                )),
             }
         };
+        let from_tailnet = is_tailnet_addr(addr.ip());
+        let served_without_user = served_from_tailnet(addr, req.headers());
         async move {
             match asked {
                 Err(known) => known,
                 Ok(future) => future
                     .await
-                    .map_err(AppError::internal)?
-                    .ok_or_else(|| AppError::unauthorized("Tailscale のユーザーを特定できません")),
+                    .map_err(|e| AppError::internal(e).with_reason("tailscale_unavailable"))?
+                    .ok_or_else(|| {
+                        let reason = if from_tailnet {
+                            "unknown_device"
+                        } else if served_without_user {
+                            "tagged_device"
+                        } else {
+                            "not_tailnet"
+                        };
+                        AppError::unauthorized("Tailscale のユーザーを特定できません")
+                            .with_reason(reason)
+                    }),
             }
         }
     }
+}
+
+/// Whether Tailscale Serve relayed this request from a tailnet address: the peer is then the loopback, and
+/// Serve says where it came from in `X-Forwarded-For` (Funnel requests are marked, and come from outside).
+/// Only picks the reason of a refusal, so a forged header gains nothing.
+fn served_from_tailnet(addr: SocketAddr, headers: &HeaderMap) -> bool {
+    addr.ip().is_loopback()
+        && !headers.contains_key("tailscale-funnel-request")
+        && headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+            .is_some_and(is_tailnet_addr)
 }
 
 /// A CORS preflight or other `OPTIONS` request. offsave and pinohub let them through without a
@@ -194,6 +229,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(e.reason, Some("no_identify"));
     }
 
     #[tokio::test]
@@ -223,11 +259,43 @@ mod tests {
     #[tokio::test]
     async fn outsiders_get_401_and_a_dead_tailscaled_500() {
         let nobody: Identify = Arc::new(|_, _| Box::pin(async { Ok(None) }));
-        let e = Auth::new(false, Some(nobody))
-            .profile(peer(), &req("/", None))
-            .await
-            .unwrap_err();
+        let auth = Auth::new(false, Some(nobody));
+        let e = auth.profile(peer(), &req("/", None)).await.unwrap_err();
         assert_eq!(e.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(e.reason, Some("unknown_device"));
+        for (addr, reason) in [
+            ("[fd7a:115c:a1e0::1]:1", "unknown_device"),
+            ("[::ffff:100.64.0.1]:1", "unknown_device"),
+            ("100.63.255.255:1", "not_tailnet"),
+            ("100.128.0.1:1", "not_tailnet"),
+            ("192.168.1.10:1", "not_tailnet"),
+            ("127.0.0.1:1", "not_tailnet"),
+            ("[fd00::1]:1", "not_tailnet"),
+        ] {
+            let e = auth
+                .profile(addr.parse().unwrap(), &req("/", None))
+                .await
+                .unwrap_err();
+            assert_eq!(e.reason, Some(reason), "{addr}");
+        }
+        // Behind Tailscale Serve the peer is the loopback
+        for (peer, forwarded, funnel, reason) in [
+            ("127.0.0.1:1", "100.64.0.1", false, "tagged_device"),
+            ("[::1]:1", "fd7a:115c:a1e0::1", false, "tagged_device"),
+            ("127.0.0.1:1", "203.0.113.5", false, "not_tailnet"),
+            ("127.0.0.1:1", "100.64.0.1", true, "not_tailnet"),
+            ("192.168.1.10:1", "100.64.0.1", false, "not_tailnet"),
+        ] {
+            let mut r = req("/", None);
+            r.headers_mut()
+                .insert("x-forwarded-for", forwarded.parse().unwrap());
+            if funnel {
+                r.headers_mut()
+                    .insert("tailscale-funnel-request", "?1".parse().unwrap());
+            }
+            let e = auth.profile(peer.parse().unwrap(), &r).await.unwrap_err();
+            assert_eq!(e.reason, Some(reason), "{peer} {forwarded}");
+        }
         let dead = tailscale_identify(Arc::new(Tailscale::new(
             "/nonexistent/tailscaled.sock".into(),
         )));
@@ -236,6 +304,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(e.reason, Some("tailscale_unavailable"));
     }
 
     #[tokio::test]

@@ -53,9 +53,9 @@ pub fn reserved_root(name: &str) -> bool {
 }
 
 pub const ROOT_FILE_REASON: &str =
-    "ルート直下にはフォルダのみ作れます。ファイルは添付として送ってください";
+    "ルート直下にはフォルダのみ作成できます。ファイルは添付として送信してください";
 pub const RESERVED_REASON: &str =
-    "attachments と .trash は、ルート直下のフォルダの名前に使えません";
+    "attachments と .trash は、ルート直下のフォルダの名前に使用できません";
 
 /// ルート直下で、新しく作ろうとするものを断る理由（作ってよければ None）。
 /// - ルート直下に新しいファイルは作れない（既存のファイルの上書き・移動・削除は別に許す）。

@@ -289,7 +289,7 @@ struct Manifest {
 fn parse_manifest(data: &[u8]) -> AppResult<Manifest> {
     let invalid = |message: String| AppError::bad_request_with("invalid_manifest", message);
     let raw: RawManifest = serde_json::from_slice(data)
-        .map_err(|e| invalid(format!("manifest.json を読めません: {e}")))?;
+        .map_err(|e| invalid(format!("manifest.json を読み込めません: {e}")))?;
 
     let id = raw.id.unwrap_or_default();
     validate_id(&id)?;
@@ -501,7 +501,7 @@ async fn restore(dest: &Path, old: Option<&Path>) {
         && let Err(err) = tokio::fs::rename(old, dest).await
     {
         tracing::error!(
-            "プラグインのファイルを元に戻せませんでした（{}）: {err}",
+            "プラグインのファイルを復元できませんでした（{}）: {err}",
             dest.display()
         );
     }

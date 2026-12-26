@@ -83,7 +83,7 @@ pub(crate) async fn queue(conn: &mut SqliteConnection, id: &str, exact: bool) ->
         if base != original {
             return Err(AppError::bad_request_with(
                 "invalid_name",
-                "この名前は使えません",
+                "この名前は使用できません",
             ));
         }
         if taken.contains(&name_key(&name)) {

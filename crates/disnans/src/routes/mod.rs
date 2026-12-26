@@ -127,6 +127,7 @@ pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Ro
         .route("/avatars/{id}", get(users::avatar))
         .route("/messages", get(messages::list))
         .route("/messages/search", get(messages::search))
+        .route("/messages/cancel", post(messages::cancel))
         // ファイルサイズの上限はなし（ストリーミングでディスクに書く）
         .route(
             "/files",

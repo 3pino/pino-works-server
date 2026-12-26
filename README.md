@@ -124,9 +124,17 @@
    python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("DELETE FROM _sqlx_migrations WHERE version >= 2"); c.commit()' "<PINO_DATA_DIR>/pinohub/pinohub.db"
    ```
 
-4. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。
+4. **送信の重複の判定を追加した版（Disnans の DB の移行 22）より前へ戻す場合のみ**: Disnans の DB から、移行 22 の記録を削除する。削除しないと、サーバー全体が起動しない。`sent_messages` と `sent_uploads` の表は、残す。古い版に影響せず、次の更新でそのまま使う。
 
-診断ログの受け取りを追加した版より後の版から、その版以降へ戻すときは、手順 3 は要らない。Pinohub は、自分より新しい版の移行の記録を無視して起動する（Disnans と Offsave は無視しないので、これらの DB の移行が増えた版からは戻せない）。自動更新を再開するときは、手順 1 の設定を削除して、サービスを再起動する。
+   ```sh
+   sqlite3 "<PINO_DATA_DIR>/disnans/disnans.db" 'DELETE FROM _sqlx_migrations WHERE version = 22;'
+   ```
+
+   `sqlite3` コマンドが無い場合は、手順 3 の `python3` の例の、SQL と DB のパスを置き換えて実行する。
+
+5. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。
+
+診断ログの受け取りを追加した版より後の版から、その版以降へ戻すときは、手順 3 は要らない。Pinohub は、自分より新しい版の移行の記録を無視して起動する（Disnans と Offsave は無視しないので、これらの DB の移行が増えた版から戻すには、手順 4 のように記録の削除が要る）。自動更新を再開するときは、手順 1 の設定を削除して、サービスを再起動する。
 
 ## 障害の切り分け
 

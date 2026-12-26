@@ -67,7 +67,7 @@ fn map_err(e: FsError) -> AppError {
     match e {
         FsError::NotFound => AppError::not_found("見つかりません"),
         FsError::Forbidden => {
-            AppError::forbidden("この場所は変えられません（名前が使えない場合もあります）")
+            AppError::forbidden("この場所は変更できません。名前を使用できない場合もあります")
         }
         FsError::Exists => {
             AppError::new(StatusCode::CONFLICT, "exists", "同じ名前のものがあります")
@@ -78,7 +78,7 @@ fn map_err(e: FsError) -> AppError {
         FsError::NotImplemented => AppError::new(
             StatusCode::NOT_IMPLEMENTED,
             "unsupported",
-            "この環境では上書きしない移動ができないので、動かしません",
+            "この環境では移動できません",
         ),
         FsError::InsufficientStorage => AppError::new(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -195,7 +195,7 @@ pub(crate) async fn put(
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk
-            .map_err(|_| AppError::bad_request_with("invalid_body", "本文を読めませんでした"))?;
+            .map_err(|_| AppError::bad_request_with("invalid_body", "本文を受信できませんでした"))?;
         file.write_bytes(chunk).await.map_err(map_err)?;
     }
     // ここで名前が差し替わる（途中で切れたら一時ファイルは消える）

@@ -47,7 +47,7 @@ fn convert(tmp: &Path, dest: &Path) -> AppResult<()> {
     let invalid = || {
         AppError::bad_request_with(
             "invalid_image",
-            "画像を読めませんでした（JPEG / PNG / WebP / GIF などにしてください）",
+            "画像を読み込めませんでした。JPEG / PNG / WebP / GIF などの画像を選択してください",
         )
     };
     let format = match image_proc::detect(tmp) {

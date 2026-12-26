@@ -70,11 +70,11 @@ fn io_app(e: std::io::Error) -> AppError {
         std::io::ErrorKind::AlreadyExists => {
             AppError::new(StatusCode::CONFLICT, "exists", "同じ名前のものがあります")
         }
-        std::io::ErrorKind::PermissionDenied => AppError::forbidden("この場所は変えられません"),
+        std::io::ErrorKind::PermissionDenied => AppError::forbidden("この場所は変更できません"),
         std::io::ErrorKind::Unsupported => AppError::new(
             StatusCode::NOT_IMPLEMENTED,
             "unsupported",
-            "この環境では上書きしない移動ができないので、動かしません",
+            "この環境では移動できません",
         ),
         _ => AppError::internal(e),
     }
@@ -257,21 +257,21 @@ pub async fn trash_shared(
     segs: &[String],
 ) -> AppResult<SharedTrashEntry> {
     if segs.is_empty() || segs[0] == ATTACHMENTS_DIR {
-        return Err(AppError::forbidden("この場所はゴミ箱へ入れられません"));
+        return Err(AppError::forbidden("この場所はゴミ箱へ移動できません"));
     }
     // 仮想の `.trash` は、ゴミ箱そのもの（入れられない）
     if segs[0].eq_ignore_ascii_case(NAMESPACE) && namespace_active(state).await {
-        return Err(AppError::forbidden("この場所はゴミ箱へ入れられません"));
+        return Err(AppError::forbidden("この場所はゴミ箱へ移動できません"));
     }
     let fs = SharedFs::new(state, user_id);
     let _guard = state.write_lock().await;
     crate::shared_storage::require_ready(&state.config).await?;
     let src = fs
         .real_path(segs, true)
-        .map_err(|_| AppError::forbidden("この名前はゴミ箱へ入れられません"))?;
+        .map_err(|_| AppError::forbidden("この名前はゴミ箱へ移動できません"))?;
     let meta = std::fs::symlink_metadata(&src).map_err(io_app)?;
     if meta.file_type().is_symlink() {
-        return Err(AppError::forbidden("リンクはゴミ箱へ入れられません"));
+        return Err(AppError::forbidden("リンクはゴミ箱へ移動できません"));
     }
     let kind = if meta.is_dir() { KIND_DIR } else { KIND_FILE };
     let usage = {
@@ -476,17 +476,17 @@ pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
     // Pinohub Share の `public/` は直下にもファイルを置ける
     if !state.config.external_share() && row.kind == KIND_FILE && segs.len() == 1 {
         return Err(AppError::forbidden(
-            "ルート直下のファイルは戻せません（ゴミ箱の項目は残ります）。フォルダの中へ戻すか、名前を変えてください",
+            "ルート直下のファイルは復元できません。フォルダの中へ復元するか、名前を変更してください",
         ));
     }
     // 予約の名前（ルートの attachments）へは戻さない（実際のフォルダができてしまうため）
     if segs.first().is_some_and(|s| s == ATTACHMENTS_DIR) {
-        return Err(conflict("exists", "この名前は添付の場所なので戻せません"));
+        return Err(conflict("exists", "この名前は添付の場所のため復元できません"));
     }
     let fs = SharedFs::new(state, "");
     let target = fs
         .real_path(&segs, true)
-        .map_err(|_| conflict("invalid_name", "元の名前は使えないので戻せません"))?;
+        .map_err(|_| conflict("invalid_name", "元の名前を使用できないため復元できません"))?;
     if let Some((_, parent)) = segs.split_last() {
         let parent_path = fs
             .real_path(parent, true)
@@ -1163,8 +1163,8 @@ pub fn real_of(state: &SharedState, row: &Row, rest: &[String]) -> FsResult<Path
 fn fs_to_app(e: FsError) -> AppError {
     match e {
         FsError::NotFound => AppError::not_found("見つかりません"),
-        FsError::Forbidden => AppError::forbidden("この場所は読めません"),
-        _ => AppError::internal("ゴミ箱の内容を読めませんでした"),
+        FsError::Forbidden => AppError::forbidden("この場所は読み込めません"),
+        _ => AppError::internal("ゴミ箱の内容を読み込めませんでした"),
     }
 }
 
