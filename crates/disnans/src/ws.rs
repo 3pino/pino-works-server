@@ -63,6 +63,17 @@ async fn is_read(state: &SharedState, user: &User, n: &Notification) -> bool {
     }
 }
 
+/// The `hello` frame. What it says beside [`ServerEvent::Hello`] is added here and ignored by a client that
+/// does not know it.
+#[derive(serde::Serialize)]
+struct Hello {
+    #[serde(flatten)]
+    event: ServerEvent,
+    /// A `message.send` whose `client_id` this user already posted is not posted again, so a client may send
+    /// again what it has no answer for.
+    dedupes_client_id: bool,
+}
+
 async fn run(state: SharedState, user: User, ip: IpAddr, socket: WebSocket) {
     let connected = std::time::Instant::now();
     let users = match users::list(&state.pool).await {
@@ -72,9 +83,12 @@ async fn run(state: SharedState, user: User, ip: IpAddr, socket: WebSocket) {
             return;
         }
     };
-    let hello = ServerEvent::Hello {
-        me: user.clone(),
-        users,
+    let hello = Hello {
+        event: ServerEvent::Hello {
+            me: user.clone(),
+            users,
+        },
+        dedupes_client_id: true,
     };
     let (conn, mut queue) = state.hub.register(&user.id, ip, &hello);
     // 通話中なら、いまの参加者を送る

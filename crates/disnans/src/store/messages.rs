@@ -343,6 +343,53 @@ pub async fn update_body(
     Ok(())
 }
 
+/// The message the author's `message.send` with `client_id` became, if that send was posted. The message may
+/// have been deleted since.
+pub async fn sent_as(
+    pool: &SqlitePool,
+    author_id: &str,
+    client_id: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT message_id FROM sent_messages WHERE author_id = ? AND client_id = ?")
+        .bind(author_id)
+        .bind(client_id)
+        .fetch_optional(pool)
+        .await
+}
+
+/// Remembers a send, in the transaction that inserts its message.
+pub async fn record_send(
+    conn: &mut SqliteConnection,
+    author_id: &str,
+    client_id: &str,
+    message_id: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO sent_messages (author_id, client_id, message_id) VALUES (?, ?, ?)")
+        .bind(author_id)
+        .bind(client_id)
+        .bind(message_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// The `client_id` of each of `message_ids` that `author_id` sent, keyed by message ID.
+pub async fn client_ids_of(
+    pool: &SqlitePool,
+    author_id: &str,
+    message_ids: &[String],
+) -> sqlx::Result<HashMap<String, String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT message_id, client_id FROM sent_messages
+         WHERE author_id = ? AND message_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(author_id)
+    .bind(json_ids(message_ids))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// メッセージを消す。リアクション・添付ファイルの行は外部キーで一緒に消える。
 pub async fn delete(conn: &mut SqliteConnection, id: &str) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM messages WHERE id = ?")

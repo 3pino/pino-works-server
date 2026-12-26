@@ -165,6 +165,17 @@ fn parse_profile(p: UserProfile) -> Profile {
     }
 }
 
+/// Whether `ip` is an address Tailscale gives to devices (100.64.0.0/10 or fd7a:115c:a1e0::/48).
+pub fn is_tailnet_addr(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (64..128).contains(&b)
+        }
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
 /// ログイン名から表示名の初期値を作る（`alice@github` → `alice`）。
 pub fn default_display_name(login_name: &str) -> String {
     login_name

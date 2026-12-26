@@ -2,8 +2,9 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use disnans_shared::Message;
-use serde::Deserialize;
+use disnans_shared::{Message, User};
+use serde::{Deserialize, Serialize};
+use server_kit::auth::CurrentUser;
 
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
@@ -21,15 +22,41 @@ pub(crate) struct ListQuery {
     limit: Option<u32>,
 }
 
+/// A message in the history.
+#[derive(Serialize)]
+pub(crate) struct Listed {
+    #[serde(flatten)]
+    message: Message,
+    /// The `client_id` of the send that made this message, on the requester's own messages only: how a client
+    /// learns that a send it has no answer for was posted. Not named `client_id`, which released apps read
+    /// as "still being sent".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_client_id: Option<String>,
+}
+
 pub(crate) async fn list(
     State(state): State<SharedState>,
+    CurrentUser(user): CurrentUser<User>,
     Query(q): Query<ListQuery>,
-) -> AppResult<Json<Vec<Message>>> {
+) -> AppResult<Json<Vec<Listed>>> {
     let before = q.before.filter(|s| !s.is_empty());
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
     let list = messages::page(&state.pool, before.as_deref(), limit).await?;
-    Ok(Json(list))
+    let own: Vec<String> = list
+        .iter()
+        .filter(|m| m.author_id == user.id)
+        .map(|m| m.id.clone())
+        .collect();
+    let mut sent = messages::client_ids_of(&state.pool, &user.id, &own).await?;
+    Ok(Json(
+        list.into_iter()
+            .map(|message| Listed {
+                sent_client_id: sent.remove(&message.id),
+                message,
+            })
+            .collect(),
+    ))
 }
 
 #[derive(Deserialize)]

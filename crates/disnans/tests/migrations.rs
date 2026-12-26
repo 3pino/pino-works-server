@@ -151,6 +151,80 @@ async fn pending_migrations_back_up_the_database_first() {
     assert_eq!(threads, 1);
 }
 
+/// A database as the released server leaves it (up to 0021), with what a migration could damage.
+async fn released_db(path: &std::path::Path) {
+    let pool = open(path).await;
+    let all = sqlx::migrate!("./migrations");
+    let mut released = Migrator::DEFAULT;
+    released.migrations = all
+        .migrations
+        .iter()
+        .filter(|m| m.version <= 21)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    released.run(&pool).await.unwrap();
+
+    sqlx::raw_sql(&format!(
+        "INSERT INTO users (id, login_name, display_name, created_at)
+             VALUES ('U1', 'alice@test', 'alice', 0), ('U2', 'bob@test', 'bob', 0);
+         INSERT INTO messages (id, author_id, reply_to, body, created_at, edited_at)
+             VALUES ('{M1}', 'U1', NULL, 'first', 1, NULL), ('{M2}', 'U2', '{M1}', 'answer', 2, 3);
+         INSERT INTO reactions (message_id, user_id, emoji, created_at) VALUES ('{M1}', 'U2', '👍', 4);
+         INSERT INTO read_markers (user_id, scope, last_read_id, updated_at) VALUES ('U1', '', '{M2}', 5);"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn a_released_database_keeps_its_data_and_recognizes_resends_from_then_on() {
+    use disnans_server::testing::DevServer;
+    use disnans_shared::Message;
+
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().join("disnans.db");
+    released_db(&path).await;
+
+    let server = DevServer::start_on(data.path().to_owned(), tempfile::tempdir().unwrap()).await;
+    let list: Vec<serde_json::Value> = reqwest::Client::new()
+        .get(format!("http://{}/api/messages", server.addr))
+        .header("X-Dev-User", "alice@test")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // Posted before the server remembered sends: no client_id to name
+    assert!(list.iter().all(|m| m.get("sent_client_id").is_none()));
+    let list: Vec<Message> = list
+        .into_iter()
+        .map(|m| serde_json::from_value(m).unwrap())
+        .collect();
+    assert_eq!(
+        list.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(),
+        ["first", "answer"]
+    );
+    assert_eq!(list[0].reactions.len(), 1);
+    assert_eq!(list[1].reply_to.as_deref(), Some(M1));
+    assert_eq!(list[1].edited_at, Some(3));
+    let remembered: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sent_messages")
+        .fetch_one(&server.state.pool)
+        .await
+        .unwrap();
+    assert_eq!(remembered, 0);
+    server.stop().await;
+
+    // The database was saved before the migration
+    let backups = std::fs::read_dir(data.path().join("backup"))
+        .unwrap()
+        .count();
+    assert_eq!(backups, 1);
+}
+
 #[tokio::test]
 async fn a_current_database_is_not_backed_up_again() {
     let dir = tempfile::tempdir().unwrap();

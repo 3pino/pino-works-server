@@ -56,7 +56,7 @@ impl Hub {
         &self,
         user_id: &str,
         ip: IpAddr,
-        first: &ServerEvent,
+        first: &impl serde::Serialize,
     ) -> (ConnId, mpsc::Receiver<Utf8Bytes>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(QUEUE_SIZE);
@@ -197,7 +197,7 @@ impl Hub {
     }
 }
 
-fn encode(event: &ServerEvent) -> Utf8Bytes {
+fn encode(event: &impl serde::Serialize) -> Utf8Bytes {
     // ServerEvent は必ず JSON にできる
     serde_json::to_string(event).unwrap_or_default().into()
 }

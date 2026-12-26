@@ -37,14 +37,23 @@ pub struct SendMessage {
 }
 
 pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage) -> AppResult<()> {
+    let _guard = state.write_lock().await;
+
+    // A send that arrives again: the client did not get the answer. Looked up before any check, since what
+    // the first one referred to (a reply target, an attachment) may have changed since.
+    if !req.client_id.is_empty()
+        && let Some(message_id) =
+            messages::sent_as(&state.pool, &actor.user.id, &req.client_id).await?
+    {
+        return answer_again(state, actor, req.client_id, &message_id).await;
+    }
+
     let mut attachment_ids = req.attachment_ids;
     dedup_keep_order(&mut attachment_ids);
     // 長さは送られた本文（表示の形）で見る。添付の埋め込みは末尾に足す（旧クライアントの attachment_ids）
     validate_body(&req.body, !attachment_ids.is_empty())?;
     let stored = crate::links::to_stored(&state.pool, &actor.user.id, &req.body).await?;
     let body = crate::links::append_links(&stored, &attachment_ids);
-
-    let _guard = state.write_lock().await;
 
     let reply_author = match &req.reply_to {
         Some(reply_to) => {
@@ -65,20 +74,22 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     row.reply_to = req.reply_to.clone();
 
     let mut tx = state.pool.begin().await?;
-    let written = match messages::insert(&mut tx, &row).await {
-        Ok(()) => {
-            claim_or_fail(
-                &mut tx,
-                &body,
-                &attachment_ids,
-                &row.id,
-                &actor.user.id,
-                row.created_at,
-            )
-            .await
+    let written: AppResult<()> = async {
+        messages::insert(&mut tx, &row).await?;
+        if !req.client_id.is_empty() {
+            messages::record_send(&mut tx, &actor.user.id, &req.client_id, &row.id).await?;
         }
-        Err(err) => Err(err.into()),
-    };
+        claim_or_fail(
+            &mut tx,
+            &body,
+            &attachment_ids,
+            &row.id,
+            &actor.user.id,
+            row.created_at,
+        )
+        .await
+    }
+    .await;
     if let Err(err) = written {
         // drop の rollback は後で実行されるため、次の投稿と競合しないよう完了を待つ。
         tx.rollback().await?;
@@ -116,6 +127,32 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
         notify::plan(&message, &all_users, reply_author.as_deref(), Sender::User)
     {
         state.notifier.notify(&user_id, &notification);
+    }
+    Ok(())
+}
+
+/// Answers a send that was already posted: its message goes to the sender's connection only, with the
+/// `client_id`. Nothing is posted, broadcast or notified.
+async fn answer_again(
+    state: &AppState,
+    actor: &Actor<'_>,
+    client_id: String,
+    message_id: &str,
+) -> AppResult<()> {
+    let Some(message) = messages::get(&state.pool, message_id).await? else {
+        return Err(AppError::bad_request_with(
+            "message_deleted",
+            "このメッセージは削除されています",
+        ));
+    };
+    if let Some(conn) = actor.conn {
+        state.hub.send_to_conn(
+            conn,
+            &ServerEvent::MessageCreated {
+                client_id: Some(client_id),
+                message,
+            },
+        );
     }
     Ok(())
 }
