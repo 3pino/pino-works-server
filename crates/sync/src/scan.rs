@@ -363,7 +363,19 @@ fn compare(input: Input) -> io::Result<Reading> {
         }
     }
 
-    if !arriving {
+    if arriving {
+        // What takes the place of a held deletion waits with it: the index never has two
+        // spellings of one name, nor a folder where a file has not been deleted.
+        let held: HashSet<String> = gone.iter().map(|(path, _)| names::path_key(path)).collect();
+        let free = |change: &Change| match change {
+            Change::Folder { path } | Change::File { path, .. } => !names::ancestors(path)
+                .chain([path.as_str()])
+                .any(|p| held.contains(&names::path_key(p))),
+            Change::Delete { .. } | Change::Same { .. } => true,
+        };
+        folders.retain(free);
+        files.retain(free);
+    } else {
         changes.extend(
             gone.into_iter()
                 .map(|(path, hash)| Change::Delete { path, hash }),
@@ -633,4 +645,53 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
     drop((share, conn));
     state.notify(id, None).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use pinohub_sync_protocol::Entry;
+
+    use super::*;
+
+    #[test]
+    fn a_new_spelling_waits_with_the_held_deletion_of_the_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, sync_dir) = (dir.path().join("root"), dir.path().join("sync"));
+        fs::create_dir(&root).unwrap();
+        objects::prepare(&sync_dir).unwrap();
+        fs::write(root.join("note.md"), "new").unwrap();
+        // does not fit, so it is still on its way: nothing is taken as deleted yet
+        fs::write(root.join("big.bin"), [0; 100]).unwrap();
+        let old = Indexed {
+            entry: Entry {
+                path: "Note.md".into(),
+                kind: EntryKind::File,
+                content: Some(Content {
+                    hash: hash::hash_bytes(b"old"),
+                    size: 3,
+                    executable: false,
+                    modified_ms: 0,
+                    edited_ms: None,
+                }),
+                version: "1".into(),
+                seq: 1,
+                at_ms: 0,
+                author: share_author(),
+            },
+            disk: None,
+            checked_ms: 0,
+        };
+        let reading = compare(Input {
+            root,
+            sync_dir,
+            excludes: Excludes::new::<String>(&[]).unwrap(),
+            index: BTreeMap::from([("Note.md".to_owned(), old)]),
+            kept: HashSet::new(),
+            settle_ms: 0,
+            open: HashSet::new(),
+            room: 10,
+        })
+        .unwrap();
+        assert!(reading.changes.is_empty());
+    }
 }
