@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State as AxumState};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State as AxumState};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -15,11 +15,13 @@ use futures_util::StreamExt;
 use pinohub_server::Profile;
 use pinohub_sync_protocol::api::{
     ChangesQuery, ChangesResponse, CommitRequest, CommitResponse, ConflictList, CreateFolder,
-    DEVICE_HEADER, FolderList, MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PendingRequest,
-    ResolveRequest, RestoreRequest, UpdateFolder, VersionList,
+    DEVICE_HEADER, FolderList, MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PROTOCOL_HEADER,
+    PROTOCOL_VERSION, PendingRequest, ResolveRequest, RestoreRequest, UpdateFolder, VersionList,
+    code,
 };
 use pinohub_sync_protocol::{Author, Entry, FolderInfo, Via, hash, path as names};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use server_kit::auth::CurrentUser;
 use server_kit::error::{AppError, AppResult};
 use server_kit::origin::{self, AllowedOrigins};
@@ -29,10 +31,6 @@ use tokio_util::io::ReaderStream;
 
 use crate::share::Held;
 use crate::{State, blocking, commit, db, error, folders, objects, scan};
-
-/// The protocol the server speaks: an app of another one is told to update.
-const PROTOCOL_HEADER: &str = "x-pino-sync-protocol";
-const PROTOCOL: &str = "1";
 
 type Shared = AxumState<Arc<State>>;
 type User = CurrentUser<Profile>;
@@ -67,15 +65,41 @@ pub(crate) fn router(state: Arc<State>) -> Router {
 }
 
 async fn protocol(request: Request, next: Next) -> Response {
-    match request.headers().get(PROTOCOL_HEADER) {
-        // the engine of this `rev` does not send it yet
-        Some(value) if value != PROTOCOL => AppError::new(
+    let ours = PROTOCOL_VERSION.to_string();
+    let theirs = request.headers().get(PROTOCOL_HEADER);
+    if theirs.is_some_and(|value| value.as_bytes() == ours.as_bytes()) {
+        next.run(request).await
+    } else {
+        AppError::new(
             StatusCode::UPGRADE_REQUIRED,
-            "upgrade_required",
-            "アプリの更新が必要です",
+            code::UPGRADE_REQUIRED,
+            "アプリかサーバーの更新が必要です",
         )
-        .into_response(),
-        _ => next.run(request).await,
+        .into_response()
+    }
+}
+
+/// A request's JSON. What cannot be read, a value of a later version included, is a bad request.
+struct Sent<T>(T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Sent<T> {
+    type Rejection = AppError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, AppError> {
+        match Json::<T>::from_request(request, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(rejection) => {
+                let status = match rejection.status() {
+                    StatusCode::PAYLOAD_TOO_LARGE => StatusCode::PAYLOAD_TOO_LARGE,
+                    _ => StatusCode::BAD_REQUEST,
+                };
+                Err(AppError::new(
+                    status,
+                    code::BAD_REQUEST,
+                    "要求の形式が正しくありません",
+                ))
+            }
+        }
     }
 }
 
@@ -134,7 +158,7 @@ async fn list(AxumState(state): Shared) -> AppResult<Json<FolderList>> {
 
 async fn create(
     AxumState(state): Shared,
-    Json(request): Json<CreateFolder>,
+    Sent(request): Sent<CreateFolder>,
 ) -> AppResult<Json<FolderInfo>> {
     detached(async move { folders::create(&state, request).await })
         .await
@@ -144,7 +168,7 @@ async fn create(
 async fn update(
     AxumState(state): Shared,
     Path(id): Path<String>,
-    Json(request): Json<UpdateFolder>,
+    Sent(request): Sent<UpdateFolder>,
 ) -> AppResult<Json<FolderInfo>> {
     detached(async move { folders::update(&state, &id, request.settings).await })
         .await
@@ -208,7 +232,7 @@ async fn changes(
 async fn missing(
     AxumState(state): Shared,
     Path(id): Path<String>,
-    Json(request): Json<MissingRequest>,
+    Sent(request): Sent<MissingRequest>,
 ) -> AppResult<Json<MissingResponse>> {
     let held = usable(&state, &id).await?;
     if !request.hashes.iter().all(|h| hash::is_hash(h)) {
@@ -320,7 +344,7 @@ async fn commit_ops(
     Path(id): Path<String>,
     CurrentUser(user): User,
     headers: HeaderMap,
-    Json(mut request): Json<CommitRequest>,
+    Sent(mut request): Sent<CommitRequest>,
 ) -> AppResult<Json<CommitResponse>> {
     let sender = device(&headers);
     request.device = request.device.chars().take(100).collect();
@@ -354,7 +378,7 @@ async fn resolve(
     Path((id, conflict)): Path<(String, String)>,
     CurrentUser(user): User,
     headers: HeaderMap,
-    Json(request): Json<ResolveRequest>,
+    Sent(request): Sent<ResolveRequest>,
 ) -> AppResult<StatusCode> {
     let by = author(&state, user.login_name, &headers).await?;
     let sender = device(&headers);
@@ -397,7 +421,7 @@ async fn restore(
     Path(id): Path<String>,
     CurrentUser(user): User,
     headers: HeaderMap,
-    Json(request): Json<RestoreRequest>,
+    Sent(request): Sent<RestoreRequest>,
 ) -> AppResult<Json<Entry>> {
     let by = author(&state, user.login_name, &headers).await?;
     let sender = device(&headers);
@@ -413,7 +437,7 @@ async fn restore(
 async fn pending(
     AxumState(state): Shared,
     Path(id): Path<String>,
-    Json(request): Json<PendingRequest>,
+    Sent(request): Sent<PendingRequest>,
 ) -> AppResult<StatusCode> {
     detached(async move { scan::answer(&state, &id, request).await }).await?;
     Ok(StatusCode::NO_CONTENT)

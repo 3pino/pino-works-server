@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::path as names;
-use pinohub_sync_protocol::{FolderInfo, FolderSettings, FolderState};
+use pinohub_sync_protocol::{ConflictPolicy, FolderInfo, FolderSettings, FolderState};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
@@ -54,6 +54,9 @@ fn invalid_path(message: &str) -> AppError {
 }
 
 pub(crate) fn check_settings(settings: &FolderSettings) -> AppResult<()> {
+    if settings.conflict == ConflictPolicy::Unknown {
+        return Err(error::bad_request("競合の扱いが正しくありません"));
+    }
     Excludes::new(&settings.excludes)
         .map(drop)
         .map_err(|_| error::bad_request("除外の書式が正しくありません"))

@@ -70,8 +70,8 @@ async fn check_one(
         root.as_deref()
             .map(|r| share::temp_path(r, &aside.path, &aside.id)),
     );
-    let expired =
-        db::now_ms().saturating_sub(aside.at_ms) >= i64::try_from(KEEP_FOR.as_millis()).unwrap_or(0);
+    let expired = db::now_ms().saturating_sub(aside.at_ms)
+        >= i64::try_from(KEEP_FOR.as_millis()).unwrap_or(0);
     let mut done = true;
     for place in places {
         let looks = match fs::symlink_metadata(&place) {
@@ -98,8 +98,7 @@ async fn check_one(
                     }
                 }
                 // still being written: looked at again
-                let Some((hash, stat)) =
-                    objects::store(&sync_dir, &place).map_err(error::io)?
+                let Some((hash, stat)) = objects::store(&sync_dir, &place).map_err(error::io)?
                 else {
                     done = false;
                     continue;

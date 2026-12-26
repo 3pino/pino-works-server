@@ -13,7 +13,7 @@ use pinohub_sync_protocol::api::{PendingAction, PendingRequest};
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::path as names;
 use pinohub_sync_protocol::{Content, EntryKind, MassCounts, hash, rules};
-use server_kit::error::AppResult;
+use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::aside::share_author;
@@ -85,6 +85,13 @@ enum Change {
     },
 }
 
+/// A file of the share of which no copy could be kept.
+#[derive(Clone, Copy)]
+enum Skipped {
+    NoRoom,
+    Unreadable,
+}
+
 struct Reading {
     /// When the reading began.
     at_ms: i64,
@@ -94,6 +101,8 @@ struct Reading {
     unkept: Vec<String>,
     /// Something was still being written: read again later.
     busy: bool,
+    /// Some file is not among the changes because no copy of it could be kept.
+    skipped: Option<Skipped>,
     /// The files in the index before.
     total: u64,
 }
@@ -302,6 +311,7 @@ fn compare(input: Input) -> io::Result<Reading> {
 
     let mut files = Vec::new();
     let mut busy = false;
+    let mut skipped = None;
     // a new file which is not ready may be the other half of a move
     let mut arriving = false;
     for (path, looks) in &found.files {
@@ -338,6 +348,7 @@ fn compare(input: Input) -> io::Result<Reading> {
         if looks.size > room {
             tracing::warn!("sync: not enough free space to read a file of the share");
             arriving |= known.is_none();
+            skipped = Some(Skipped::NoRoom);
             continue;
         }
         match objects::store(&sync_dir, &file) {
@@ -359,6 +370,7 @@ fn compare(input: Input) -> io::Result<Reading> {
             Err(e) => {
                 tracing::warn!("sync: cannot read a file of the share: {e}");
                 arriving |= known.is_none();
+                skipped = Some(Skipped::Unreadable);
             }
         }
     }
@@ -388,6 +400,7 @@ fn compare(input: Input) -> io::Result<Reading> {
         changes,
         unkept,
         busy,
+        skipped,
         total,
     })
 }
@@ -639,7 +652,14 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
         PendingAction::Apply => {
             record(&mut conn, id, &reading).await?;
         }
-        PendingAction::Restore => put_back(&mut changing, &mut conn, &reading).await?,
+        // only when everything written to the share is in the history first
+        PendingAction::Restore => match reading.skipped {
+            Some(Skipped::NoRoom) => return Err(error::insufficient_storage()),
+            Some(Skipped::Unreadable) => {
+                return Err(AppError::internal("a file of the share cannot be read"));
+            }
+            None => put_back(&mut changing, &mut conn, &reading).await?,
+        },
     }
     lock(&state.waiting).remove(id);
     drop((share, conn));

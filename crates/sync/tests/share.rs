@@ -12,7 +12,6 @@ use pinohub_sync_protocol::api::{
     PendingRequest, ResolveRequest, RestoreRequest,
 };
 use pinohub_sync_protocol::{Entry, EntryKind, FolderSettings, FolderState, Via, hash};
-use reqwest::header::{HeaderMap, HeaderValue};
 use sync_server::testing::{DevSync, Options};
 
 const LAPTOP: &str = "laptop-device-0001";
@@ -23,11 +22,8 @@ fn start() -> DevSync {
 }
 
 fn client() -> reqwest::blocking::Client {
-    let mut headers = HeaderMap::new();
-    headers.insert("x-pino-sync-protocol", HeaderValue::from_static("1"));
     reqwest::blocking::Client::builder()
         .no_proxy()
-        .default_headers(headers)
         .build()
         .expect("client")
 }
@@ -478,18 +474,37 @@ fn which_folders_can_be_registered() {
 #[test]
 fn a_device_of_another_protocol_is_told_to_update() {
     let server = start();
-    let plain = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap();
     let url = format!("{}/pinohub/api/sync/folders", server.url());
-    let response = plain
-        .get(url)
-        .header("x-pino-sync-protocol", "0")
-        .send()
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 426);
-    assert!(response.text().unwrap().contains("upgrade_required"));
+    for version in [Some("0"), None] {
+        let mut request = client().post(&url).body("{}");
+        if let Some(version) = version {
+            request = request.header("x-pino-sync-protocol", version);
+        }
+        let response = request.send().unwrap();
+        assert_eq!(response.status().as_u16(), 426);
+        assert!(response.text().unwrap().contains("upgrade_required"));
+    }
+}
+
+#[test]
+fn a_value_the_server_does_not_know_is_a_bad_request() {
+    let server = start();
+    let url = format!("{}/pinohub/api/sync/folders", server.url());
+    for body in [
+        r#"{"path":"notes","settings":{"conflict":"ask_later","excludes":[]}}"#,
+        r#"{"path":1}"#,
+    ] {
+        let response = client()
+            .post(&url)
+            .header("x-pino-sync-protocol", "1")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 400, "{body}");
+        assert!(response.text().unwrap().contains("bad_request"));
+    }
+    assert!(!server.share().join("public/notes").exists());
 }
 
 /// The data of the messages which wait for a device.

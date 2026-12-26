@@ -1827,8 +1827,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.16"
-source = "git+https://github.com/3pino/pinohub?rev=4f5dcc0b9719148aa42091435b22d15292ec8943#4f5dcc0b9719148aa42091435b22d15292ec8943"
+version = "0.3.17-beta.1"
+source = "git+https://github.com/3pino/pinohub?rev=18f8ab456706bb204d647369cb682aa5ee6b9ef9#18f8ab456706bb204d647369cb682aa5ee6b9ef9"
 dependencies = [
  "jiff",
  "libc",
@@ -1844,8 +1844,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.16"
-source = "git+https://github.com/3pino/pinohub?rev=4f5dcc0b9719148aa42091435b22d15292ec8943#4f5dcc0b9719148aa42091435b22d15292ec8943"
+version = "0.3.17-beta.1"
+source = "git+https://github.com/3pino/pinohub?rev=18f8ab456706bb204d647369cb682aa5ee6b9ef9#18f8ab456706bb204d647369cb682aa5ee6b9ef9"
 dependencies = [
  "ignore",
  "serde",

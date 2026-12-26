@@ -26,6 +26,11 @@ impl TestServer for Real {
     }
 
     fn share_write(&self, folder: &str, path: &str, content: &[u8]) {
+        self.share_write_unnoticed(folder, path, content);
+        self.0.reconcile(folder);
+    }
+
+    fn share_write_unnoticed(&self, folder: &str, path: &str, content: &[u8]) {
         let root = self.0.folder(folder);
         // over SMB, what is in the way is removed first
         for dir in names::ancestors(path) {
@@ -40,6 +45,9 @@ impl TestServer for Real {
         }
         fs::create_dir_all(file.parent().expect("parent")).expect("folders");
         fs::write(file, content).expect("write");
+    }
+
+    fn share_notice(&self, folder: &str) {
         self.0.reconcile(folder);
     }
 

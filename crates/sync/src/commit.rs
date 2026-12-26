@@ -100,9 +100,10 @@ impl<'a> Changing<'a> {
         })
     }
 
-    /// Whether the share has, at or above `path`, a name differing only by case which is not read
-    /// yet.
-    fn name_taken_on_share(&mut self, root: &Path, path: &str) -> AppResult<bool> {
+    /// What to answer when the share has, at or above `path`, a name differing only by case which
+    /// the index does not have. `Stale` while it is still to be read; `NameTaken` when it is never
+    /// read (excluded, a link).
+    fn share_clash(&mut self, root: &Path, path: &str) -> AppResult<Option<Written>> {
         let mut dir = root.to_path_buf();
         let mut rel = String::new();
         for part in path.split('/') {
@@ -116,14 +117,26 @@ impl<'a> Changing<'a> {
                     .names
                     .get(&rel)
                     .and_then(|l| l.get(&names::name_key(part)));
-                return Ok(
-                    other.is_some_and(|n| n != part && fs::symlink_metadata(dir.join(n)).is_ok())
-                );
+                let Some(other) = other.filter(|n| *n != part) else {
+                    return Ok(None);
+                };
+                let Ok(meta) = fs::symlink_metadata(dir.join(other)) else {
+                    return Ok(None);
+                };
+                let other_path = names::join((!rel.is_empty()).then_some(rel.as_str()), other);
+                let read_later = (meta.is_file() || meta.is_dir())
+                    && names::check_name(other).is_ok()
+                    && !self.excludes.is_excluded(&other_path, meta.is_dir());
+                return Ok(Some(if read_later {
+                    Written::Stale
+                } else {
+                    Written::NameTaken
+                }));
             }
             dir = exact;
             rel = names::join((!rel.is_empty()).then_some(rel.as_str()), part);
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The note of a file which is about to be taken off the share.
@@ -217,8 +230,8 @@ impl<'a> Changing<'a> {
             return Ok(Written::NameTaken);
         }
         let root = self.root()?;
-        if self.name_taken_on_share(&root, path)? {
-            return Ok(Written::NameTaken);
+        if let Some(clash) = self.share_clash(&root, path)? {
+            return Ok(clash);
         }
         let known = live.and_then(Indexed::file_hash).map(str::to_owned);
         let expected = known
@@ -440,8 +453,8 @@ impl<'a> Changing<'a> {
             return Ok(OpResult::Stale { current: live });
         }
         let root = self.root()?;
-        if self.name_taken_on_share(&root, path)? {
-            return Ok(rejected(code::NAME_TAKEN));
+        if let Some(clash) = self.share_clash(&root, path)? {
+            return Ok(self.refused(&clash, live));
         }
         match share::look(&root, path).map_err(error::io)? {
             Disk::Missing => share::make_dirs(&root, path).map_err(error::io)?,
@@ -816,6 +829,12 @@ pub(crate) async fn resolve(
             }
         }
         Choice::Both => {
+            // no name in a folder which is now spelled otherwise can be used
+            if let Some(parent) = names::parent(&chosen.path)
+                && db::clashes(&mut conn, id, parent).await?
+            {
+                return Err(error::name_taken());
+            }
             let copy = changing.copy_name(&mut conn, &chosen).await?;
             changing
                 .must_write(&mut conn, &copy, &chosen.content, &by)

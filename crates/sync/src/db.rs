@@ -196,18 +196,19 @@ impl Indexed {
     }
 }
 
+// The server records no `Unknown`: it is only what an app reads from a later server.
 fn kind_text(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::File => "file",
         EntryKind::Dir => "dir",
-        EntryKind::Deleted => "deleted",
+        EntryKind::Deleted | EntryKind::Unknown => "deleted",
     }
 }
 
 fn via_text(via: Via) -> &'static str {
     match via {
         Via::Device => "device",
-        Via::Share => "share",
+        Via::Share | Via::Unknown => "share",
     }
 }
 
