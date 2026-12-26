@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "disnans-server"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "bytes",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "offsave-server"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1781,7 +1781,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pino-works-server"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "disnans-server",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "pinohub-server"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "futures-util",
@@ -2438,7 +2438,7 @@ dependencies = [
 
 [[package]]
 name = "server-kit"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "http-body-util",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "sync-server"
-version = "0.3.16"
+version = "0.3.17"
 dependencies = [
  "axum",
  "futures-util",
