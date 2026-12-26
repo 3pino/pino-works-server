@@ -30,7 +30,7 @@ pub struct AppState {
     ///
     /// 少人数なので並列に書く必要はない。直列にすると SQLite のロックの競合を避けられ、
     /// さらに配信の順番も DB に書いた順番と一致する（ロックを持ったまま配信する）。
-    write_lock: Mutex<()>,
+    write_lock: Arc<Mutex<()>>,
     // A cancelled request must not let a second publish race its in-flight blocking copy.
     publication_io: Arc<Mutex<()>>,
 }
@@ -55,7 +55,7 @@ impl AppState {
             presence: Presence::default(),
             auth,
             started: Instant::now(),
-            write_lock: Mutex::new(()),
+            write_lock: Arc::new(Mutex::new(())),
             publication_io: Arc::new(Mutex::new(())),
         }
     }
@@ -66,5 +66,10 @@ impl AppState {
 
     pub async fn write_lock(&self) -> MutexGuard<'_, ()> {
         self.write_lock.lock().await
+    }
+
+    /// [`AppState::write_lock`], for another writer of the share in this process (Pinohub Sync).
+    pub fn write_lock_handle(&self) -> Arc<Mutex<()>> {
+        self.write_lock.clone()
     }
 }

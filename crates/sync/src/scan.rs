@@ -1,0 +1,631 @@
+//! Reading the share: what was written there over SMB or by other programs goes into the index.
+//!
+//! A deletion is recorded only when the file is surely not there. A file which is being written is
+//! left for later. A large change waits for a person, as on a device.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use pinohub_sync_protocol::api::{PendingAction, PendingRequest};
+use pinohub_sync_protocol::exclude::Excludes;
+use pinohub_sync_protocol::path as names;
+use pinohub_sync_protocol::{Content, EntryKind, MassCounts, hash, rules};
+use server_kit::error::AppResult;
+use sqlx::SqliteConnection;
+
+use crate::aside::share_author;
+use crate::commit::Changing;
+use crate::db::{self, Folder, Indexed};
+use crate::share::{self, Disk, Stat};
+use crate::{State, Waiting, blocking, error, lock, objects};
+
+/// Whether a file may still be being written.
+pub(crate) fn busy(state: &State, folder: &str, path: &str, stat: &Stat) -> bool {
+    let settle = i64::try_from(state.config.settle.as_millis()).unwrap_or(i64::MAX);
+    settle > 0
+        && (db::now_ms().saturating_sub(stat.changed_ms) < settle
+            || state.activity.is_open(folder, path))
+}
+
+/// The content of a file written to the share. `synced_ms`: when the index last recorded the path.
+pub(crate) fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
+    let now = db::now_ms();
+    Content {
+        hash,
+        size: stat.size,
+        executable: stat.executable,
+        modified_ms: stat.modified_ms,
+        edited_ms: rules::edit_age(stat.modified_ms, synced_ms, now, now)
+            .map(|age| now.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))),
+    }
+}
+
+/// The numbers of a change, if it is large. `deleted`, `added`: the contents; a deletion and an
+/// addition of the same content are a move.
+pub(crate) fn mass(
+    deleted: Vec<&str>,
+    added: Vec<&str>,
+    changed: u64,
+    total: u64,
+) -> Option<MassCounts> {
+    let empties = !deleted.is_empty() && total + added.len() as u64 <= deleted.len() as u64;
+    let moved = rules::moved(deleted.iter().copied(), added);
+    let counts = MassCounts {
+        deleted: moved.iter().filter(|m| !**m).count() as u64,
+        changed,
+        total,
+    };
+    rules::is_mass_change(&counts, empties).then_some(counts)
+}
+
+/// One difference between the share and the index.
+enum Change {
+    Delete {
+        path: String,
+        /// For a file.
+        hash: Option<String>,
+    },
+    Folder {
+        path: String,
+    },
+    File {
+        path: String,
+        content: Content,
+        stat: Stat,
+        /// What the index had there.
+        replaces: Option<String>,
+    },
+    /// The same content; only what the file looks like changed.
+    Same {
+        path: String,
+        stat: Stat,
+    },
+}
+
+struct Reading {
+    /// When the reading began.
+    at_ms: i64,
+    /// Deletions (the deepest first), then folders (parents first), then files.
+    changes: Vec<Change>,
+    /// Kept folders which are gone, or have something to synchronise again.
+    unkept: Vec<String>,
+    /// Something was still being written: read again later.
+    busy: bool,
+    /// The files in the index before.
+    total: u64,
+}
+
+impl Reading {
+    /// The large change which this is, if it is one.
+    fn waiting(&self) -> Option<Waiting> {
+        let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), 0);
+        let mut lines = Vec::new();
+        for change in &self.changes {
+            match change {
+                Change::Delete { path, hash } => {
+                    deleted.extend(hash.as_deref());
+                    lines.push(format!(
+                        "D\t{path}\t{}",
+                        hash.as_deref().unwrap_or_default()
+                    ));
+                }
+                Change::Folder { path } => lines.push(format!("F\t{path}")),
+                Change::File {
+                    path,
+                    content,
+                    replaces,
+                    ..
+                } => {
+                    match replaces {
+                        Some(old) => changed += u64::from(*old != content.hash),
+                        None => added.push(content.hash.as_str()),
+                    }
+                    lines.push(format!("W\t{path}\t{}", content.hash));
+                }
+                Change::Same { .. } => {}
+            }
+        }
+        let counts = mass(deleted, added, changed, self.total)?;
+        lines.sort();
+        Some(Waiting {
+            counts,
+            token: hash::hash_bytes(lines.join("\n").as_bytes()),
+        })
+    }
+}
+
+/// What is on the share.
+#[derive(Default)]
+struct Walk {
+    files: BTreeMap<String, Stat>,
+    dirs: BTreeSet<String>,
+    /// Paths which could not be read, or hold a link: what the index has there and below stays.
+    unknown: Vec<String>,
+}
+
+impl Walk {
+    fn unreadable(&self, path: &str) -> bool {
+        self.unknown
+            .iter()
+            .any(|u| u == path || names::is_under(path, u))
+    }
+}
+
+fn list(dir: &Path) -> io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        // a name which is not text cannot be synchronised
+        if let Ok(name) = entry?.file_name().into_string() {
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
+fn walk(root: &Path, excludes: &Excludes, index: &BTreeMap<String, Indexed>) -> io::Result<Walk> {
+    let mut found = Walk::default();
+    let mut stack = vec![None::<String>];
+    while let Some(dir) = stack.pop() {
+        let at = match &dir {
+            Some(d) => share::join(root, d),
+            None => root.to_path_buf(),
+        };
+        let entries = match (list(&at), &dir) {
+            (Ok(entries), _) => entries,
+            (Err(_), Some(d)) => {
+                found.unknown.push(d.clone());
+                continue;
+            }
+            (Err(e), None) => return Err(e),
+        };
+        // of names which differ only by case, one is synchronised: the one the index has
+        let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for name in entries {
+            by_key.entry(names::name_key(&name)).or_default().push(name);
+        }
+        for mut same in by_key.into_values() {
+            same.sort();
+            let chosen = same
+                .iter()
+                .find(|n| index.contains_key(&names::join(dir.as_deref(), n)))
+                .unwrap_or(&same[0]);
+            if names::check_name(chosen).is_err() {
+                continue;
+            }
+            let path = names::join(dir.as_deref(), chosen);
+            let Ok(meta) = fs::symlink_metadata(at.join(chosen)) else {
+                found.unknown.push(path);
+                continue;
+            };
+            if excludes.is_excluded(&path, meta.is_dir()) {
+                continue;
+            }
+            if meta.is_dir() {
+                found.dirs.insert(path.clone());
+                stack.push(Some(path));
+            } else if meta.is_file() {
+                found.files.insert(path, Stat::of(&meta));
+            } else {
+                found.unknown.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+struct Input {
+    root: PathBuf,
+    sync_dir: PathBuf,
+    excludes: Excludes,
+    index: BTreeMap<String, Indexed>,
+    kept: HashSet<String>,
+    settle_ms: i64,
+    open: HashSet<String>,
+    /// How many bytes may still be stored.
+    room: u64,
+}
+
+/// Compares the share with the index, storing the new contents.
+fn compare(input: Input) -> io::Result<Reading> {
+    let Input {
+        root,
+        sync_dir,
+        excludes,
+        index,
+        kept,
+        settle_ms,
+        open,
+        mut room,
+    } = input;
+    let found = walk(&root, &excludes, &index)?;
+    let now = db::now_ms();
+    let total = index
+        .values()
+        .filter(|i| i.entry.kind == EntryKind::File)
+        .count() as u64;
+
+    let mut changes = Vec::new();
+    let mut gone = Vec::new();
+    for (path, known) in &index {
+        let is_dir = known.entry.kind == EntryKind::Dir;
+        let seen = if is_dir {
+            found.dirs.contains(path)
+        } else {
+            found.files.contains_key(path)
+        };
+        if seen || found.unreadable(path) || excludes.is_excluded(path, is_dir) {
+            continue;
+        }
+        // only what is surely not there is deleted
+        let deleted = match share::look(&root, path) {
+            Ok(Disk::Missing | Disk::Blocked) => true,
+            Ok(Disk::Dir) => !is_dir,
+            Ok(Disk::File(_)) => is_dir,
+            Ok(Disk::Other) | Err(_) => false,
+        };
+        if deleted {
+            gone.push((path.clone(), known.file_hash().map(str::to_owned)));
+        }
+    }
+    gone.sort_by_key(|(path, _)| Reverse(names::depth(path)));
+
+    let mut unkept: Vec<String> = kept
+        .iter()
+        .filter(|k| !found.dirs.contains(*k) && !found.unreadable(k))
+        .cloned()
+        .collect();
+    let mut folders = Vec::new();
+    for dir in &found.dirs {
+        if index
+            .get(dir)
+            .is_some_and(|i| i.entry.kind == EntryKind::Dir)
+        {
+            continue;
+        }
+        if kept.contains(dir) {
+            // deleted on a device: back only with something to synchronise
+            let has_content = found.files.keys().any(|f| names::is_under(f, dir))
+                || found
+                    .dirs
+                    .iter()
+                    .any(|d| names::is_under(d, dir) && !kept.contains(d));
+            if !has_content {
+                continue;
+            }
+            unkept.push(dir.clone());
+        }
+        folders.push(Change::Folder { path: dir.clone() });
+    }
+
+    let mut files = Vec::new();
+    let mut busy = false;
+    // a new file which is not ready may be the other half of a move
+    let mut arriving = false;
+    for (path, looks) in &found.files {
+        let known = index.get(path).filter(|i| i.entry.kind == EntryKind::File);
+        if known.is_some_and(|i| i.read_as(looks)) {
+            continue;
+        }
+        if settle_ms > 0
+            && (now.saturating_sub(looks.changed_ms) < settle_ms || open.contains(path))
+        {
+            busy = true;
+            arriving |= known.is_none();
+            continue;
+        }
+        let file = share::join(&root, path);
+        // Read only to see that nothing changed, without copying it again.
+        if let Some(known) = known
+            && let Some(old) = known.file_hash()
+            && known
+                .entry
+                .content
+                .as_ref()
+                .is_some_and(|c| c.executable == looks.executable)
+            && objects::size(&sync_dir, old) == Some(looks.size)
+            && share::hash_file(&file).is_ok_and(|h| h == old)
+            && fs::symlink_metadata(&file).is_ok_and(|m| Stat::of(&m) == *looks)
+        {
+            files.push(Change::Same {
+                path: path.clone(),
+                stat: looks.clone(),
+            });
+            continue;
+        }
+        if looks.size > room {
+            tracing::warn!("sync: not enough free space to read a file of the share");
+            arriving |= known.is_none();
+            continue;
+        }
+        match objects::store(&sync_dir, &file) {
+            Ok(Some((hash, stat))) => {
+                room = room.saturating_sub(stat.size);
+                files.push(Change::File {
+                    path: path.clone(),
+                    content: share_content(hash, &stat, known.map(|i| i.entry.at_ms)),
+                    replaces: known.and_then(Indexed::file_hash).map(str::to_owned),
+                    stat,
+                });
+            }
+            Ok(None) => {
+                busy = true;
+                arriving |= known.is_none();
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => busy = true,
+            // unreadable: what the index has stays
+            Err(e) => {
+                tracing::warn!("sync: cannot read a file of the share: {e}");
+                arriving |= known.is_none();
+            }
+        }
+    }
+
+    if !arriving {
+        changes.extend(
+            gone.into_iter()
+                .map(|(path, hash)| Change::Delete { path, hash }),
+        );
+    }
+    changes.append(&mut folders);
+    changes.append(&mut files);
+    Ok(Reading {
+        at_ms: now,
+        changes,
+        unkept,
+        busy,
+        total,
+    })
+}
+
+/// None: the storage or the folder is not there; nothing is concluded from that.
+async fn read(
+    state: &State,
+    conn: &mut SqliteConnection,
+    folder: &Folder,
+) -> AppResult<Option<Reading>> {
+    let Some(held) = state.config.share.hold() else {
+        return Ok(None);
+    };
+    objects::prepare(&held.sync_dir()).map_err(error::io)?;
+    let Some(root) = held.folder(&folder.path) else {
+        return Ok(None);
+    };
+    let excludes = Excludes::new(&folder.settings.excludes)
+        .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
+    let input = Input {
+        root,
+        sync_dir: held.sync_dir(),
+        excludes,
+        index: db::live(conn, &folder.id).await?,
+        kept: db::kept(conn, &folder.id).await?,
+        settle_ms: i64::try_from(state.config.settle.as_millis()).unwrap_or(i64::MAX),
+        open: state.activity.open_in(&folder.id),
+        room: held
+            .free_space()
+            .map_err(error::io)?
+            .saturating_sub(state.config.min_free_bytes),
+    };
+    let reading = blocking(move || {
+        // the paths go through the held share
+        let _held = held;
+        compare(input)
+    })
+    .await?;
+    match reading {
+        Ok(reading) => Ok(Some(reading)),
+        Err(e) => {
+            tracing::warn!("sync: cannot read a folder of the share: {e}");
+            Ok(None)
+        }
+    }
+}
+
+/// Records what was read. Returns whether the index changed.
+async fn record(conn: &mut SqliteConnection, folder: &str, reading: &Reading) -> AppResult<bool> {
+    let by = share_author();
+    let mut recorded = false;
+    let mut tx = db::write(conn).await?;
+    for change in &reading.changes {
+        match change {
+            Change::Delete { path, .. } => {
+                let live = db::entry(&mut tx, folder, path)
+                    .await?
+                    .is_some_and(|i| i.entry.is_live());
+                if live {
+                    db::record(&mut tx, folder, path, EntryKind::Deleted, None, &by, None).await?;
+                    recorded = true;
+                }
+            }
+            Change::Folder { path } => {
+                let there = db::entry(&mut tx, folder, path)
+                    .await?
+                    .is_some_and(|i| i.entry.kind == EntryKind::Dir);
+                if !there && db::make_parents(&mut tx, folder, path, &by).await? {
+                    db::record(&mut tx, folder, path, EntryKind::Dir, None, &by, None).await?;
+                    recorded = true;
+                }
+            }
+            Change::File {
+                path,
+                content,
+                stat,
+                ..
+            } => {
+                let is_dir = db::entry(&mut tx, folder, path)
+                    .await?
+                    .is_some_and(|i| i.entry.kind == EntryKind::Dir);
+                if !is_dir && db::make_parents(&mut tx, folder, path, &by).await? {
+                    db::record(
+                        &mut tx,
+                        folder,
+                        path,
+                        EntryKind::File,
+                        Some(content),
+                        &by,
+                        Some((stat, reading.at_ms)),
+                    )
+                    .await?;
+                    recorded = true;
+                }
+            }
+            Change::Same { path, stat } => {
+                db::seen(&mut tx, folder, path, stat, reading.at_ms).await?;
+            }
+        }
+    }
+    for path in &reading.unkept {
+        db::forget_kept(&mut tx, folder, path).await?;
+    }
+    tx.commit().await?;
+    Ok(recorded)
+}
+
+/// How a reading of a folder ended.
+pub(crate) enum Reconciled {
+    Done,
+    /// Something was still being written.
+    Again,
+}
+
+/// Reads a folder's share into the index.
+pub(crate) async fn reconcile(state: &State, id: &str) -> AppResult<Reconciled> {
+    let _folder = state.lock_folder(id).await;
+    let mut conn = state.pool.acquire().await?;
+    let Some(folder) = db::folder(&mut conn, id).await? else {
+        lock(&state.waiting).remove(id);
+        return Ok(Reconciled::Done);
+    };
+    let Some(reading) = read(state, &mut conn, &folder).await? else {
+        lock(&state.waiting).remove(id);
+        return Ok(Reconciled::Done);
+    };
+    let after = if reading.busy {
+        Reconciled::Again
+    } else {
+        Reconciled::Done
+    };
+    if let Some(waiting) = reading.waiting() {
+        let old = lock(&state.waiting).insert(id.to_owned(), waiting.clone());
+        drop(conn);
+        if old.as_ref() != Some(&waiting) {
+            tracing::info!(
+                deleted = waiting.counts.deleted,
+                changed = waiting.counts.changed,
+                "sync: a large change on the share waits for a person"
+            );
+            state.notify(id, None).await;
+        }
+        return Ok(after);
+    }
+    lock(&state.waiting).remove(id);
+    // the storage may have gone while it was read
+    if state.config.share.hold().is_none() {
+        return Ok(Reconciled::Done);
+    }
+    let recorded = record(&mut conn, id, &reading).await?;
+    drop(conn);
+    if recorded {
+        state.notify(id, None).await;
+    }
+    Ok(after)
+}
+
+/// Puts the share back as the index says. What is on the share now is kept in the history first.
+async fn put_back(
+    changing: &mut Changing<'_>,
+    conn: &mut SqliteConnection,
+    reading: &Reading,
+) -> AppResult<()> {
+    let id = changing.folder.id.clone();
+    let by = share_author();
+    for change in &reading.changes {
+        if let Change::File { path, content, .. } = change {
+            db::keep_version(conn, &id, path, content, &by).await?;
+        }
+    }
+    // what was added goes: files, then their folders, the deepest first
+    for change in &reading.changes {
+        if let Change::File {
+            path,
+            content,
+            replaces: None,
+            ..
+        } = change
+        {
+            changing.take_added(conn, path, &content.hash).await?;
+        }
+    }
+    for change in reading.changes.iter().rev() {
+        if let Change::Folder { path } = change {
+            // one which holds files that are not synchronised stays
+            let _ = fs::remove_dir(share::join(&changing.root()?, path));
+        }
+    }
+    // what was deleted comes back: folders, parents first, then files
+    for change in reading.changes.iter().rev() {
+        if let Change::Delete { path, hash: None } = change {
+            share::make_dirs(&changing.root()?, path).map_err(error::io)?;
+        }
+    }
+    for change in &reading.changes {
+        let (path, found) = match change {
+            Change::Delete {
+                path,
+                hash: Some(_),
+            } => (path, None),
+            Change::File {
+                path,
+                content,
+                replaces: Some(_),
+                ..
+            } => (path, Some(content.hash.clone())),
+            Change::Same { path, stat } => {
+                db::seen(conn, &id, path, stat, reading.at_ms).await?;
+                continue;
+            }
+            _ => continue,
+        };
+        let Some(content) = db::entry(conn, &id, path)
+            .await?
+            .and_then(|i| i.entry.content)
+        else {
+            continue;
+        };
+        changing.put_back(conn, path, &content, found).await?;
+    }
+    Ok(())
+}
+
+/// A person's answer to a large change of the share.
+pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> AppResult<()> {
+    let mut changing = Changing::open(state, id).await?;
+    let mut conn = state.pool.acquire().await?;
+    let reading = read(state, &mut conn, &changing.folder)
+        .await?
+        .ok_or_else(error::storage_unavailable)?;
+    let waiting = reading.waiting();
+    let shown = waiting.as_ref().is_some_and(|w| w.token == request.token);
+    if reading.busy || !shown {
+        // what waits now is shown the next time the folder is asked for
+        match waiting {
+            Some(waiting) => lock(&state.waiting).insert(id.to_owned(), waiting),
+            None => lock(&state.waiting).remove(id),
+        };
+        state.activity.touch(id);
+        return Err(error::stale());
+    }
+    let share = state.config.share.lock.clone().lock_owned().await;
+    match request.action {
+        PendingAction::Apply => {
+            record(&mut conn, id, &reading).await?;
+        }
+        PendingAction::Restore => put_back(&mut changing, &mut conn, &reading).await?,
+    }
+    lock(&state.waiting).remove(id);
+    drop((share, conn));
+    state.notify(id, None).await;
+    Ok(())
+}

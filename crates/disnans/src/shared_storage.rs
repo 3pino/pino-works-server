@@ -21,7 +21,7 @@ pub enum StorageStatus {
 }
 
 impl SharedStorage {
-    pub(crate) fn dir(&self) -> &std::path::Path {
+    pub fn dir(&self) -> &std::path::Path {
         &self.dir
     }
 
@@ -63,7 +63,7 @@ impl SharedStorage {
     }
 
     /// The caller has already checked or pinned this directory.
-    pub(crate) fn check_marker(&self, dir: &std::path::Path) -> bool {
+    pub fn check_marker(&self, dir: &std::path::Path) -> bool {
         let marker = dir.join(MARKER);
         let Ok(meta) = std::fs::symlink_metadata(&marker) else {
             return false;

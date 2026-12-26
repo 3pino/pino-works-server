@@ -1,0 +1,252 @@
+//! Pinohub Sync, the server side (`/pinohub/api/sync`): folders in the share's `public/` which the
+//! devices keep the same. Their files stay ordinary files of the share (SMB and the other apps see
+//! them); this crate keeps the index, the earlier versions and the conflicts. The API and the
+//! server's duties are in pinohub's `development/sync.md`; the decisions are those of
+//! `pinohub_sync_protocol::rules`.
+//!
+//! The one rule of everything here: a file of the share is replaced or removed only when the server
+//! has what it holds. A change which the server cannot make safely is answered as `stale`, and the
+//! share is read again.
+
+mod aside;
+mod commit;
+mod db;
+mod error;
+mod folders;
+mod objects;
+mod routes;
+mod scan;
+mod share;
+mod watch;
+
+#[cfg(feature = "test-support")]
+pub mod testing;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use axum::Router;
+use pinohub_server::Pinohub;
+use pinohub_sync_protocol::MassCounts;
+use pinohub_sync_protocol::api::{Notice, PUSH_APP, PUSH_TTL_SECONDS};
+use server_kit::error::{AppError, AppResult};
+use server_kit::origin::OriginCheckMode;
+use sqlx::SqlitePool;
+
+pub use share::{PUBLIC, Share};
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Less free space than this on the share: no more content is taken.
+pub const MIN_FREE_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+/// How long a file written to the share has to be still before it is read.
+pub const SETTLE: Duration = Duration::from_secs(5);
+/// The most entries of one page of changes.
+pub const CHANGES_PAGE: usize = 5_000;
+/// How long a file taken off the share is kept aside before it is dropped.
+const ASIDE_AGE: Duration = Duration::from_secs(10 * 60);
+/// A device which has not asked for a folder's changes for this long is no longer told.
+const WATCHER_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+/// How many copies of the DB are kept in the data directory (before an update).
+const KEEP_BACKUPS: usize = 5;
+
+pub struct Config {
+    /// `<PINO_DATA_DIR>/pinohub`: the database `sync.db`.
+    pub data_dir: PathBuf,
+    pub share: Share,
+    pub min_free_bytes: u64,
+    pub settle: Duration,
+    /// Watch the share and compare it with the index from time to time. Off only in tests, which
+    /// ask for it ([`SyncServer::reconcile`]).
+    pub watch: bool,
+    pub changes_page: usize,
+    pub origin_check: OriginCheckMode,
+}
+
+impl Config {
+    pub fn new(data_dir: PathBuf, share: Share) -> Self {
+        Self {
+            data_dir,
+            share,
+            min_free_bytes: MIN_FREE_BYTES,
+            settle: SETTLE,
+            watch: true,
+            changes_page: CHANGES_PAGE,
+            origin_check: OriginCheckMode::Enforce,
+        }
+    }
+}
+
+/// A large change of the share which waits for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waiting {
+    pub counts: MassCounts,
+    /// Names exactly the change which was shown.
+    pub token: String,
+}
+
+pub(crate) struct State {
+    pub config: Config,
+    pub pool: SqlitePool,
+    pub pinohub: Pinohub,
+    /// One change of a sync folder at a time (a commit, a reading of the share, ...).
+    folder_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// One registration or removal of a folder at a time.
+    pub registry: tokio::sync::Mutex<()>,
+    /// Folder id -> the large change of its share which waits.
+    pub waiting: Mutex<HashMap<String, Waiting>>,
+    pub activity: watch::Activity,
+}
+
+/// Runs file work away from the async threads.
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(AppError::internal)
+}
+
+/// A mutex of plain data: what a panic left behind is still whole.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl State {
+    pub(crate) async fn lock_folder(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let folder = lock(&self.folder_locks)
+            .entry(id.to_owned())
+            .or_default()
+            .clone();
+        folder.lock_owned().await
+    }
+
+    /// After a change from a device: what waits for a person is read again, as the change may be
+    /// part of it.
+    pub(crate) async fn after_change(&self, id: &str) {
+        if !lock(&self.waiting).contains_key(id) {
+            return;
+        }
+        if let Err(e) = scan::reconcile(self, id).await {
+            tracing::warn!("sync: cannot read a folder of the share: {}", e.message);
+        }
+    }
+
+    /// Tells the devices which read the folder that it changed, except `sender`. A push which
+    /// does not arrive does no harm: the devices also ask from time to time.
+    pub(crate) async fn notify(&self, folder: &str, sender: Option<&str>) {
+        let watchers = async {
+            let mut conn = self.pool.acquire().await?;
+            let since = db::now_ms().saturating_sub(WATCHER_AGE.as_millis() as i64);
+            db::watchers(&mut conn, folder, since).await
+        };
+        let watchers = match watchers.await {
+            Ok(watchers) => watchers,
+            Err(e) => {
+                tracing::warn!("sync: cannot list the devices to tell: {e}");
+                return;
+            }
+        };
+        let data = serde_json::json!(Notice::Sync {
+            folder: folder.to_owned()
+        });
+        let ttl = Duration::from_secs(PUSH_TTL_SECONDS);
+        for (device, login) in watchers {
+            if sender == Some(device.as_str()) {
+                continue;
+            }
+            if let Err(e) = self
+                .pinohub
+                .send_to_device(&login, &device, PUSH_APP, &data, ttl)
+                .await
+            {
+                tracing::warn!("sync: cannot tell a device: {e}");
+            }
+        }
+    }
+}
+
+/// What the host keeps.
+#[derive(Clone)]
+pub struct SyncServer(Arc<State>);
+
+impl SyncServer {
+    /// Reads the changes of a folder's share into the index now.
+    pub async fn reconcile(&self, folder: &str) -> Result<(), String> {
+        scan::reconcile(&self.0, folder)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.message)
+    }
+
+    /// Looks at the files which changes took off the share at least `older_than` ago, keeps what
+    /// the index does not know, and drops them.
+    pub async fn check_asides(&self, older_than: Duration) -> Result<(), String> {
+        aside::check(&self.0, older_than)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    /// Copies the DB into `<data>/pinohub/backup/` (before an update).
+    pub async fn backup(&self) -> Result<PathBuf, String> {
+        let dir = self.0.config.data_dir.join("backup");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create the backup directory: {e}"))?;
+        let path = dir.join(format!("sync-{}.db", db::now_ms()));
+        sqlx::query("VACUUM INTO ?")
+            .bind(path.to_string_lossy().into_owned())
+            .execute(&self.0.pool)
+            .await
+            .map_err(|e| format!("cannot copy the DB: {e}"))?;
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("sync-") && n.ends_with(".db"))
+            })
+            .collect();
+        files.sort();
+        while files.len() > KEEP_BACKUPS {
+            let _ = std::fs::remove_file(files.remove(0));
+        }
+        Ok(path)
+    }
+}
+
+/// Opens the index, finishes what a stop may have left half done, and starts watching the share.
+/// The router is that of `/pinohub/api/sync` (mount it there). The data directory is pinohub's.
+pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServer), BoxError> {
+    std::fs::create_dir_all(&config.data_dir).map_err(|e| {
+        format!(
+            "cannot create the data directory ({}): {e}",
+            config.data_dir.display()
+        )
+    })?;
+    let pool = db::connect(&config.data_dir.join("sync.db")).await?;
+    let watch = config.watch;
+    let state = Arc::new(State {
+        config,
+        pool,
+        pinohub,
+        folder_locks: Mutex::default(),
+        registry: Default::default(),
+        waiting: Mutex::default(),
+        activity: watch::Activity::default(),
+    });
+    // Before any request: what was taken off the share and not finished is looked at.
+    if let Err(e) = aside::check(&state, Duration::ZERO).await {
+        tracing::warn!(
+            "sync: could not look at the files kept aside: {}",
+            e.message
+        );
+    }
+    if watch {
+        watch::spawn(state.clone());
+    }
+    Ok((routes::router(state.clone()), SyncServer(state)))
+}

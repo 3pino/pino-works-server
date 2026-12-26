@@ -39,6 +39,8 @@ pub struct Apps {
     /// pinohub's part: the devices' connections (push) and the shared clips.
     pub pinohub: pinohub_server::Pinohub,
     pub pinohub_router: Router,
+    /// Pinohub Sync (`PINOHUB_SYNC=1`), and its router (`/api/sync` of pinohub).
+    pub sync: Option<(sync_server::SyncServer, Router)>,
     /// Origin/Host check mode (`PINO_ORIGIN_CHECK`).
     pub origin_check: server_kit::origin::OriginCheckMode,
 }
@@ -109,6 +111,15 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         }),
     );
 
+    let sync = if config.sync {
+        let mut sync_config = sync_server::Config::new(config.pinohub_dir(), sync_share(&disnans)?);
+        sync_config.origin_check = config.origin_check;
+        let (router, sync) = sync_server::build(sync_config, pinohub.clone()).await?;
+        Some((sync, router))
+    } else {
+        None
+    };
+
     Ok(Apps {
         disnans,
         offsave,
@@ -116,7 +127,29 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         offsave_router,
         pinohub,
         pinohub_router,
+        sync,
         origin_check: config.origin_check,
+    })
+}
+
+/// The share as Pinohub Sync uses it: Disnans' share, changed under Disnans' write lock.
+fn sync_share(
+    disnans: &disnans_server::state::SharedState,
+) -> Result<sync_server::Share, BoxError> {
+    let storage = disnans
+        .config
+        .writable_share()
+        .ok_or("PINOHUB_SYNC=1 needs DISNANS_SHARED_MODE=external")?
+        .clone();
+    Ok(sync_server::Share {
+        root: storage.dir().to_owned(),
+        check: Arc::new(move |dir| storage.check_marker(dir)),
+        lock: disnans.write_lock_handle(),
+        // names which Disnans shows at the top of its files itself
+        reserved: disnans_server::webdav::names::RESERVED_ROOT
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect(),
     })
 }
 
@@ -211,14 +244,18 @@ impl Apps {
                 server_kit::origin::check,
             ))
             .with_state(self.clone());
-        Router::new()
+        let router = Router::new()
             .nest(
                 "/disnans",
                 legacy::note_dav_use(self.disnans_router.clone()),
             )
             .nest("/offsave", self.offsave_router.clone())
             .nest("/pinohub", self.pinohub_router.clone())
-            .merge(health)
+            .merge(health);
+        match &self.sync {
+            Some((_, sync)) => router.nest("/pinohub/api/sync", sync.clone()),
+            None => router,
+        }
     }
 
     /// Closes the apps' WebSocket connections (before a restart or a shutdown).
