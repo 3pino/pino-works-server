@@ -117,7 +117,11 @@
    sqlite3 "<PINO_DATA_DIR>/disnans/disnans.db" 'DELETE FROM _sqlx_migrations WHERE version = 22;'
    ```
 
-   `sqlite3` コマンドが無い場合は、手順 3 の `python3` の例の、SQL と DB のパスを置き換えて実行する。
+   `sqlite3` コマンドが無い場合は、代わりに次を実行する。
+
+   ```sh
+   python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("DELETE FROM _sqlx_migrations WHERE version = 22"); c.commit()' "<PINO_DATA_DIR>/disnans/disnans.db"
+   ```
 
 5. `pino-works-server.prev` を元の名前に戻して、`systemctl --user start pino-works-server` で起動する。
 
