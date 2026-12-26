@@ -1,6 +1,6 @@
 # 旧サーバー（disnans-server・offsave-server）からの移行
 
-最終更新: v0.3.9
+最終更新: v0.3.16
 
 ## 1. 本番の入れ替え（サーバー）
 
@@ -37,7 +37,9 @@ Disnans v0.2.89・Offsave v0.3.12 から、アプリが起動のときに、保�
 | Disnans | `http://<IP>:8080` | `http://<IP>:8100/disnans` |
 | Offsave | `http://<IP>:8090` | `http://<IP>:8100/offsave` |
 
-どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。Disnans の CLI のみを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す。
+どちらのアプリも、URL のパスの後ろに `/api/…` をつなぐ作り（Android のネイティブ・CLI も同じ）。Disnans の CLI のみを使っている場合は、`disnans config set-server <IP>:8100/disnans` で手で移す（v0.2.99-beta.1 まで）。
+
+Disnans の v0.2.99-beta.1 より後の版は、接続先を Pinohub から受け取ります。保存済みの URL は使わず、書き換えも設定の入力もありません。Pinohub にサーバー（`http://<IP>:8100`）を指定します。
 
 ## 3. 旧アドレスを閉じる
 
