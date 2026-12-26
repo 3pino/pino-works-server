@@ -10,9 +10,10 @@ use std::time::Duration;
 use common::{App, DESK, LAPTOP, client, confirmation, register, start, wait_for};
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
 use pinohub_sync_protocol::api::{
-    Choice, Op, OpResult, PendingAction, PendingRequest, ResolveRequest, RestoreRequest,
+    Choice, CommitRequest, CreateFolder, Op, OpResult, PendingAction, PendingRequest,
+    ResolveRequest, RestoreRequest,
 };
-use pinohub_sync_protocol::{EntryKind, FolderState, Via, hash};
+use pinohub_sync_protocol::{ConflictPolicy, EntryKind, FolderSettings, FolderState, Via, hash};
 use sync_server::testing::{DevSync, Options};
 
 #[test]
@@ -305,6 +306,66 @@ fn code(result: Result<String, RemoteError>) -> String {
         Err(RemoteError::Api { code, .. }) => code,
         other => panic!("not refused: {other:?}"),
     }
+}
+
+#[test]
+fn a_folder_of_the_share_is_counted_before_it_is_registered() {
+    let server = start();
+    let root = server.share().join("public/photos");
+    fs::create_dir_all(root.join("sub")).unwrap();
+    fs::write(root.join("a.md"), "12345").unwrap();
+    fs::write(root.join("sub/b.md"), "1").unwrap();
+    // neither is synchronised
+    fs::write(root.join("c.tmp"), "excluded").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.md", root.join("link.md")).unwrap();
+    let remote = HttpRemote::new(&server.url(), LAPTOP, client());
+
+    let summary = remote.share_summary("photos").expect("summary");
+    assert_eq!((summary.exists, summary.files, summary.bytes), (true, 2, 6));
+    assert!(summary.folder.is_none());
+    assert!(remote.folders().expect("folders").is_empty());
+
+    let nothing = remote.share_summary("nothing").expect("summary");
+    assert_eq!((nothing.exists, nothing.files), (false, 0));
+    assert!(!server.share().join("public/nothing").exists());
+    assert!(remote.share_summary(".trash").is_err());
+}
+
+#[test]
+fn many_files_replaced_without_their_base_wait_too() {
+    let server = start();
+    let remote = HttpRemote::new(&server.url(), LAPTOP, client());
+    let settings = FolderSettings {
+        conflict: ConflictPolicy::Latest,
+        ..FolderSettings::default()
+    };
+    let folder = remote
+        .create_folder(&CreateFolder {
+            path: "notes".into(),
+            settings,
+        })
+        .expect("register")
+        .id;
+    let app = App { remote, folder };
+    for i in 0..40 {
+        app.applied(&format!("f{i:02}"), &format!("one {i}"), None);
+    }
+    // "latest" would write each of them over
+    let ops = (0..40)
+        .map(|i| Op::Put {
+            path: format!("f{i:02}"),
+            content: app.upload(&format!("two {i}")),
+            base: None,
+        })
+        .collect();
+    let request = CommitRequest {
+        device: "laptop".into(),
+        ops,
+        allow_mass_change: false,
+    };
+    let response = app.remote.commit(&app.folder, &request).expect("commit");
+    assert_eq!(response.refused.map(|counts| counts.changed), Some(40));
 }
 
 #[test]

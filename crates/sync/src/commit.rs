@@ -17,7 +17,9 @@ use pinohub_sync_protocol::api::{
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::path as names;
 use pinohub_sync_protocol::rules::{self, Current, DeleteDecision, MkdirDecision, PutDecision};
-use pinohub_sync_protocol::{Author, Conflict, Content, Entry, EntryKind, MassCounts, Via};
+use pinohub_sync_protocol::{
+    Author, Conflict, Content, Entry, EntryKind, Failure, MassCounts, Via,
+};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
@@ -96,15 +98,7 @@ impl<'a> Changing<'a> {
 
     /// The content of an operation, when it was received.
     fn uploaded(&self, new: &NewContent) -> Option<Content> {
-        (objects::size(&self.held.sync_dir(), &new.hash)? == new.size).then(|| Content {
-            hash: new.hash.clone(),
-            size: new.size,
-            executable: new.executable,
-            modified_ms: new.modified_ms,
-            edited_ms: new
-                .edit_age_ms
-                .map(|age| db::now_ms().saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))),
-        })
+        (objects::size(&self.held.sync_dir(), &new.hash)? == new.size).then(|| content_of(new))
     }
 
     /// What to answer when the share has, at or above `path`, a name differing only by case which
@@ -342,18 +336,9 @@ impl<'a> Changing<'a> {
             return Ok(OpResult::MissingContent);
         };
         let live = self.live_entry(conn, path).await?;
-        let incoming = rules::Incoming {
-            path,
-            hash: &content.hash,
-            executable: content.executable,
-            base,
-            edited_ms: content.edited_ms,
-        };
-        let decision = rules::decide_put(
-            self.folder.settings.conflict,
-            &incoming,
-            live.as_ref().map(current),
-        );
+        let decision = self
+            .decide(conn, path, &content, base, live.as_ref())
+            .await?;
         Ok(match (decision, live) {
             (PutDecision::Unchanged, Some(entry)) => OpResult::Applied { entry },
             (PutDecision::Write, replaced) => {
@@ -386,6 +371,34 @@ impl<'a> Changing<'a> {
             }
             (_, current) => OpResult::Stale { current },
         })
+    }
+
+    /// What becomes of a content sent for `path`, where `live` is now.
+    async fn decide(
+        &self,
+        conn: &mut SqliteConnection,
+        path: &str,
+        content: &Content,
+        base: Option<&str>,
+        live: Option<&Entry>,
+    ) -> AppResult<PutDecision> {
+        let based_on = match base {
+            Some(base) => db::version_content(conn, &self.folder.id, path, base).await?,
+            None => None,
+        };
+        let incoming = rules::Incoming {
+            path,
+            hash: &content.hash,
+            executable: content.executable,
+            base,
+            base_hash: based_on.as_ref().map(|c| c.hash.as_str()),
+            edited_ms: content.edited_ms,
+        };
+        Ok(rules::decide_put(
+            self.folder.settings.conflict,
+            &incoming,
+            live.map(current),
+        ))
     }
 
     async fn mkdir(
@@ -563,10 +576,21 @@ impl<'a> Changing<'a> {
                 (Op::Delete { base, .. }, Some(known)) if known.entry.version == *base => {
                     deleted.extend(known.file_hash());
                 }
-                (Op::Put { content, base, .. }, Some(known)) => {
-                    let differs = known.file_hash() != Some(content.hash.as_str());
-                    let based = base.as_deref() == Some(known.entry.version.as_str());
-                    changed += u64::from(differs && based);
+                // also one which would replace it without being based on it ("latest")
+                (Op::Put { content, base, .. }, Some(known))
+                    if known.file_hash() != Some(content.hash.as_str()) =>
+                {
+                    let content = content_of(content);
+                    let decision = self
+                        .decide(
+                            conn,
+                            op.path(),
+                            &content,
+                            base.as_deref(),
+                            Some(&known.entry),
+                        )
+                        .await?;
+                    changed += u64::from(decision == PutDecision::Write);
                 }
                 (Op::Put { content, .. }, None) => added.push(content.hash.as_str()),
                 _ => {}
@@ -653,6 +677,19 @@ fn names_in(dir: &Path) -> io::Result<HashMap<String, String>> {
     Ok(found)
 }
 
+/// The content a device sends, received now.
+fn content_of(new: &NewContent) -> Content {
+    Content {
+        hash: new.hash.clone(),
+        size: new.size,
+        executable: new.executable,
+        modified_ms: new.modified_ms,
+        edited_ms: new
+            .edit_age_ms
+            .map(|age| db::now_ms().saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))),
+    }
+}
+
 fn current(entry: &Entry) -> Current<'_> {
     match &entry.content {
         Some(c) if entry.kind == EntryKind::File => Current::File {
@@ -691,9 +728,17 @@ fn stamp(at_ms: i64) -> String {
         .unwrap_or_else(|_| at_ms.to_string())
 }
 
-/// An error which leaves the other operations of a commit possible.
-fn stays_with_one(error: &AppError) -> bool {
-    error.status == StatusCode::INTERNAL_SERVER_ERROR
+/// Why one operation could not be applied, for an error which leaves the other operations of a
+/// commit possible.
+fn failure(refused: &AppError) -> Option<Failure> {
+    match refused.status {
+        StatusCode::INSUFFICIENT_STORAGE => Some(Failure::NoSpace),
+        StatusCode::INTERNAL_SERVER_ERROR if refused.code == error::PERMISSION => {
+            Some(Failure::Permission)
+        }
+        StatusCode::INTERNAL_SERVER_ERROR => Some(Failure::Other),
+        _ => None,
+    }
 }
 
 /// Applies the operations in their order, each by itself and recorded at once. `sender`: the
@@ -733,11 +778,16 @@ pub(crate) async fn commit(
                 conflicted |= matches!(result, OpResult::Conflict { .. });
                 results.push(result);
             }
-            Err(e) if stays_with_one(&e) => results.push(OpResult::Stale { current: None }),
-            Err(e) => {
-                failed = Some(e);
-                break;
-            }
+            Err(e) => match failure(&e) {
+                Some(reason) => results.push(OpResult::Failed {
+                    reason,
+                    message: e.message,
+                }),
+                None => {
+                    failed = Some(e);
+                    break;
+                }
+            },
         }
     }
     let head = db::head(&mut conn, id).await?;

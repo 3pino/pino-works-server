@@ -74,11 +74,21 @@ pub(crate) fn insufficient_storage() -> AppError {
     )
 }
 
+/// Inside the server only: what an operation which failed so is answered says why.
+pub(crate) const PERMISSION: &str = "permission_denied";
+
 /// A file operation which failed.
 pub(crate) fn io(error: io::Error) -> AppError {
-    if error.kind() == io::ErrorKind::StorageFull {
-        insufficient_storage()
-    } else {
-        AppError::internal(error)
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => insufficient_storage(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            tracing::error!("sync: not permitted: {error}");
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                PERMISSION,
+                "サーバーのファイルを書き換えられません",
+            )
+        }
+        _ => AppError::internal(error),
     }
 }

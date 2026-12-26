@@ -551,28 +551,35 @@ pub(crate) async fn mark_lost(
     Ok(())
 }
 
-/// The newest first.
+/// The newest first, each with its place in the history: those before `before`, at most `limit`.
 pub(crate) async fn versions(
     conn: &mut SqliteConnection,
     folder: &str,
     path: &str,
-) -> Result<Vec<Version>, sqlx::Error> {
-    sqlx::query("SELECT * FROM versions WHERE folder = ? AND path = ? ORDER BY id DESC")
-        .bind(folder)
-        .bind(path)
-        .fetch_all(conn)
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(Version {
-                version: row.try_get("version")?,
-                content: content_of(row)?,
-                at_ms: row.try_get("at_ms")?,
-                author: author_of(row)?,
-                current: false,
-            })
-        })
-        .collect()
+    before: i64,
+    limit: usize,
+) -> Result<Vec<(i64, Version)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT * FROM versions WHERE folder = ? AND path = ? AND id < ? ORDER BY id DESC LIMIT ?",
+    )
+    .bind(folder)
+    .bind(path)
+    .bind(before)
+    .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+    .fetch_all(conn)
+    .await?
+    .iter()
+    .map(|row| {
+        let version = Version {
+            version: row.try_get("version")?,
+            content: content_of(row)?,
+            at_ms: row.try_get("at_ms")?,
+            author: author_of(row)?,
+            current: false,
+        };
+        Ok((row.try_get("id")?, version))
+    })
+    .collect()
 }
 
 pub(crate) async fn version_content(

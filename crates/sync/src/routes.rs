@@ -19,7 +19,7 @@ use pinohub_sync_protocol::api::{
     PROTOCOL_VERSION, PendingRequest, ResolveRequest, RestoreRequest, UpdateFolder, VersionList,
     code,
 };
-use pinohub_sync_protocol::{Author, Entry, FolderInfo, Via, hash, path as names};
+use pinohub_sync_protocol::{Author, Entry, FolderInfo, ShareSummary, Via, hash, path as names};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use server_kit::auth::CurrentUser;
@@ -39,6 +39,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
     let pinohub = state.pinohub.state().clone();
     let origins = AllowedOrigins::none().with_mode(state.config.origin_check);
     Router::new()
+        .route("/share", get(share_summary))
         .route("/folders", get(list).post(create))
         .route("/folders/{id}", patch(update).delete(remove))
         .route("/folders/{id}/changes", get(changes))
@@ -154,6 +155,18 @@ async fn list(AxumState(state): Shared) -> AppResult<Json<FolderList>> {
         found.push(folders::info(&state, &mut conn, &folder).await?);
     }
     Ok(Json(FolderList { folders: found }))
+}
+
+#[derive(Deserialize)]
+struct ShareQuery {
+    path: String,
+}
+
+async fn share_summary(
+    AxumState(state): Shared,
+    Query(query): Query<ShareQuery>,
+) -> AppResult<Json<ShareSummary>> {
+    folders::summary(&state, &query.path).await.map(Json)
 }
 
 async fn create(
@@ -394,6 +407,8 @@ async fn resolve(
 #[derive(Deserialize)]
 struct VersionsQuery {
     path: String,
+    /// `next` of the page before.
+    before: Option<String>,
 }
 
 async fn versions(
@@ -404,16 +419,34 @@ async fn versions(
     if names::check_path(&query.path).is_err() {
         return Err(error::bad_request("このパスは使えません"));
     }
+    // a version's place in the history, which newer versions do not move
+    let before = match &query.before {
+        Some(before) => before
+            .parse()
+            .map_err(|_| error::bad_request("版の指定が正しくありません"))?,
+        None => i64::MAX,
+    };
     let _held = usable(&state, &id).await?;
     let mut conn = state.pool.acquire().await?;
     let current = db::entry(&mut conn, &id, &query.path)
         .await?
         .map(|i| i.entry.version);
-    let mut found = db::versions(&mut conn, &id, &query.path).await?;
-    for version in &mut found {
-        version.current = Some(&version.version) == current.as_ref();
-    }
-    Ok(Json(VersionList { versions: found }))
+    let size = state.config.versions_page.max(1);
+    let mut found = db::versions(&mut conn, &id, &query.path, before, size + 1).await?;
+    let more = found.len() > size;
+    found.truncate(size);
+    let next = match found.last() {
+        Some((place, _)) if more => Some(place.to_string()),
+        _ => None,
+    };
+    let versions = found
+        .into_iter()
+        .map(|(_, mut version)| {
+            version.current = Some(&version.version) == current.as_ref();
+            version
+        })
+        .collect();
+    Ok(Json(VersionList { versions, next }))
 }
 
 async fn restore(

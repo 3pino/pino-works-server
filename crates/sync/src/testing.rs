@@ -12,7 +12,7 @@ use axum::Router;
 use server_kit::testing::Listening;
 use tokio::runtime::Runtime;
 
-use crate::{CHANGES_PAGE, Config, PUBLIC, Share, SyncServer, build, db, lock};
+use crate::{CHANGES_PAGE, Config, PUBLIC, Share, SyncServer, VERSIONS_PAGE, build, db, lock};
 
 const SHARE_ID: &str = "test-share";
 const MARKER: &str = ".pino-shared-id";
@@ -35,6 +35,7 @@ pub struct Options {
     /// Watch the share, as the real server does.
     pub watch: bool,
     pub changes_page: usize,
+    pub versions_page: usize,
     pub min_free_bytes: u64,
 }
 
@@ -44,6 +45,7 @@ impl Default for Options {
             settle: Duration::ZERO,
             watch: false,
             changes_page: CHANGES_PAGE,
+            versions_page: VERSIONS_PAGE,
             min_free_bytes: 0,
         }
     }
@@ -83,6 +85,7 @@ fn run(dir: &Path, options: Options) -> Running {
     config.settle = options.settle;
     config.watch = options.watch;
     config.changes_page = options.changes_page;
+    config.versions_page = options.versions_page;
     let (router, server) = runtime
         .block_on(build(config, pinohub.clone()))
         .expect("sync");

@@ -7,13 +7,15 @@ use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::path as names;
-use pinohub_sync_protocol::{ConflictPolicy, FolderInfo, FolderSettings, FolderState};
+use pinohub_sync_protocol::{
+    ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareSummary,
+};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder};
 use crate::share::{self, Disk, Held};
-use crate::{State, error, lock, objects, scan};
+use crate::{State, blocking, error, lock, objects, scan};
 
 pub(crate) async fn info(
     state: &State,
@@ -93,10 +95,9 @@ fn check_case(held: &Held, path: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Registers a folder of `public/`, making it if it is not there, and indexes what is in it.
-pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<FolderInfo> {
-    let path = request.path;
-    if names::check_path(&path).is_err() {
+/// A path of `public/` which can be a sync folder.
+fn check_path(state: &State, path: &str) -> AppResult<()> {
+    if names::check_path(path).is_err() {
         return Err(invalid_path("このパスは使えません"));
     }
     let top = path.split('/').next().unwrap_or_default();
@@ -107,6 +108,58 @@ pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<Fo
     {
         return Err(invalid_path("この名前のフォルダは使えません"));
     }
+    Ok(())
+}
+
+/// What a folder of the share holds. Nothing is registered, made or changed.
+pub(crate) async fn summary(state: &State, path: &str) -> AppResult<ShareSummary> {
+    check_path(state, path)?;
+    let held = state
+        .config
+        .share
+        .hold()
+        .ok_or_else(error::storage_unavailable)?;
+    let mut conn = state.pool.acquire().await?;
+    let registered = db::folders(&mut conn)
+        .await?
+        .into_iter()
+        .find(|folder| folder.path == path);
+    if let Some(folder) = registered {
+        // the index has the numbers
+        let folder = info(state, &mut conn, &folder).await?;
+        let exists = folder.status != FolderState::Missing;
+        return Ok(ShareSummary {
+            exists,
+            files: if exists { folder.files } else { 0 },
+            bytes: if exists { folder.bytes } else { 0 },
+            folder: Some(folder),
+        });
+    }
+    drop(conn);
+    let public = held.public();
+    if !matches!(share::look(&public, path).map_err(error::io)?, Disk::Dir) {
+        return Ok(ShareSummary::default());
+    }
+    let root = share::join(&public, path);
+    let (files, bytes) = blocking(move || {
+        // the paths go through the held share
+        let _held = held;
+        scan::count_files(&root)
+    })
+    .await?
+    .map_err(error::io)?;
+    Ok(ShareSummary {
+        exists: true,
+        files,
+        bytes,
+        folder: None,
+    })
+}
+
+/// Registers a folder of `public/`, making it if it is not there, and indexes what is in it.
+pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<FolderInfo> {
+    let path = request.path;
+    check_path(state, &path)?;
     check_settings(&request.settings)?;
     let _registry = state.registry.lock().await;
     let held = state

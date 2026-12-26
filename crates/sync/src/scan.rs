@@ -278,6 +278,14 @@ fn walk(root: &Path, excludes: &Excludes, index: &BTreeMap<String, Indexed>) -> 
 /// log), and holds nothing back.
 const ARRIVING_SETTLES: i64 = 6;
 
+/// The files of a folder of the share which would be synchronised, and their bytes.
+pub(crate) fn count_files(root: &Path) -> io::Result<(u64, u64)> {
+    let excludes = Excludes::new::<&str>(&[]).map_err(io::Error::other)?;
+    let found = walk(root, &excludes, &BTreeMap::new())?;
+    let bytes = found.files.values().map(|stat| stat.size).sum();
+    Ok((found.files.len() as u64, bytes))
+}
+
 struct Input {
     root: PathBuf,
     sync_dir: PathBuf,

@@ -117,7 +117,8 @@ impl Drop for Server {
     }
 }
 
-fn start_on_share(dir: &Path) -> (Server, PathBuf) {
+/// The share of a server in `dir`, which a server has not yet been started with.
+fn make_share(dir: &Path) -> PathBuf {
     let share = dir.join("share");
     for name in ["public", "disnans-attachments", ".trash"] {
         fs::create_dir_all(share.join(name)).expect("share");
@@ -148,7 +149,7 @@ fn start_on_share(dir: &Path) -> (Server, PathBuf) {
                 .expect("the share");
             conn.close().await.expect("close");
         });
-    (Server::start(dir, Some(&share)), share)
+    share
 }
 
 /// A device and its sync folder.
@@ -202,6 +203,29 @@ impl App {
     }
 }
 
+#[test]
+fn the_other_apps_start_when_the_sync_db_cannot_be_opened() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let share = make_share(dir.path());
+    // something else is where the DB belongs
+    fs::create_dir_all(dir.path().join("data/pinohub/sync.db")).expect("directory");
+    let server = Server::start(dir.path(), Some(&share));
+    let status = |path: &str| {
+        client()
+            .get(format!("{}{path}", server.url))
+            .header("x-pino-sync-protocol", "1")
+            .header("x-dev-user", "alice@example")
+            .send()
+            .expect("answer")
+            .status()
+            .as_u16()
+    };
+    assert_eq!(status("/api/health"), 200);
+    assert_eq!(status("/disnans/api/me"), 200);
+    assert_eq!(status("/pinohub/api/me"), 200);
+    assert_eq!(status("/pinohub/api/sync/folders"), 503);
+}
+
 fn executable(entry: &Entry) -> bool {
     entry.content.as_ref().expect("content").executable
 }
@@ -209,7 +233,8 @@ fn executable(entry: &Entry) -> bool {
 #[test]
 fn a_share_with_acls_keeps_who_may_run_a_file() {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let (server, share) = start_on_share(dir.path());
+    let share = make_share(dir.path());
+    let server = Server::start(dir.path(), Some(&share));
     let remote = HttpRemote::new(&server.url, "laptop-device-0001", client());
     let folder = remote
         .create_folder(&CreateFolder {

@@ -41,6 +41,8 @@ pub struct Apps {
     pub pinohub_router: Router,
     /// Pinohub Sync (`PINOHUB_SYNC=1`), and its router (`/api/sync` of pinohub).
     pub sync: Option<(sync_server::SyncServer, Router)>,
+    /// Pinohub Sync is asked for and did not start.
+    pub sync_failed: bool,
     /// Origin/Host check mode (`PINO_ORIGIN_CHECK`).
     pub origin_check: server_kit::origin::OriginCheckMode,
 }
@@ -111,14 +113,24 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         }),
     );
 
-    let sync = if config.sync {
+    let mut sync = None;
+    let mut sync_failed = false;
+    if config.sync {
         let mut sync_config = sync_server::Config::new(config.pinohub_dir(), sync_share(&disnans)?);
         sync_config.origin_check = config.origin_check;
-        let (router, sync) = sync_server::build(sync_config, pinohub.clone()).await?;
-        Some((sync, router))
-    } else {
-        None
-    };
+        // a developer's machine and a test's sandbox have less room than the server keeps free
+        if config.dev {
+            sync_config.min_free_bytes = 0;
+        }
+        // The other apps do not depend on it: one which cannot open its DB does not stop them.
+        match sync_server::build(sync_config, pinohub.clone()).await {
+            Ok((router, server)) => sync = Some((server, router)),
+            Err(e) => {
+                tracing::error!("Pinohub Sync did not start: {e}");
+                sync_failed = true;
+            }
+        }
+    }
 
     Ok(Apps {
         disnans,
@@ -128,8 +140,23 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         pinohub,
         pinohub_router,
         sync,
+        sync_failed,
         origin_check: config.origin_check,
     })
+}
+
+/// Answers for Pinohub Sync when it did not start.
+fn sync_unavailable() -> Router {
+    let answer = || async {
+        server_kit::error::AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "storage_unavailable",
+            "同期のサーバーを起動できませんでした",
+        )
+    };
+    Router::new()
+        .route("/", axum::routing::any(answer))
+        .route("/{*path}", axum::routing::any(answer))
 }
 
 /// The share as Pinohub Sync uses it: Disnans' share, changed under Disnans' write lock.
@@ -254,6 +281,7 @@ impl Apps {
             .merge(health);
         match &self.sync {
             Some((_, sync)) => router.nest("/pinohub/api/sync", sync.clone()),
+            None if self.sync_failed => router.nest("/pinohub/api/sync", sync_unavailable()),
             None => router,
         }
     }

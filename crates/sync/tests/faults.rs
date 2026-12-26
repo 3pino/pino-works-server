@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use common::{App, confirmation, start, wait_for};
 use pinohub_sync_core::{Remote, RemoteError};
 use pinohub_sync_protocol::api::{Op, OpResult, PendingAction};
-use pinohub_sync_protocol::{Entry, EntryKind, FolderState, hash};
+use pinohub_sync_protocol::{Entry, EntryKind, Failure, FolderState, hash};
 use sync_server::testing::{DevSync, Options};
 
 const TEMP: &str = ".disnans-tmp-sync-";
@@ -62,7 +62,14 @@ fn what_a_failed_write_leaves_is_not_published() {
             content,
             base: base.map(|e: &Entry| e.version.clone()),
         });
-        assert!(!matches!(put, Ok(OpResult::Applied { .. })), "{put:?}");
+        let other = matches!(
+            put,
+            Ok(OpResult::Failed {
+                reason: Failure::Other,
+                ..
+            })
+        );
+        assert!(other, "{put:?}");
     }
     server.check_asides();
     server.check_asides();
@@ -73,6 +80,50 @@ fn what_a_failed_write_leaves_is_not_published() {
     assert_eq!(temporary_files(&root), Vec::<String>::new());
     assert_eq!(app.remote.conflicts(&app.folder).unwrap(), []);
     assert_eq!(app.entries().keys().collect::<Vec<_>>(), ["note.md"]);
+}
+
+#[test]
+fn an_operation_which_cannot_be_carried_out_says_why() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let first = app.applied("z/a.md", "v1", None);
+    let root = server.folder(&app.folder);
+    let closed = ReadOnly::new(root.join("z"));
+
+    let put = app.put("z/a.md", "v2", Some(&first));
+    let not_permitted = matches!(
+        put,
+        OpResult::Failed {
+            reason: Failure::Permission,
+            ..
+        }
+    );
+    assert!(not_permitted, "{put:?}");
+    assert_eq!(app.entry("z/a.md"), first);
+    // the others are not held back
+    app.applied("b.md", "b", None);
+    drop(closed);
+    app.applied("z/a.md", "v2", Some(&first));
+}
+
+#[test]
+fn a_new_file_which_cannot_be_read_does_not_hold_back_deletions() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let root = server.folder(&app.folder);
+    for name in ["a.md", "b.md"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    server.reconcile(&app.folder);
+
+    let closed = root.join("closed.md");
+    fs::write(&closed, "closed").unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+    fs::remove_file(root.join("a.md")).unwrap();
+    server.reconcile(&app.folder);
+
+    assert_eq!(app.entry("a.md").kind, EntryKind::Deleted);
+    assert!(!app.entries().contains_key("closed.md"));
 }
 
 /// The directory of a server which is to run in a process of its own.

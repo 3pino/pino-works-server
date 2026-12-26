@@ -46,6 +46,8 @@ pub const MIN_FREE_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 pub const SETTLE: Duration = Duration::from_secs(5);
 /// The most entries of one page of changes.
 pub const CHANGES_PAGE: usize = 5_000;
+/// The most versions of one page of a path's history.
+pub const VERSIONS_PAGE: usize = 100;
 /// How long after a change the file it took off the share is looked at.
 const ASIDE_AGE: Duration = Duration::from_secs(10 * 60);
 /// A device which has not asked for a folder's changes for this long is no longer told.
@@ -63,6 +65,7 @@ pub struct Config {
     /// ask for it ([`SyncServer::reconcile`]).
     pub watch: bool,
     pub changes_page: usize,
+    pub versions_page: usize,
     pub origin_check: OriginCheckMode,
 }
 
@@ -75,6 +78,7 @@ impl Config {
             settle: SETTLE,
             watch: true,
             changes_page: CHANGES_PAGE,
+            versions_page: VERSIONS_PAGE,
             origin_check: OriginCheckMode::Enforce,
         }
     }

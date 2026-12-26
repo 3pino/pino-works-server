@@ -350,12 +350,22 @@ async fn daily(state: &State) -> AppResult<()> {
         }
     }
     let copies = objects::databases(&sync_dir);
-    let target = copies.join(format!("sync-{}.db", db::now_ms()));
-    sqlx::query("VACUUM INTO ?")
-        .bind(target.to_string_lossy().into_owned())
-        .execute(&state.pool)
-        .await
-        .map_err(AppError::from)?;
+    // one a day, however often the server is started: the copies reach a week back
+    let target = copies.join(format!(
+        "sync-{}.db",
+        jiff::Zoned::now().strftime("%Y-%m-%d")
+    ));
+    if !target.exists() {
+        // named only when whole
+        let part = target.with_extension("part");
+        let _ = fs::remove_file(&part);
+        sqlx::query("VACUUM INTO ?")
+            .bind(part.to_string_lossy().into_owned())
+            .execute(&state.pool)
+            .await
+            .map_err(AppError::from)?;
+        fs::rename(&part, &target).map_err(error::io)?;
+    }
     let mut files: Vec<PathBuf> = fs::read_dir(&copies)
         .map_err(error::io)?
         .filter_map(Result::ok)

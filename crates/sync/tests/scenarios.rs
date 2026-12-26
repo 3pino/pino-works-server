@@ -79,6 +79,7 @@ fn server() -> Arc<dyn TestServer> {
     // small pages, so that the reading of several is exercised
     Arc::new(Real(DevSync::start(Options {
         changes_page: 7,
+        versions_page: 7,
         ..Options::default()
     })))
 }
