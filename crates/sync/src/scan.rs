@@ -493,6 +493,11 @@ pub(crate) enum Reconciled {
 /// Reads a folder's share into the index.
 pub(crate) async fn reconcile(state: &State, id: &str) -> AppResult<Reconciled> {
     let _folder = state.lock_folder(id).await;
+    reconcile_locked(state, id).await
+}
+
+/// [`reconcile`] for a caller which holds the folder's lock.
+pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Reconciled> {
     let mut conn = state.pool.acquire().await?;
     let Some(folder) = db::folder(&mut conn, id).await? else {
         lock(&state.waiting).remove(id);

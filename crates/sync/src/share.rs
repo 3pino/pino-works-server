@@ -416,7 +416,13 @@ pub(crate) fn place(place: &Place) -> io::Result<Placed> {
     let replaced = match result {
         Ok(Some(replaced)) => replaced,
         Ok(None) => {
-            fs::remove_file(&temp)?;
+            // It was swapped in and out again: a program may have written to it meanwhile, and
+            // then it is kept aside.
+            if hash_file(&temp)? == place.content.hash {
+                fs::remove_file(&temp)?;
+            } else {
+                fs::rename(&temp, &place.aside)?;
+            }
             return Ok(Placed::Changed);
         }
         Err(e) => {

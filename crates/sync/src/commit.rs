@@ -126,6 +126,18 @@ impl<'a> Changing<'a> {
         Ok(false)
     }
 
+    /// The note of a file which is about to be taken off the share.
+    fn aside(&self, path: &str, hash: String) -> db::Aside {
+        db::Aside {
+            id: db::new_id(),
+            folder: self.folder.id.clone(),
+            path: path.to_owned(),
+            hash,
+            at_ms: db::now_ms(),
+            disk: None,
+        }
+    }
+
     /// Puts a content where `path` is on the share, if the file there holds one of `expected`.
     /// `known`: what the index says it holds.
     async fn place(
@@ -137,12 +149,8 @@ impl<'a> Changing<'a> {
         expected: Vec<String>,
     ) -> AppResult<Placed> {
         let root = self.root()?;
-        let aside = db::Aside {
-            id: db::new_id(),
-            folder: self.folder.id.clone(),
-            path: path.to_owned(),
-            hash: known.unwrap_or_else(|| content.hash.clone()),
-        };
+        let hash = known.unwrap_or_else(|| content.hash.clone());
+        let aside = self.aside(path, hash);
         // Noted before the file is touched: after a stop half way the old file is found.
         db::add_aside(conn, &aside).await?;
         let sync_dir = self.held.sync_dir();
@@ -156,10 +164,12 @@ impl<'a> Changing<'a> {
             aside: objects::asides(&sync_dir).join(&aside.id),
         };
         // on an error the note stays, for the look at the files kept aside
+        let kept = place.aside.clone();
         let placed = blocking(move || share::place(&place))
             .await?
             .map_err(error::io)?;
-        if !matches!(placed, Placed::Replaced(_)) {
+        // nothing was taken off the share
+        if fs::symlink_metadata(&kept).is_err() {
             db::remove_aside(conn, &aside.id).await?;
         }
         Ok(placed)
@@ -173,12 +183,7 @@ impl<'a> Changing<'a> {
         expected: &str,
     ) -> AppResult<Taken> {
         let root = self.root()?;
-        let aside = db::Aside {
-            id: db::new_id(),
-            folder: self.folder.id.clone(),
-            path: path.to_owned(),
-            hash: expected.to_owned(),
-        };
+        let aside = self.aside(path, expected.to_owned());
         db::add_aside(conn, &aside).await?;
         let kept = objects::asides(&self.held.sync_dir()).join(&aside.id);
         let (rel, hash, to) = (path.to_owned(), expected.to_owned(), kept.clone());
@@ -206,6 +211,10 @@ impl<'a> Changing<'a> {
             || db::file_above(conn, &self.folder.id, path).await?
         {
             return Ok(Written::Stale);
+        }
+        // also for a conflict's or a version's path: another spelling may have taken its place
+        if live.is_none() && db::clashes(conn, &self.folder.id, path).await? {
+            return Ok(Written::NameTaken);
         }
         let root = self.root()?;
         if self.name_taken_on_share(&root, path)? {
@@ -624,6 +633,7 @@ impl<'a> Changing<'a> {
     ) -> AppResult<Entry> {
         match self.write_file(conn, path, content, by).await? {
             Written::Done(entry) => Ok(entry),
+            Written::NameTaken => Err(error::name_taken()),
             _ => {
                 self.state.activity.touch(&self.folder.id);
                 Err(error::stale())

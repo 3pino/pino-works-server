@@ -189,6 +189,30 @@ fn a_write_to_the_share_which_is_not_read_yet_is_not_lost() {
 }
 
 #[test]
+fn a_version_is_not_restored_beside_another_spelling_of_its_name() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let first = app.applied("Note.md", "v1", None);
+    let delete = app.delete(&first);
+    assert!(matches!(delete, OpResult::Applied { .. }), "{delete:?}");
+    app.applied("note.md", "v2", None);
+
+    let restore = app.remote.restore(
+        &app.folder,
+        &RestoreRequest {
+            path: "Note.md".into(),
+            version: first.version.clone(),
+            current_version: None,
+        },
+    );
+    assert!(
+        matches!(&restore, Err(RemoteError::Api { code, .. }) if code == "name_taken"),
+        "{restore:?}"
+    );
+    assert!(!server.folder(&app.folder).join("Note.md").exists());
+}
+
+#[test]
 fn choosing_a_conflict_does_not_replace_an_unread_write() {
     let server = start();
     let app = App::new(&server, "notes");
@@ -339,13 +363,61 @@ fn a_late_write_to_a_replaced_file_is_kept() {
     let mut open = fs::File::options().append(true).open(&file).unwrap();
     app.applied("log.md", "v2", Some(&first));
     open.write_all(b" and a late line").unwrap();
-    drop(open);
 
+    let kept = || -> Vec<String> {
+        let conflicts = app.remote.conflicts(&app.folder).unwrap();
+        conflicts
+            .iter()
+            .map(|c| app.text(&c.content.hash))
+            .collect()
+    };
     server.check_asides();
-    let conflicts = app.remote.conflicts(&app.folder).unwrap();
-    assert_eq!(conflicts.len(), 1);
-    assert_eq!(app.text(&conflicts[0].content.hash), "v1 and a late line");
+    server.check_asides();
+    assert_eq!(kept(), ["v1 and a late line"]);
+    // it is still open after the first look
+    open.write_all(b" and another").unwrap();
+    drop(open);
+    server.check_asides();
+    assert_eq!(
+        kept(),
+        ["v1 and a late line", "v1 and a late line and another"]
+    );
     assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
+}
+
+#[test]
+fn after_an_older_db_is_put_back_the_share_is_read_before_answering() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let first = app.applied("note.md", "v1", None);
+    let old = server.snapshot();
+    app.applied("note.md", "v2", Some(&first));
+    server.restore(&old);
+    assert_eq!(app.text(&app.entry("note.md").content.unwrap().hash), "v1");
+
+    let server = server.restart();
+    let app = App {
+        remote: HttpRemote::new(&server.url(), LAPTOP, client()),
+        folder: app.folder,
+    };
+    assert_eq!(app.text(&app.entry("note.md").content.unwrap().hash), "v2");
+}
+
+#[test]
+fn nothing_is_received_when_the_space_is_short() {
+    let server = DevSync::start(Options {
+        min_free_bytes: u64::MAX / 2,
+        ..Options::default()
+    });
+    let app = App::new(&server, "notes");
+    let hash = hash::hash_bytes(b"ok");
+    let upload = app
+        .remote
+        .upload(&app.folder, &hash, 2, Box::new(Cursor::new(b"ok".to_vec())));
+    assert!(
+        matches!(upload, Err(RemoteError::InsufficientStorage)),
+        "{upload:?}"
+    );
 }
 
 #[test]
@@ -422,7 +494,7 @@ fn a_device_of_another_protocol_is_told_to_update() {
 
 /// The data of the messages which wait for a device.
 fn told(server: &DevSync, device: &str) -> Vec<serde_json::Value> {
-    let pool = &server.pinohub.state().pool;
+    let pool = &server.pinohub().state().pool;
     server
         .block_on(pinohub_server::push::pending(pool, "dev@local", device, 0))
         .unwrap()
@@ -436,7 +508,7 @@ fn devices_which_read_a_folder_are_told_about_changes() {
     let server = start();
     // the user is known from a first request on; then pinohub's devices can be recorded
     let app = App::new(&server, "notes");
-    let pool = &server.pinohub.state().pool;
+    let pool = &server.pinohub().state().pool;
     for device in [LAPTOP, DESK] {
         let registered = server.block_on(pinohub_server::push::register_device(
             pool,

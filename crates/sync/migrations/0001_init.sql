@@ -99,11 +99,13 @@ CREATE TABLE watchers (
     PRIMARY KEY (folder, device)
 ) WITHOUT ROWID;
 
--- Files taken off the share by a change, looked at once more before they are dropped.
+-- Files taken off the share by a change, kept for a day for programs which still have them open.
+-- `hash`: what it held when last looked at; `disk`: how it looked then.
 CREATE TABLE asides (
     id TEXT PRIMARY KEY,
     folder TEXT NOT NULL,
     path TEXT NOT NULL,
     hash TEXT NOT NULL,
-    at_ms INTEGER NOT NULL
+    at_ms INTEGER NOT NULL,
+    disk TEXT
 );

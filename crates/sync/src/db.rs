@@ -772,8 +772,11 @@ pub(crate) struct Aside {
     pub id: String,
     pub folder: String,
     pub path: String,
-    /// What it held as far as the index knows.
+    /// What it held as far as the index knows, or when it was last looked at.
     pub hash: String,
+    pub at_ms: i64,
+    /// [`Stat::signature`] when it was last looked at.
+    pub disk: Option<String>,
 }
 
 pub(crate) async fn add_aside(
@@ -785,7 +788,23 @@ pub(crate) async fn add_aside(
         .bind(&aside.folder)
         .bind(&aside.path)
         .bind(&aside.hash)
-        .bind(now_ms())
+        .bind(aside.at_ms)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Records what a file kept aside holds now.
+pub(crate) async fn saw_aside(
+    conn: &mut SqliteConnection,
+    id: &str,
+    hash: &str,
+    disk: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE asides SET hash = ?, disk = ? WHERE id = ?")
+        .bind(hash)
+        .bind(disk)
+        .bind(id)
         .execute(conn)
         .await?;
     Ok(())
@@ -804,7 +823,7 @@ pub(crate) async fn asides(
     conn: &mut SqliteConnection,
     until: i64,
 ) -> Result<Vec<Aside>, sqlx::Error> {
-    sqlx::query("SELECT id, folder, path, hash FROM asides WHERE at_ms <= ? ORDER BY at_ms, id")
+    sqlx::query("SELECT * FROM asides WHERE at_ms <= ? ORDER BY at_ms, id")
         .bind(until)
         .fetch_all(conn)
         .await?
@@ -815,6 +834,8 @@ pub(crate) async fn asides(
                 folder: row.try_get("folder")?,
                 path: row.try_get("path")?,
                 hash: row.try_get("hash")?,
+                at_ms: row.try_get("at_ms")?,
+                disk: row.try_get("disk")?,
             })
         })
         .collect()

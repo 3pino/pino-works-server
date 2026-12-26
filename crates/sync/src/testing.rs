@@ -27,12 +27,14 @@ const TABLES: [&str; 8] = [
     "asides",
 ];
 
+#[derive(Debug, Clone, Copy)]
 pub struct Options {
     /// How long a file of the share has to be still before it is read.
     pub settle: Duration,
     /// Watch the share, as the real server does.
     pub watch: bool,
     pub changes_page: usize,
+    pub min_free_bytes: u64,
 }
 
 impl Default for Options {
@@ -41,17 +43,64 @@ impl Default for Options {
             settle: Duration::ZERO,
             watch: false,
             changes_page: CHANGES_PAGE,
+            min_free_bytes: 0,
         }
     }
 }
 
-pub struct DevSync {
-    // dropped in this order: the listener before its runtime, and that before the directory
-    _listening: Listening,
-    pub server: SyncServer,
-    pub pinohub: pinohub_server::Pinohub,
+struct Running {
+    // dropped in this order: the listener before its runtime
+    listening: Listening,
+    server: SyncServer,
+    pinohub: pinohub_server::Pinohub,
     runtime: Runtime,
-    url: String,
+}
+
+fn run(dir: &Path, options: Options) -> Running {
+    let root = dir.join("share");
+    let data_dir = dir.join("data");
+    let runtime = Runtime::new().expect("runtime");
+    let (pinohub_router, pinohub) = runtime
+        .block_on(pinohub_server::build(
+            pinohub_server::Config {
+                data_dir: data_dir.clone(),
+                dev: true,
+            },
+            None,
+        ))
+        .expect("pinohub");
+    let share = Share {
+        root,
+        check: Arc::new(|root: &Path| {
+            fs::read_to_string(root.join(MARKER)).is_ok_and(|id| id == SHARE_ID)
+        }),
+        lock: Arc::default(),
+        reserved: vec!["attachments".into(), ".trash".into()],
+    };
+    let mut config = Config::new(data_dir, share);
+    config.min_free_bytes = options.min_free_bytes;
+    config.settle = options.settle;
+    config.watch = options.watch;
+    config.changes_page = options.changes_page;
+    let (router, server) = runtime
+        .block_on(build(config, pinohub.clone()))
+        .expect("sync");
+    let app = Router::new()
+        .nest("/pinohub", pinohub_router)
+        .nest("/pinohub/api/sync", router);
+    let listening = runtime.block_on(Listening::start(app));
+    Running {
+        listening,
+        server,
+        pinohub,
+        runtime,
+    }
+}
+
+pub struct DevSync {
+    // dropped in this order: the server before its directory
+    running: Running,
+    options: Options,
     dir: tempfile::TempDir,
 }
 
@@ -61,55 +110,39 @@ impl DevSync {
         let root = dir.path().join("share");
         fs::create_dir_all(root.join(PUBLIC)).expect("share");
         fs::write(root.join(MARKER), SHARE_ID).expect("marker");
-        let data_dir = dir.path().join("data");
-        let runtime = Runtime::new().expect("runtime");
-        let (pinohub_router, pinohub) = runtime
-            .block_on(pinohub_server::build(
-                pinohub_server::Config {
-                    data_dir: data_dir.clone(),
-                    dev: true,
-                },
-                None,
-            ))
-            .expect("pinohub");
-        let share = Share {
-            root,
-            check: Arc::new(|root: &Path| {
-                fs::read_to_string(root.join(MARKER)).is_ok_and(|id| id == SHARE_ID)
-            }),
-            lock: Arc::default(),
-            reserved: vec!["attachments".into(), ".trash".into()],
-        };
-        let mut config = Config::new(data_dir, share);
-        config.min_free_bytes = 0;
-        config.settle = options.settle;
-        config.watch = options.watch;
-        config.changes_page = options.changes_page;
-        let (router, server) = runtime
-            .block_on(build(config, pinohub.clone()))
-            .expect("sync");
-        let app = Router::new()
-            .nest("/pinohub", pinohub_router)
-            .nest("/pinohub/api/sync", router);
-        let listening = runtime.block_on(Listening::start(app));
-        let url = listening.url("");
         Self {
-            _listening: listening,
-            server,
-            pinohub,
-            runtime,
-            url,
+            running: run(dir.path(), options),
+            options,
+            dir,
+        }
+    }
+
+    /// Stops the server and starts it again on the same data. It gets another address.
+    pub fn restart(self) -> Self {
+        let Self {
+            running,
+            options,
+            dir,
+        } = self;
+        drop(running);
+        Self {
+            running: run(dir.path(), options),
+            options,
             dir,
         }
     }
 
     /// The server's address.
     pub fn url(&self) -> String {
-        self.url.clone()
+        self.running.listening.url("")
+    }
+
+    pub fn pinohub(&self) -> &pinohub_server::Pinohub {
+        &self.running.pinohub
     }
 
     pub fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
-        self.runtime.block_on(work)
+        self.running.runtime.block_on(work)
     }
 
     /// The share's directory.
@@ -122,7 +155,7 @@ impl DevSync {
         let path: String = self.block_on(async {
             sqlx::query_scalar("SELECT path FROM folders WHERE id = ?")
                 .bind(id)
-                .fetch_one(&self.server.0.pool)
+                .fetch_one(&self.running.server.0.pool)
                 .await
                 .expect("the folder")
         });
@@ -130,13 +163,13 @@ impl DevSync {
     }
 
     pub fn reconcile(&self, folder: &str) {
-        self.block_on(self.server.reconcile(folder))
+        self.block_on(self.running.server.reconcile(folder))
             .expect("read the share");
     }
 
     /// Looks at every file which changes took off the share.
     pub fn check_asides(&self) {
-        self.block_on(self.server.check_asides(Duration::ZERO))
+        self.block_on(self.running.server.check_asides(Duration::ZERO))
             .expect("asides");
     }
 
@@ -159,7 +192,7 @@ impl DevSync {
         self.block_on(async {
             sqlx::query("VACUUM INTO ?")
                 .bind(path.to_string_lossy().into_owned())
-                .execute(&self.server.0.pool)
+                .execute(&self.running.server.0.pool)
                 .await
                 .expect("copy the DB");
         });
@@ -168,8 +201,9 @@ impl DevSync {
 
     /// Puts a copy of the database back. The share stays as it is.
     pub fn restore(&self, snapshot: &Path) {
+        let state = &self.running.server.0;
         self.block_on(async {
-            let mut conn = self.server.0.pool.acquire().await.expect("connection");
+            let mut conn = state.pool.acquire().await.expect("connection");
             sqlx::query("ATTACH DATABASE ? AS old")
                 .bind(snapshot.to_string_lossy().into_owned())
                 .execute(&mut *conn)
@@ -195,6 +229,6 @@ impl DevSync {
                 .await
                 .expect("detach");
         });
-        lock(&self.server.0.waiting).clear();
+        lock(&state.waiting).clear();
     }
 }

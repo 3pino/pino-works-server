@@ -1,6 +1,6 @@
 //! The files which changes took off the share. What they held is known, but a program which had
 //! one open may still write to it, and a stop may have left a change half done: each is looked at
-//! once more before it is dropped, and what the index does not know is kept.
+//! again for a day, and what the index does not know is kept.
 
 use std::fs;
 use std::io;
@@ -11,8 +11,11 @@ use pinohub_sync_protocol::{Author, Content, Via};
 use server_kit::error::AppResult;
 
 use crate::db::{self, Aside};
-use crate::share::{self, Held};
+use crate::share::{self, Held, Stat};
 use crate::{State, error, objects};
+
+/// How long a file taken off the share stays.
+const KEEP_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The author of what was written to the share itself.
 pub(crate) fn share_author() -> Author {
@@ -67,31 +70,40 @@ async fn check_one(
         root.as_deref()
             .map(|r| share::temp_path(r, &aside.path, &aside.id)),
     );
+    let expired =
+        db::now_ms().saturating_sub(aside.at_ms) >= i64::try_from(KEEP_FOR.as_millis()).unwrap_or(0);
     let mut done = true;
     for place in places {
-        match fs::symlink_metadata(&place) {
-            Ok(meta) if meta.is_file() => {}
+        let looks = match fs::symlink_metadata(&place) {
+            Ok(meta) if meta.is_file() => Stat::of(&meta),
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error::io(e)),
             _ => continue,
-        }
-        let found = share::hash_file(&place).map_err(error::io)?;
-        if found == aside.hash || holds(target.as_deref(), &found) {
-            fs::remove_file(&place).map_err(error::io)?;
-            continue;
-        }
-        // Something which the index does not know. Where nothing took its place, it goes back.
-        if let Some(target) = &target {
-            match share::rename_no_replace(&place, target) {
-                Ok(()) => {
-                    tracing::info!("sync: put back a file which was written to while replaced");
-                    continue;
+        };
+        // what it holds now, once the index has that
+        let known = if aside.disk.as_deref() == Some(looks.signature.as_str()) {
+            aside.hash.clone()
+        } else {
+            let found = share::hash_file(&place).map_err(error::io)?;
+            if found != aside.hash && !holds(target.as_deref(), &found) {
+                // Something which the index does not know. Where nothing took its place, it goes
+                // back.
+                if let Some(target) = &target {
+                    match share::rename_no_replace(&place, target) {
+                        Ok(()) => {
+                            tracing::info!("sync: put back a file written to while replaced");
+                            continue;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => tracing::warn!("sync: cannot put a file back: {e}"),
+                    }
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => tracing::warn!("sync: cannot put a file back: {e}"),
-            }
-        }
-        match objects::store(&sync_dir, &place).map_err(error::io)? {
-            Some((hash, stat)) => {
+                // still being written: looked at again
+                let Some((hash, stat)) =
+                    objects::store(&sync_dir, &place).map_err(error::io)?
+                else {
+                    done = false;
+                    continue;
+                };
                 let content = Content {
                     hash,
                     size: stat.size,
@@ -101,11 +113,17 @@ async fn check_one(
                 };
                 db::add_conflict(conn, &aside.folder, &aside.path, &content, &share_author())
                     .await?;
-                fs::remove_file(&place).map_err(error::io)?;
                 tracing::info!("sync: kept a write to a replaced file as a conflict");
+                content.hash
+            } else {
+                found
             }
-            // still being written
-            None => done = false,
+        };
+        if expired {
+            fs::remove_file(&place).map_err(error::io)?;
+        } else {
+            db::saw_aside(conn, &aside.id, &known, &looks.signature).await?;
+            done = false;
         }
     }
     Ok(done)

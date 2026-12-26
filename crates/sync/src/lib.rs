@@ -22,7 +22,7 @@ mod watch;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -45,7 +45,7 @@ pub const MIN_FREE_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 pub const SETTLE: Duration = Duration::from_secs(5);
 /// The most entries of one page of changes.
 pub const CHANGES_PAGE: usize = 5_000;
-/// How long a file taken off the share is kept aside before it is dropped.
+/// How long after a change the file it took off the share is looked at.
 const ASIDE_AGE: Duration = Duration::from_secs(10 * 60);
 /// A device which has not asked for a folder's changes for this long is no longer told.
 const WATCHER_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
@@ -97,6 +97,8 @@ pub(crate) struct State {
     pub registry: tokio::sync::Mutex<()>,
     /// Folder id -> the large change of its share which waits.
     pub waiting: Mutex<HashMap<String, Waiting>>,
+    /// Folders whose share is not read yet since the start.
+    unread: Mutex<HashSet<String>>,
     pub activity: watch::Activity,
 }
 
@@ -121,6 +123,14 @@ impl State {
             .or_default()
             .clone();
         folder.lock_owned().await
+    }
+
+    /// Waits until the folder's share has been read since the start: after an older copy of the
+    /// DB was put back, the devices get what is on the share, not the older state.
+    pub(crate) async fn read_since_start(&self, id: &str) {
+        if lock(&self.unread).contains(id) {
+            drop(self.lock_folder(id).await);
+        }
     }
 
     /// After a change from a device: what waits for a person is read again, as the change may be
@@ -218,6 +228,25 @@ impl SyncServer {
     }
 }
 
+/// Reads every folder's share once, without holding up the server's start: each folder stays
+/// locked until it is read.
+async fn read_at_start(state: &Arc<State>) -> Result<(), sqlx::Error> {
+    let folders = db::folders(&mut *state.pool.acquire().await?).await?;
+    for folder in folders {
+        let guard = state.lock_folder(&folder.id).await;
+        lock(&state.unread).insert(folder.id.clone());
+        let state = state.clone();
+        tokio::spawn(async move {
+            let _folder = guard;
+            if let Err(e) = scan::reconcile_locked(&state, &folder.id).await {
+                tracing::warn!("sync: cannot read a folder of the share: {}", e.message);
+            }
+            lock(&state.unread).remove(&folder.id);
+        });
+    }
+    Ok(())
+}
+
 /// Opens the index, finishes what a stop may have left half done, and starts watching the share.
 /// The router is that of `/pinohub/api/sync` (mount it there). The data directory is pinohub's.
 pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServer), BoxError> {
@@ -236,6 +265,7 @@ pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServ
         folder_locks: Mutex::default(),
         registry: Default::default(),
         waiting: Mutex::default(),
+        unread: Mutex::default(),
         activity: watch::Activity::default(),
     });
     // Before any request: what was taken off the share and not finished is looked at.
@@ -245,6 +275,7 @@ pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServ
             e.message
         );
     }
+    read_at_start(&state).await?;
     if watch {
         watch::spawn(state.clone());
     }

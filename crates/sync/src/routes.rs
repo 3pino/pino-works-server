@@ -164,6 +164,7 @@ async fn changes(
     headers: HeaderMap,
 ) -> AppResult<Json<ChangesResponse>> {
     let _held = usable(&state, &id).await?;
+    state.read_since_start(&id).await;
     let mut conn = state.pool.acquire().await?;
     let page = state.config.changes_page;
     // the head and the list are of one moment

@@ -30,6 +30,14 @@ pub(crate) fn overlap() -> AppError {
     )
 }
 
+pub(crate) fn name_taken() -> AppError {
+    AppError::new(
+        StatusCode::CONFLICT,
+        code::NAME_TAKEN,
+        "大文字と小文字のみ違う名前があります",
+    )
+}
+
 pub(crate) fn stale() -> AppError {
     AppError::new(StatusCode::CONFLICT, code::STALE, "内容が変わりました")
 }
