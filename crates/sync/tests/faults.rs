@@ -118,7 +118,7 @@ fn a_new_file_which_cannot_be_read_does_not_hold_back_deletions() {
 
     let closed = root.join("closed.md");
     fs::write(&closed, "closed").unwrap();
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
     fs::remove_file(root.join("a.md")).unwrap();
     server.reconcile(&app.folder);
 
@@ -355,7 +355,10 @@ fn a_write_during_an_undo_keeps_waiting() {
     app.answer(&token, PendingAction::Restore).expect("undo");
     assert_eq!(app.status(), FolderState::Ok);
     assert_all_content(&app, &root, &before);
-    assert_eq!(app.history("z/15"), ["written meanwhile", "content z/15"]);
+    assert_eq!(
+        app.history("z/15"),
+        ["written meanwhile", "encrypted z/15", "content z/15"]
+    );
 }
 
 #[test]
