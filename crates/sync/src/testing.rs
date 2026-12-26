@@ -101,19 +101,30 @@ pub struct DevSync {
     // dropped in this order: the server before its directory
     running: Running,
     options: Options,
-    dir: tempfile::TempDir,
+    dir: PathBuf,
+    /// The directory, when this server made it and removes it.
+    owned: Option<tempfile::TempDir>,
 }
 
 impl DevSync {
     pub fn start(options: Options) -> Self {
-        let dir = tempfile::tempdir().expect("temporary directory");
-        let root = dir.path().join("share");
+        let owned = tempfile::tempdir().expect("temporary directory");
+        let mut server = Self::start_in(owned.path(), options);
+        server.owned = Some(owned);
+        server
+    }
+
+    /// A server on a directory of the caller, which may hold what an earlier server left (one
+    /// which was killed, say).
+    pub fn start_in(dir: &Path, options: Options) -> Self {
+        let root = dir.join("share");
         fs::create_dir_all(root.join(PUBLIC)).expect("share");
         fs::write(root.join(MARKER), SHARE_ID).expect("marker");
         Self {
-            running: run(dir.path(), options),
+            running: run(dir, options),
             options,
-            dir,
+            dir: dir.to_owned(),
+            owned: None,
         }
     }
 
@@ -123,13 +134,21 @@ impl DevSync {
             running,
             options,
             dir,
+            owned,
         } = self;
         drop(running);
         Self {
-            running: run(dir.path(), options),
+            running: run(&dir, options),
             options,
             dir,
+            owned,
         }
+    }
+
+    /// Holds the lock of the share's writers: a change of the share waits until it is dropped.
+    pub fn hold_share(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self.running.server.0.config.share.lock.clone();
+        self.block_on(lock.lock_owned())
     }
 
     /// The server's address.
@@ -147,7 +166,7 @@ impl DevSync {
 
     /// The share's directory.
     pub fn share(&self) -> PathBuf {
-        self.dir.path().join("share")
+        self.dir.join("share")
     }
 
     /// A sync folder's directory on the share.
@@ -188,7 +207,7 @@ impl DevSync {
     pub fn snapshot(&self) -> PathBuf {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.path().join(format!("snapshot-{number}.db"));
+        let path = self.dir.join(format!("snapshot-{number}.db"));
         self.block_on(async {
             sqlx::query("VACUUM INTO ?")
                 .bind(path.to_string_lossy().into_owned())

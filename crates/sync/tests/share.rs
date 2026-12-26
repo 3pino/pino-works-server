@@ -1,155 +1,19 @@
 //! What only the real server has: a share which others write to.
 
-use std::collections::BTreeMap;
+mod common;
+
 use std::fs;
 use std::io::{Cursor, Write};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::{App, DESK, LAPTOP, client, confirmation, register, start, wait_for};
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
 use pinohub_sync_protocol::api::{
-    ChangesQuery, Choice, CommitRequest, CreateFolder, NewContent, Op, OpResult, PendingAction,
-    PendingRequest, ResolveRequest, RestoreRequest,
+    Choice, Op, OpResult, PendingAction, PendingRequest, ResolveRequest, RestoreRequest,
 };
-use pinohub_sync_protocol::{Entry, EntryKind, FolderSettings, FolderState, Via, hash};
+use pinohub_sync_protocol::{EntryKind, FolderState, Via, hash};
 use sync_server::testing::{DevSync, Options};
-
-const LAPTOP: &str = "laptop-device-0001";
-const DESK: &str = "desk-device-000001";
-
-fn start() -> DevSync {
-    DevSync::start(Options::default())
-}
-
-fn client() -> reqwest::blocking::Client {
-    reqwest::blocking::Client::builder()
-        .no_proxy()
-        .build()
-        .expect("client")
-}
-
-/// A device and one sync folder.
-struct App {
-    remote: HttpRemote,
-    folder: String,
-}
-
-fn register(remote: &HttpRemote, path: &str) -> Result<String, RemoteError> {
-    let request = CreateFolder {
-        path: path.into(),
-        settings: FolderSettings::default(),
-    };
-    remote.create_folder(&request).map(|f| f.id)
-}
-
-impl App {
-    fn new(server: &DevSync, path: &str) -> Self {
-        let remote = HttpRemote::new(&server.url(), LAPTOP, client());
-        let folder = register(&remote, path).expect("register");
-        Self { remote, folder }
-    }
-
-    fn upload(&self, text: &str) -> NewContent {
-        let hash = hash::hash_bytes(text.as_bytes());
-        let bytes = text.as_bytes().to_vec();
-        let size = bytes.len() as u64;
-        self.remote
-            .upload(&self.folder, &hash, size, Box::new(Cursor::new(bytes)))
-            .expect("upload");
-        NewContent {
-            hash,
-            size,
-            executable: false,
-            modified_ms: 1_700_000_000_000,
-            edit_age_ms: Some(0),
-        }
-    }
-
-    fn commit(&self, op: Op) -> Result<OpResult, RemoteError> {
-        let request = CommitRequest {
-            device: "laptop".into(),
-            ops: vec![op],
-            // these folders are tiny: one deletion would empty them
-            allow_mass_change: true,
-        };
-        let mut response = self.remote.commit(&self.folder, &request)?;
-        Ok(response.results.remove(0))
-    }
-
-    fn put(&self, path: &str, text: &str, base: Option<&Entry>) -> OpResult {
-        let content = self.upload(text);
-        self.commit(Op::Put {
-            path: path.into(),
-            content,
-            base: base.map(|e| e.version.clone()),
-        })
-        .expect("commit")
-    }
-
-    fn applied(&self, path: &str, text: &str, base: Option<&Entry>) -> Entry {
-        match self.put(path, text, base) {
-            OpResult::Applied { entry } => entry,
-            other => panic!("not applied: {other:?}"),
-        }
-    }
-
-    fn delete(&self, entry: &Entry) -> OpResult {
-        self.commit(Op::Delete {
-            path: entry.path.clone(),
-            base: entry.version.clone(),
-        })
-        .expect("commit")
-    }
-
-    fn entries(&self) -> BTreeMap<String, Entry> {
-        let mut entries = BTreeMap::new();
-        let mut since = 0;
-        loop {
-            let query = ChangesQuery {
-                since,
-                ..ChangesQuery::default()
-            };
-            let response = self.remote.changes(&self.folder, &query).expect("changes");
-            entries.extend(response.changes.into_iter().map(|e| (e.path.clone(), e)));
-            if !response.more {
-                return entries;
-            }
-            since = response.next;
-        }
-    }
-
-    fn entry(&self, path: &str) -> Entry {
-        self.entries().remove(path).expect("an entry")
-    }
-
-    fn status(&self) -> FolderState {
-        let query = ChangesQuery::default();
-        self.remote
-            .changes(&self.folder, &query)
-            .expect("changes")
-            .folder
-            .status
-    }
-
-    fn text(&self, hash: &str) -> String {
-        let mut bytes = Vec::new();
-        self.remote
-            .download(&self.folder, hash, &mut bytes)
-            .expect("download");
-        String::from_utf8(bytes).expect("text")
-    }
-
-    /// The contents a path had.
-    fn history(&self, path: &str) -> Vec<String> {
-        self.remote
-            .versions(&self.folder, path)
-            .expect("versions")
-            .into_iter()
-            .filter_map(|v| v.content)
-            .map(|c| self.text(&c.hash))
-            .collect()
-    }
-}
 
 #[test]
 fn a_write_to_the_share_which_is_not_read_yet_is_not_lost() {
@@ -270,13 +134,6 @@ fn a_sync_folder_which_is_gone_is_not_made_again() {
     fs::rename(&away, &root).unwrap();
     app.applied("note.md", "v2", Some(&first));
     assert_eq!(app.status(), FolderState::Ok);
-}
-
-fn confirmation(app: &App) -> (u64, u64, String) {
-    match app.status() {
-        FolderState::NeedsConfirm { counts, token } => (counts.deleted, counts.changed, token),
-        other => panic!("no confirmation: {other:?}"),
-    }
 }
 
 #[test]
@@ -549,17 +406,6 @@ fn devices_which_read_a_folder_are_told_about_changes() {
     fs::write(server.folder(&app.folder).join("smb.md"), "over smb").unwrap();
     server.reconcile(&app.folder);
     assert_eq!(told(&server, LAPTOP), [notice]);
-}
-
-fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(found) = check() {
-            return found;
-        }
-        assert!(Instant::now() < end, "timed out: {what}");
-        thread::sleep(Duration::from_millis(100));
-    }
 }
 
 #[test]

@@ -1,0 +1,415 @@
+//! What stops, failures and writers which do not rest do to a server.
+#![cfg(unix)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{App, confirmation, start, wait_for};
+use pinohub_sync_core::{Remote, RemoteError};
+use pinohub_sync_protocol::api::{Op, OpResult, PendingAction};
+use pinohub_sync_protocol::{Entry, EntryKind, FolderState, hash};
+use sync_server::testing::{DevSync, Options};
+
+const TEMP: &str = ".disnans-tmp-sync-";
+
+/// The server's temporary files left in a folder of the share.
+fn temporary_files(folder: &Path) -> Vec<String> {
+    fs::read_dir(folder)
+        .expect("read the folder")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(TEMP))
+        .collect()
+}
+
+/// Makes the stored content other than it says, so that writing it to the share fails.
+fn damage(server: &DevSync, content: &str) {
+    let hash = hash::hash_bytes(content.as_bytes());
+    let object = server
+        .share()
+        .join(".disnans-sync/objects")
+        .join(&hash[..2])
+        .join(&hash);
+    fs::write(object, "x".repeat(content.len())).expect("damage");
+}
+
+#[test]
+fn what_a_failed_write_leaves_is_not_published() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let first = app.applied("note.md", "v1", None);
+    let root = server.folder(&app.folder);
+
+    // a new file, and the replacement of one
+    for (path, text, base) in [
+        ("new.md", "brand new", None),
+        ("note.md", "v2", Some(&first)),
+    ] {
+        let content = app.upload(text);
+        damage(&server, text);
+        let put = app.commit(Op::Put {
+            path: path.into(),
+            content,
+            base: base.map(|e: &Entry| e.version.clone()),
+        });
+        assert!(!matches!(put, Ok(OpResult::Applied { .. })), "{put:?}");
+    }
+    server.check_asides();
+    server.check_asides();
+    server.reconcile(&app.folder);
+
+    assert!(!root.join("new.md").exists());
+    assert_eq!(fs::read_to_string(root.join("note.md")).unwrap(), "v1");
+    assert_eq!(temporary_files(&root), Vec::<String>::new());
+    assert_eq!(app.remote.conflicts(&app.folder).unwrap(), []);
+    assert_eq!(app.entries().keys().collect::<Vec<_>>(), ["note.md"]);
+}
+
+/// The directory of a server which is to run in a process of its own.
+const SERVE_IN: &str = "SYNC_TEST_SERVE_IN";
+
+/// Not a test by itself: a server in a process of its own, for the test which kills one.
+#[test]
+fn a_server_to_be_killed() {
+    let Some(dir) = env::var_os(SERVE_IN).map(PathBuf::from) else {
+        return;
+    };
+    let server = DevSync::start_in(&dir, Options::default());
+    fs::write(dir.join("url.new"), server.url()).expect("url");
+    fs::rename(dir.join("url.new"), dir.join("url")).expect("url");
+    loop {
+        thread::park();
+    }
+}
+
+struct Process(Child);
+
+impl Process {
+    /// Starts [`a_server_to_be_killed`] on `dir` and returns it with its address.
+    fn serve(dir: &Path) -> (Self, String) {
+        let _ = fs::remove_file(dir.join("url"));
+        let child = Command::new(env::current_exe().expect("this test"))
+            .args(["--exact", "a_server_to_be_killed", "--nocapture"])
+            .env(SERVE_IN, dir)
+            .spawn()
+            .expect("start a server");
+        let server = Self(child);
+        let url = wait_for("the server", || fs::read_to_string(dir.join("url")).ok());
+        (server, url)
+    }
+
+    /// SIGKILL.
+    fn kill(mut self) {
+        self.0.kill().expect("kill");
+        self.0.wait().expect("wait");
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_write_cut_off_by_a_stop_is_not_published() {
+    const SIZE: usize = 32 << 20;
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let (mut server, mut url) = Process::serve(dir.path());
+    let mut app = App::at(&url, "notes");
+    let old = app.applied("old.bin", "old content", None);
+    let root = dir.path().join("share/public/notes");
+    let new_hash = hash::hash_bytes(&vec![1; SIZE]);
+    let replacing_hash = hash::hash_bytes(&vec![2; SIZE]);
+    let old_hash = hash::hash_bytes(b"old content");
+
+    // stopped while a new file is written, then while one is replaced
+    for (path, byte, base) in [("new.bin", 1, None), ("old.bin", 2, Some(old.version))] {
+        let content = app.upload_bytes(vec![byte; SIZE]);
+        let sender = app.moved_to(&url);
+        let commit = thread::spawn(move || {
+            // no answer comes from a server which is killed
+            let _ = sender.commit(Op::Put {
+                path: path.into(),
+                content,
+                base,
+            });
+        });
+        let end = Instant::now() + Duration::from_secs(60);
+        while !commit.is_finished() && Instant::now() < end {
+            let half_written = temporary_files(&root).iter().any(|name| {
+                fs::metadata(root.join(name)).is_ok_and(|m| m.len() > 0 && m.len() < SIZE as u64)
+            });
+            if half_written {
+                break;
+            }
+            thread::sleep(Duration::from_micros(200));
+        }
+        server.kill();
+        commit.join().expect("commit");
+        (server, url) = Process::serve(dir.path());
+        app = app.moved_to(&url);
+
+        let entries = app.entries();
+        let hash_of = |path: &str| {
+            entries
+                .get(path)
+                .filter(|e| e.kind == EntryKind::File)
+                .and_then(|e| e.content.as_ref())
+                .map(|c| c.hash.clone())
+        };
+        let on_share = |path: &str| fs::read(root.join(path)).ok().map(|b| hash::hash_bytes(&b));
+        let new = on_share("new.bin");
+        assert!(
+            new.is_none() || new.as_ref() == Some(&new_hash),
+            "new.bin is cut off"
+        );
+        assert_eq!(hash_of("new.bin"), new);
+        let replaced = on_share("old.bin");
+        assert!(
+            replaced.as_ref() == Some(&old_hash) || replaced.as_ref() == Some(&replacing_hash),
+            "old.bin is cut off"
+        );
+        assert_eq!(hash_of("old.bin"), replaced);
+        for conflict in app.remote.conflicts(&app.folder).unwrap() {
+            let kept = conflict.content.hash;
+            assert!(
+                [&new_hash, &replacing_hash, &old_hash].contains(&&kept),
+                "a cut off content is kept as a conflict"
+            );
+        }
+        assert_eq!(temporary_files(&root), Vec::<String>::new());
+    }
+    drop(server);
+}
+
+/// 100 files in two folders, then all of them rewritten on the share: a large change which waits.
+/// `z/` holds few enough that what is left of an undo there would not be a large change by itself.
+fn rewritten(server: &DevSync) -> (App, PathBuf, BTreeMap<String, Entry>) {
+    let app = App::new(server, "notes");
+    let root = server.folder(&app.folder);
+    let write = |text: &str| {
+        for (dir, count) in [("a", 80), ("z", 20)] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            for i in 0..count {
+                let name = format!("{dir}/{i:02}");
+                fs::write(root.join(&name), format!("{text} {name}")).unwrap();
+            }
+        }
+    };
+    write("content");
+    server.reconcile(&app.folder);
+    let before = app.entries();
+    assert_eq!(before.len(), 102);
+    write("encrypted");
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app).1, 100);
+    (app, root, before)
+}
+
+fn assert_all_content(app: &App, root: &Path, before: &BTreeMap<String, Entry>) {
+    for (path, entry) in before {
+        if entry.kind == EntryKind::File {
+            let text = fs::read_to_string(root.join(path)).unwrap();
+            assert_eq!(text, format!("content {path}"));
+        }
+    }
+    assert_eq!(&app.entries(), before, "the index has not changed");
+}
+
+/// Keeps a folder from being written while it lives.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(path: PathBuf) -> Self {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[test]
+fn an_undo_which_fails_half_way_keeps_waiting_and_is_finished_later() {
+    let server = start();
+    let (app, root, before) = rewritten(&server);
+    let token = confirmation(&app).2;
+    let closed = ReadOnly::new(root.join("z"));
+    let undo = app.answer(&token, PendingAction::Restore);
+    assert!(undo.is_err(), "{undo:?}");
+
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app).1, 20);
+    assert_eq!(app.entries(), before, "nothing of it is in the index");
+
+    // also after a restart
+    let server = server.restart();
+    let app = app.moved_to(&server.url());
+    assert_eq!(confirmation(&app).1, 20);
+    assert_eq!(app.entries(), before);
+
+    drop(closed);
+    server.reconcile(&app.folder);
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_all_content(&app, &root, &before);
+    assert_eq!(app.history("z/07"), ["encrypted z/07", "content z/07"]);
+}
+
+#[test]
+fn a_write_during_an_undo_keeps_waiting() {
+    let server = start();
+    let (app, root, before) = rewritten(&server);
+    let token = confirmation(&app).2;
+
+    // the undo begins and waits for the share
+    let held = server.hold_share();
+    let sender = app.moved_to(&server.url());
+    let shown = token.clone();
+    let undo = thread::spawn(move || sender.answer(&shown, PendingAction::Restore));
+    thread::sleep(Duration::from_secs(5));
+    fs::write(root.join("z/15"), "written meanwhile").unwrap();
+    drop(held);
+    let undo = undo.join().expect("answer");
+    assert!(matches!(undo, Err(RemoteError::Stale)), "{undo:?}");
+
+    server.reconcile(&app.folder);
+    let (_, changed, token) = confirmation(&app);
+    assert_eq!(changed, 1);
+    assert_eq!(app.entries(), before);
+    assert_eq!(
+        fs::read_to_string(root.join("z/15")).unwrap(),
+        "written meanwhile"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("z/16")).unwrap(),
+        "content z/16"
+    );
+
+    // the person has seen it now
+    app.answer(&token, PendingAction::Restore).expect("undo");
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_all_content(&app, &root, &before);
+    assert_eq!(app.history("z/15"), ["written meanwhile", "content z/15"]);
+}
+
+#[test]
+fn an_undo_which_did_not_finish_can_be_given_up() {
+    let server = start();
+    let (app, root, _) = rewritten(&server);
+    let token = confirmation(&app).2;
+    let closed = ReadOnly::new(root.join("z"));
+    assert!(app.answer(&token, PendingAction::Restore).is_err());
+
+    let token = confirmation(&app).2;
+    app.answer(&token, PendingAction::Apply).expect("apply");
+    assert_eq!(app.status(), FolderState::Ok);
+    let z = app.entry("z/07").content.expect("content");
+    assert_eq!(app.text(&z.hash), "encrypted z/07");
+    drop(closed);
+    server.reconcile(&app.folder);
+    assert_eq!(
+        fs::read_to_string(root.join("z/07")).unwrap(),
+        "encrypted z/07"
+    );
+}
+
+/// Appends to a log and makes files which are excluded, until told to stop.
+fn keep_writing(root: PathBuf, stop: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut n = 0;
+        while !stop.load(Ordering::Relaxed) {
+            let mut log = fs::File::options()
+                .create(true)
+                .append(true)
+                .open(root.join("log.txt"))
+                .unwrap();
+            writeln!(log, "line {n}").unwrap();
+            drop(log);
+            fs::write(root.join(format!("scratch-{n}.tmp")), "scratch").unwrap();
+            n += 1;
+            thread::sleep(Duration::from_millis(500));
+        }
+    })
+}
+
+#[test]
+fn a_file_which_keeps_being_written_does_not_hold_back_the_others() {
+    let server = DevSync::start(Options {
+        settle: Duration::from_secs(2),
+        watch: true,
+        ..Options::default()
+    });
+    let app = App::new(&server, "notes");
+    let root = server.folder(&app.folder);
+    // long enough for the watch to begin
+    thread::sleep(Duration::from_secs(3));
+    for name in ["old.md", "b.md", "c.md"] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    wait_for("the first files", || {
+        (app.entries().len() == 3).then_some(())
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(root.clone(), stop.clone());
+    thread::sleep(Duration::from_secs(2));
+    fs::write(root.join("new.md"), "new").unwrap();
+    fs::remove_file(root.join("old.md")).unwrap();
+    wait_for("the other changes", || {
+        let entries = app.entries();
+        let added = entries.contains_key("new.md");
+        let deleted = entries["old.md"].kind == EntryKind::Deleted;
+        (added && deleted).then_some(())
+    });
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+}
+
+#[test]
+fn a_large_change_which_is_still_going_on_is_not_recorded_in_parts() {
+    let settle = Duration::from_secs(3);
+    let server = DevSync::start(Options {
+        settle,
+        ..Options::default()
+    });
+    let app = App::new(&server, "notes");
+    let root = server.folder(&app.folder);
+    let write = |range: std::ops::Range<u32>, text: &str| {
+        for i in range {
+            fs::write(root.join(format!("f{i:02}")), format!("{text} {i}")).unwrap();
+        }
+    };
+    let still = || thread::sleep(settle + Duration::from_millis(500));
+    write(0..100, "one");
+    still();
+    server.reconcile(&app.folder);
+    let before = app.entries();
+    assert_eq!(before.len(), 100);
+
+    write(0..100, "two");
+    still();
+    // most are being written again when the share is read
+    write(0..80, "three");
+    server.reconcile(&app.folder);
+    assert_eq!(app.entries(), before, "a part of the change is recorded");
+
+    still();
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app).1, 100);
+    assert_eq!(app.entries(), before);
+}
