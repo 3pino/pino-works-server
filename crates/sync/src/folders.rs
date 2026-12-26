@@ -139,7 +139,7 @@ pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<Fo
         match share::look(&held.public(), &folder.path).map_err(error::io)? {
             Disk::Missing => share::make_dirs(&held.public(), &folder.path).map_err(error::io)?,
             Disk::Dir => {}
-            Disk::File(_) | Disk::Blocked | Disk::Other => {
+            Disk::File | Disk::Blocked | Disk::Other => {
                 return Err(invalid_path("同じ名前のファイルがあります"));
             }
         }

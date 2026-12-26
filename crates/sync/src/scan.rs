@@ -264,7 +264,7 @@ fn compare(input: Input) -> io::Result<Reading> {
         let deleted = match share::look(&root, path) {
             Ok(Disk::Missing | Disk::Blocked) => true,
             Ok(Disk::Dir) => !is_dir,
-            Ok(Disk::File(_)) => is_dir,
+            Ok(Disk::File) => is_dir,
             Ok(Disk::Other) | Err(_) => false,
         };
         if deleted {

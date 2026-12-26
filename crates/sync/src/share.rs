@@ -180,7 +180,7 @@ impl Stat {
 #[derive(Debug)]
 pub(crate) enum Disk {
     Missing,
-    File(Stat),
+    File,
     Dir,
     /// A link or a special file, at the path or on the way to it.
     Other,
@@ -213,7 +213,7 @@ pub(crate) fn look(root: &Path, rel: &str) -> io::Result<Disk> {
         return Ok(if kind.is_dir() {
             Disk::Dir
         } else if kind.is_file() {
-            Disk::File(Stat::of(&meta))
+            Disk::File
         } else {
             Disk::Other
         });
@@ -403,7 +403,7 @@ pub(crate) fn place(place: &Place) -> io::Result<Placed> {
     match look(&place.root, &place.rel)? {
         Disk::Other => return Ok(Placed::Unusable),
         Disk::Dir | Disk::Blocked => return Ok(Placed::Changed),
-        Disk::Missing | Disk::File(_) => {}
+        Disk::Missing | Disk::File => {}
     }
     if let Some(dir) = names::parent(&place.rel) {
         make_dirs(&place.root, dir)?;
@@ -486,7 +486,7 @@ pub(crate) fn take(root: &Path, rel: &str, expected: &str, aside: &Path) -> io::
         Disk::Missing | Disk::Blocked => return Ok(Taken::Gone),
         Disk::Dir => return Ok(Taken::Changed),
         Disk::Other => return Ok(Taken::Unusable),
-        Disk::File(_) => {}
+        Disk::File => {}
     }
     let target = join(root, rel);
     match fs::rename(&target, aside) {
@@ -529,7 +529,7 @@ pub(crate) fn remove_folder(
 ) -> io::Result<Removal> {
     match look(root, rel)? {
         Disk::Missing | Disk::Blocked => return Ok(Removal::Gone),
-        Disk::File(_) => return Ok(Removal::Changed),
+        Disk::File => return Ok(Removal::Changed),
         Disk::Other => return Ok(Removal::Unusable),
         Disk::Dir => {}
     }

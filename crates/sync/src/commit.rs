@@ -408,7 +408,7 @@ impl<'a> Changing<'a> {
             Disk::Missing => share::make_dirs(&root, path).map_err(error::io)?,
             Disk::Dir => {}
             Disk::Other => return Ok(rejected(code::INVALID_PATH)),
-            Disk::File(_) | Disk::Blocked => return Ok(self.refused(&Written::Stale, live)),
+            Disk::File | Disk::Blocked => return Ok(self.refused(&Written::Stale, live)),
         }
         let mut tx = db::write(conn).await?;
         db::make_parents(&mut tx, &self.folder.id, path, by).await?;
