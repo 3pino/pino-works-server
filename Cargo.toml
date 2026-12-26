@@ -10,10 +10,11 @@ version = "0.3.16"
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
 disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.98" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.20" }
-# Not released yet (https://github.com/3pino/pinohub/pull/44): pinned to a commit until it is
-pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "fdbf1db5818c80cebb199de65e3fe7539ccca8c5" }
+# Not released yet (https://github.com/3pino/pinohub/pull/47, merged): pinned to a commit of main
+# until it is
+pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "ed19edbafc9e761e7b91568b257ef9f25006af04" }
 # The engine, for the tests of the server only
-pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "fdbf1db5818c80cebb199de65e3fe7539ccca8c5" }
+pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "ed19edbafc9e761e7b91568b257ef9f25006af04" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
