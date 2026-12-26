@@ -21,7 +21,6 @@ use pinohub_sync_protocol::{Author, Conflict, Content, Entry, EntryKind, MassCou
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
-use crate::aside::share_author;
 use crate::db::{self, Folder, Indexed};
 use crate::share::{self, Disk, Held, Place, Placed, Removal, Taken};
 use crate::{State, blocking, error, objects, scan};
@@ -299,56 +298,6 @@ impl<'a> Changing<'a> {
         }
     }
 
-    /// When the share already holds exactly what a device sends and the index does not know it
-    /// yet, the index takes it as a write to the share: nothing is lost by that.
-    async fn take_in(
-        &mut self,
-        conn: &mut SqliteConnection,
-        path: &str,
-        hash: &str,
-    ) -> AppResult<()> {
-        let row = db::entry(conn, &self.folder.id, path).await?;
-        let live = row.as_ref().filter(|i| i.entry.is_live());
-        if live.is_some_and(|i| i.entry.kind == EntryKind::Dir || i.file_hash() == Some(hash)) {
-            return Ok(());
-        }
-        let root = self.root()?;
-        let Ok(Disk::File(stat)) = share::look(&root, path) else {
-            return Ok(());
-        };
-        if scan::busy(self.state, &self.folder.id, path, &stat) {
-            return Ok(());
-        }
-        let sync_dir = self.held.sync_dir();
-        let file = share::join(&root, path);
-        let read_ms = db::now_ms();
-        // unreadable or changing: left for the reading of the share
-        let Ok(Some((found, stat))) = blocking(move || objects::store(&sync_dir, &file)).await?
-        else {
-            return Ok(());
-        };
-        if found != hash {
-            return Ok(());
-        }
-        let by = share_author();
-        let content = scan::share_content(found, &stat, live.map(|i| i.entry.at_ms));
-        let mut tx = db::write(conn).await?;
-        if db::make_parents(&mut tx, &self.folder.id, path, &by).await? {
-            db::record(
-                &mut tx,
-                &self.folder.id,
-                path,
-                EntryKind::File,
-                Some(&content),
-                &by,
-                Some((&stat, read_ms)),
-            )
-            .await?;
-            tx.commit().await?;
-        }
-        Ok(())
-    }
-
     async fn live_entry(
         &self,
         conn: &mut SqliteConnection,
@@ -384,7 +333,6 @@ impl<'a> Changing<'a> {
         let Some(content) = self.uploaded(new) else {
             return Ok(OpResult::MissingContent);
         };
-        self.take_in(conn, path, &content.hash).await?;
         let live = self.live_entry(conn, path).await?;
         let incoming = rules::Incoming {
             path,

@@ -58,13 +58,6 @@ impl Activity {
         std::mem::take(&mut lock(&self.0).rewatch)
     }
 
-    pub(crate) fn is_open(&self, folder: &str, path: &str) -> bool {
-        lock(&self.0)
-            .open
-            .get(&(folder.to_owned(), path.to_owned()))
-            .is_some_and(|at| at.elapsed() < OPEN_FOR)
-    }
-
     pub(crate) fn open_in(&self, folder: &str) -> HashSet<String> {
         lock(&self.0)
             .open

@@ -22,16 +22,8 @@ use crate::db::{self, Folder, Indexed};
 use crate::share::{self, Disk, Stat};
 use crate::{State, Waiting, blocking, error, lock, objects};
 
-/// Whether a file may still be being written.
-pub(crate) fn busy(state: &State, folder: &str, path: &str, stat: &Stat) -> bool {
-    let settle = i64::try_from(state.config.settle.as_millis()).unwrap_or(i64::MAX);
-    settle > 0
-        && (db::now_ms().saturating_sub(stat.changed_ms) < settle
-            || state.activity.is_open(folder, path))
-}
-
 /// The content of a file written to the share. `synced_ms`: when the index last recorded the path.
-pub(crate) fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
+fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
     let now = db::now_ms();
     Content {
         hash,
