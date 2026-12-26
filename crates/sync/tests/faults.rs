@@ -16,8 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{App, confirmation, start, wait_for};
-use pinohub_sync_core::{Remote, RemoteError};
-use pinohub_sync_protocol::api::{Op, OpResult, PendingAction};
+use pinohub_sync_core::Remote;
+use pinohub_sync_protocol::api::{Op, OpResult, PendingAction, RestoreRequest};
 use pinohub_sync_protocol::{Entry, EntryKind, Failure, FolderState, hash};
 use sync_server::testing::{DevSync, Options};
 
@@ -248,6 +248,11 @@ fn a_write_cut_off_by_a_stop_is_not_published() {
 /// 100 files in two folders, then all of them rewritten on the share: a large change which waits.
 /// `z/` holds few enough that what is left of an undo there would not be a large change by itself.
 fn rewritten(server: &DevSync) -> (App, PathBuf, BTreeMap<String, Entry>) {
+    rewritten_with(server, &[])
+}
+
+/// As [`rewritten`], where the change also adds files under new names.
+fn rewritten_with(server: &DevSync, added: &[&str]) -> (App, PathBuf, BTreeMap<String, Entry>) {
     let app = App::new(server, "notes");
     let root = server.folder(&app.folder);
     let write = |text: &str| {
@@ -264,6 +269,9 @@ fn rewritten(server: &DevSync) -> (App, PathBuf, BTreeMap<String, Entry>) {
     let before = app.entries();
     assert_eq!(before.len(), 102);
     write("encrypted");
+    for name in added {
+        fs::write(root.join(name), "pay").unwrap();
+    }
     server.reconcile(&app.folder);
     assert_eq!(confirmation(&app).1, 100);
     (app, root, before)
@@ -322,7 +330,7 @@ fn an_undo_which_fails_half_way_keeps_waiting_and_is_finished_later() {
 }
 
 #[test]
-fn a_write_during_an_undo_keeps_waiting() {
+fn a_write_during_an_undo_is_taken_in() {
     let server = start();
     let (app, root, before) = rewritten(&server);
     let token = confirmation(&app).2;
@@ -335,30 +343,177 @@ fn a_write_during_an_undo_keeps_waiting() {
     thread::sleep(Duration::from_secs(5));
     fs::write(root.join("z/15"), "written meanwhile").unwrap();
     drop(held);
-    let undo = undo.join().expect("answer");
-    assert!(matches!(undo, Err(RemoteError::Stale)), "{undo:?}");
+    undo.join().expect("answer").expect("undo");
 
     server.reconcile(&app.folder);
-    let (_, changed, token) = confirmation(&app);
-    assert_eq!(changed, 1);
-    assert_eq!(app.entries(), before);
-    assert_eq!(
-        fs::read_to_string(root.join("z/15")).unwrap(),
-        "written meanwhile"
-    );
-    assert_eq!(
-        fs::read_to_string(root.join("z/16")).unwrap(),
-        "content z/16"
-    );
-
-    // the person has seen it now
-    app.answer(&token, PendingAction::Restore).expect("undo");
     assert_eq!(app.status(), FolderState::Ok);
-    assert_all_content(&app, &root, &before);
+    assert_saved(&app, &root, "z/15", "written meanwhile");
+    assert_saved(&app, &root, "z/16", "content z/16");
+    assert_eq!(app.entry("z/16"), before["z/16"]);
     assert_eq!(
         app.history("z/15"),
         ["written meanwhile", "encrypted z/15", "content z/15"]
     );
+}
+
+/// The share and the index both have `text` at `path`.
+fn assert_saved(app: &App, root: &Path, path: &str, text: &str) {
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), text, "{path}");
+    let content = app.entry(path).content.expect("content");
+    assert_eq!(app.text(&content.hash), text, "{path}");
+}
+
+/// A program which was not done yet writes many files while the undo runs.
+#[test]
+fn many_files_written_during_an_undo_wait_again() {
+    let server = start();
+    let (app, root, before) = rewritten(&server);
+    let token = confirmation(&app).2;
+
+    let held = server.hold_share();
+    let sender = app.moved_to(&server.url());
+    let undo = thread::spawn(move || sender.answer(&token, PendingAction::Restore));
+    thread::sleep(Duration::from_secs(5));
+    for i in 0..50 {
+        fs::write(root.join(format!("a/{i:02}")), format!("again {i}")).unwrap();
+    }
+    drop(held);
+    undo.join().expect("answer").expect("undo");
+
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app).1, 50);
+    assert_eq!(app.entries(), before, "the new writes wait too");
+    assert_eq!(fs::read_to_string(root.join("a/07")).unwrap(), "again 7");
+    assert_eq!(
+        fs::read_to_string(root.join("a/70")).unwrap(),
+        "content a/70"
+    );
+}
+
+#[test]
+fn a_file_saved_after_an_undo_stopped_is_taken_in() {
+    let server = start();
+    let (app, root, _) = rewritten(&server);
+    let token = confirmation(&app).2;
+    let closed = ReadOnly::new(root.join("z"));
+    assert!(app.answer(&token, PendingAction::Restore).is_err());
+
+    // a person saves over a file which the undo has not put back yet
+    fs::write(root.join("z/05"), "saved by hand").unwrap();
+    drop(closed);
+    server.reconcile(&app.folder);
+
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_saved(&app, &root, "z/05", "saved by hand");
+    assert_saved(&app, &root, "z/06", "content z/06");
+    assert_eq!(
+        app.history("z/05"),
+        ["saved by hand", "encrypted z/05", "content z/05"]
+    );
+}
+
+/// The same for a file which the undo would take away.
+#[test]
+fn an_added_file_saved_after_an_undo_stopped_stays() {
+    let server = start();
+    let (app, root, _) = rewritten_with(&server, &["z/ransom"]);
+    let token = confirmation(&app).2;
+    let closed = ReadOnly::new(root.join("z"));
+    assert!(app.answer(&token, PendingAction::Restore).is_err());
+
+    fs::write(root.join("z/ransom"), "my notes").unwrap();
+    drop(closed);
+    server.reconcile(&app.folder);
+
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_saved(&app, &root, "z/ransom", "my notes");
+    assert_saved(&app, &root, "z/05", "content z/05");
+}
+
+#[test]
+fn files_added_while_a_change_waits_are_not_taken_away() {
+    let server = start();
+    let (app, root, _) = rewritten_with(&server, &["a/ransom"]);
+    // saved over SMB while the change waits: a new file, and one in a new folder
+    fs::write(root.join("new.md"), "new work").unwrap();
+    fs::create_dir(root.join("work")).unwrap();
+    fs::write(root.join("work/plan.md"), "plan").unwrap();
+    server.reconcile(&app.folder);
+    // what was added with the change stays known over a restart
+    let server = server.restart();
+    let app = app.moved_to(&server.url());
+    let (_, changed, token) = confirmation(&app);
+    assert_eq!(changed, 100);
+    app.answer(&token, PendingAction::Restore).expect("undo");
+
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_saved(&app, &root, "new.md", "new work");
+    assert_saved(&app, &root, "work/plan.md", "plan");
+    assert_saved(&app, &root, "a/05", "content a/05");
+
+    // what the change added is taken away, and can be brought back from its history
+    assert!(!root.join("a/ransom").exists());
+    let gone = app.entry("a/ransom");
+    assert_eq!(gone.kind, EntryKind::Deleted);
+    assert_eq!(app.history("a/ransom"), ["pay"]);
+    let versions = app
+        .remote
+        .versions(&app.folder, "a/ransom")
+        .expect("versions");
+    let kept = versions.iter().find(|v| v.content.is_some()).expect("kept");
+    let request = RestoreRequest {
+        path: "a/ransom".into(),
+        version: kept.version.clone(),
+        current_version: None,
+    };
+    app.remote.restore(&app.folder, &request).expect("restore");
+    assert_saved(&app, &root, "a/ransom", "pay");
+}
+
+/// Ten files in a folder, all of them deleted on the share: a change which waits as it empties it.
+fn emptied(server: &DevSync) -> (App, PathBuf, String) {
+    let app = App::new(server, "notes");
+    let root = server.folder(&app.folder);
+    for i in 0..10 {
+        fs::write(root.join(format!("f{i}")), format!("content {i}")).unwrap();
+    }
+    server.reconcile(&app.folder);
+    for i in 0..10 {
+        fs::remove_file(root.join(format!("f{i}"))).unwrap();
+    }
+    server.reconcile(&app.folder);
+    let (deleted, _, token) = confirmation(&app);
+    assert_eq!(deleted, 10);
+    (app, root, token)
+}
+
+#[test]
+fn a_new_file_does_not_let_a_waiting_deletion_through() {
+    let server = start();
+    let (app, root, token) = emptied(&server);
+    fs::write(root.join("new.md"), "new work").unwrap();
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app), (10, 0, token.clone()), "it still waits");
+
+    app.answer(&token, PendingAction::Restore).expect("undo");
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_saved(&app, &root, "new.md", "new work");
+    assert_saved(&app, &root, "f3", "content 3");
+}
+
+#[test]
+fn a_file_saved_under_a_deleted_name_while_it_waits_is_kept() {
+    let server = start();
+    let (app, root, token) = emptied(&server);
+    fs::write(root.join("f3"), "new work").unwrap();
+    server.reconcile(&app.folder);
+    assert_eq!(confirmation(&app), (10, 0, token.clone()), "it still waits");
+
+    app.answer(&token, PendingAction::Restore).expect("undo");
+    assert_eq!(app.status(), FolderState::Ok);
+    assert_saved(&app, &root, "f3", "new work");
+    assert_saved(&app, &root, "f4", "content 4");
+    assert_eq!(app.history("f3"), ["new work", "content 3"]);
 }
 
 #[test]

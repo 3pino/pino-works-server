@@ -655,6 +655,28 @@ mod tests {
         assert_eq!(fs::read_dir(folder.join("a")).unwrap().count(), 1);
     }
 
+    /// Touching a file would make it look written just now, and keep it from being read.
+    #[test]
+    fn a_file_which_is_not_expected_is_not_touched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("a.md");
+        fs::write(&file, b"written").unwrap();
+        let signature = || Stat::of(&fs::symlink_metadata(&file).unwrap()).signature;
+        let before = signature();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let changed = place(&placing(tmp.path(), "a.md", b"two", &[b"other"])).unwrap();
+        assert!(matches!(changed, Placed::Changed), "{changed:?}");
+        assert_eq!(signature(), before);
+        let other = hash::hash_bytes(b"other");
+        let taken = take(&folder, "a.md", &other, &tmp.path().join("aside")).unwrap();
+        assert_eq!(taken, Taken::Changed);
+        assert_eq!(signature(), before);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+    }
+
     #[test]
     fn only_what_was_expected_is_taken() {
         let tmp = tempfile::tempdir().unwrap();
