@@ -43,7 +43,7 @@ Disnans v0.2.89・Offsave v0.3.12 から、アプリが起動のときに、保�
 
 閉じると、接続先が移っていないアプリと CLI はつながらなくなる。先に、利用者がいないことと、共有で入った人に Tailscale の ACL で 8100 を許可していることを確認する。
 
-旧アドレス（8080・8090）に来た人は、ログに 1 時間に 1 回まで残る（v0.3.8 から。Tailscale Serve の `/dav` 経由は Tailscale のログイン名、それ以外は送り元の IP）。
+旧アドレス（8080・8090）に来た人は、ログに 1 時間に 1 回まで残る（v0.3.8 から。Tailscale Serve の `/dav` 経由は Tailscale のログイン名、それ以外は送信元の IP）。
 
 ```sh
 ssh cucum-ubu24 'journalctl --user -u pino-works-server --since "-14 days" | grep "legacy address still in use"'

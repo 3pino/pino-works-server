@@ -106,7 +106,7 @@ pub trait Notifier: Send + Sync {
     fn read(&self, _user_id: &str, _last_read_id: &str) {}
 }
 
-/// push の送り先（`PushSink` と、ユーザー ID からログイン名を引く DB）。
+/// push の送信先（`PushSink` と、ユーザー ID からログイン名を引く DB）。
 struct PushTarget {
     sink: Arc<dyn PushSink>,
     pool: SqlitePool,
@@ -262,7 +262,7 @@ pub fn parse_mentions(body: &str) -> Vec<&str> {
     found
 }
 
-/// 通知の送り手。どの名前で通知の文言を作るかと、本人にも送るかを決める。
+/// 通知の送信者。どの名前で通知の文言を作るかと、本人にも送るかを決める。
 #[derive(Debug, Clone, Copy)]
 pub enum Sender<'a> {
     /// ふつうの投稿。本人には通知しない。

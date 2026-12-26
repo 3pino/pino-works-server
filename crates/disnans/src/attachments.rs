@@ -28,7 +28,7 @@ pub enum Naming {
     Unique,
 }
 
-/// 同じ名前の添付があるときの決まり（PUT・コピー）。
+/// 同じ名前の添付があるときの扱い（PUT・コピー）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Put {
     /// 同じ名前があれば `exists`。
@@ -274,7 +274,7 @@ pub async fn replace(
     Ok(row)
 }
 
-/// `attachments/` の中に一つのファイルを置く（PUT・コピー）。同じ名前があれば `put` の決まりどおり。
+/// `attachments/` の中に一つのファイルを置く（PUT・コピー）。同じ名前があれば `put` の指定どおり。
 pub async fn put(
     state: &SharedState,
     uploader_id: &str,

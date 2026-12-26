@@ -31,7 +31,7 @@ pub(crate) async fn upload(
             continue;
         }
         let file_name = files::sanitize_file_name(field.file_name());
-        // 送り手が種類を付けなかった（octet-stream など）ときは、ファイル名の拡張子で決める（AVIF などを画像として扱えるように）
+        // 送信側が種類を付けなかった（octet-stream など）ときは、ファイル名の拡張子で決める（AVIF などを画像として扱えるように）
         let mime = field
             .content_type()
             .filter(|m| {

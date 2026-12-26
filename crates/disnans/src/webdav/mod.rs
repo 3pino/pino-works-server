@@ -23,7 +23,7 @@ use crate::auth;
 use crate::state::SharedState;
 use crate::trash;
 
-/// dav-server に許可するメソッド。PROPPATCH は入れない（405）。書き込みは fs.rs の決まりで守る。
+/// dav-server に許可するメソッド。PROPPATCH は入れない（405）。書き込みは fs.rs の規則で守る。
 const METHODS: &[&str] = &[
     "OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "LOCK",
     "UNLOCK",
@@ -124,7 +124,7 @@ async fn in_active_trash(state: &SharedState, rel: &[String]) -> bool {
         && trash::namespace_active(state).await
 }
 
-/// ゴミ箱（仮想の `.trash`）に関わる要求の決まり。
+/// ゴミ箱（仮想の `.trash`）に関わる要求の扱い。
 enum TrashRequest {
     /// 普通に処理する
     Normal,
@@ -134,7 +134,7 @@ enum TrashRequest {
     Forbidden,
 }
 
-/// DELETE の決まり（ゴミ箱の中のものだけ）。`rel` は `/dav` の後ろ。
+/// DELETE の扱い（ゴミ箱の中のもののみ）。`rel` は `/dav` の後ろ。
 async fn trash_delete(state: &SharedState, rel: &[String]) -> TrashRequest {
     if !in_active_trash(state, rel).await {
         return TrashRequest::Normal;

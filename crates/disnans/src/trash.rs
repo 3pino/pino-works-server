@@ -1045,7 +1045,7 @@ fn leaf(original_path: &str) -> &str {
     original_path.rsplit('/').next().unwrap_or(original_path)
 }
 
-/// 行の仮想の名前（決まり）。
+/// 行の仮想の名前（ID と元の名前で作る固定の形式）。
 pub fn alias_of(id: &str, original_path: &str) -> String {
     let budget = MAX_NAME - id.len() - SEP.len();
     format!("{id}{SEP}{}", shorten(leaf(original_path), budget))
@@ -1093,7 +1093,7 @@ pub fn trash_path_for(active: bool, row: &Row) -> Option<String> {
 }
 
 /// 仮想の名前から、完了した行を引く。先頭の ID（26 文字、UTF-8 の境界で取る）で行を探し、
-/// 決まりの名前と完全に一致したものだけ。一致しない・無い・短すぎる名前は None（404）。
+/// 仮想の名前（[`alias_of`]）と完全に一致したものだけ。一致しない・無い・短すぎる名前は None（404）。
 /// 一致したが途中（pending・restoring・purging）または壊れている（broken）は 403（直接の要求）。
 /// 一覧には出さない（[`ready_rows`] は完了したものだけ）。
 pub async fn by_alias(state: &SharedState, alias: &str) -> AppResult<Option<Row>> {
