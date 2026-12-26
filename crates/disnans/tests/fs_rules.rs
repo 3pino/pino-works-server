@@ -93,7 +93,7 @@ async fn folders_can_be_made_at_the_root_but_not_reserved_names() {
         let res = op(&server, serde_json::json!({"op": "mkdir", "path": name})).await;
         assert_eq!(res.status(), 403, "{name}");
         let body: serde_json::Value = res.json().await.unwrap();
-        assert!(body["message"].as_str().unwrap().contains("使えません"), "{body}");
+        assert!(body["message"].as_str().unwrap().contains("使用できません"), "{body}");
     }
 }
 
@@ -188,7 +188,7 @@ async fn restoring_a_root_file_is_refused_and_the_item_stays_in_the_trash() {
         .unwrap();
     assert_eq!(res.status(), 403);
     let body: serde_json::Value = res.json().await.unwrap();
-    assert!(body["message"].as_str().unwrap().contains("ルート直下のファイルは戻せません"), "{body}");
+    assert!(body["message"].as_str().unwrap().contains("ルート直下のファイルは復元できません"), "{body}");
     // 項目は残り、ファイルも戻っていない
     let list: serde_json::Value = server.get_json(ALICE, "/api/shared-trash").await;
     assert_eq!(list["entries"].as_array().unwrap().len(), 1);

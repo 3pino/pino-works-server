@@ -200,10 +200,8 @@ pub(crate) fn content_disposition(mime: &str, file_name: &str) -> HeaderValue {
 }
 
 fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
-    AppError::bad_request_with(
-        "invalid_upload",
-        format!("アップロードを読めませんでした: {err}"),
-    )
+    tracing::warn!("could not read the upload: {err}");
+    AppError::bad_request_with("invalid_upload", "アップロードを受信できませんでした")
 }
 
 #[cfg(test)]

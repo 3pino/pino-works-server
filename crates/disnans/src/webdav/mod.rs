@@ -63,7 +63,7 @@ fn deletes_a_reserved_folder(req: &Request) -> bool {
 }
 
 fn forbidden_response() -> Response {
-    (StatusCode::FORBIDDEN, "この場所は変えられません").into_response()
+    (StatusCode::FORBIDDEN, "この場所は変更できません").into_response()
 }
 
 /// dav-server の失敗を、HTTP の状態にする（ゴミ箱の直接の処理で使う）。

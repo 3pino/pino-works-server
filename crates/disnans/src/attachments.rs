@@ -114,7 +114,7 @@ pub async fn create(
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(AppError::bad_request_with(
             "invalid_name",
-            "添付の名前には [ ] | は使えません。名前を変えてください",
+            "添付の名前には [ ] | は使用できません。名前を変更してください",
         ));
     }
     if library && let Err(err) = crate::shared_storage::require_ready(&state.config).await {
@@ -345,7 +345,7 @@ pub async fn rename(
             if portable(new_name) != new_name {
                 return Err(AppError::bad_request_with(
                     "invalid_name",
-                    "この名前は使えません",
+                    "この名前は使用できません",
                 ));
             }
             remove_external(state, &other.id).await?;
