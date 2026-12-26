@@ -6,6 +6,7 @@ use disnans_shared::{Message, User};
 use serde::{Deserialize, Serialize};
 use server_kit::auth::CurrentUser;
 
+use crate::chat;
 use crate::error::{AppError, AppResult};
 use crate::state::SharedState;
 use crate::store::messages;
@@ -57,6 +58,33 @@ pub(crate) async fn list(
             })
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Cancel {
+    client_id: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Cancelled {
+    /// The send had already become a message that is still there
+    posted: bool,
+}
+
+/// Takes back a send the client has no answer for. Unless it was posted already, it never will be.
+pub(crate) async fn cancel(
+    State(state): State<SharedState>,
+    CurrentUser(user): CurrentUser<User>,
+    Json(body): Json<Cancel>,
+) -> AppResult<Json<Cancelled>> {
+    if body.client_id.is_empty() {
+        return Err(AppError::bad_request_with(
+            "empty_client_id",
+            "client_id が空です",
+        ));
+    }
+    let posted = chat::cancel_send(&state, &user.id, &body.client_id).await?;
+    Ok(Json(Cancelled { posted }))
 }
 
 #[derive(Deserialize)]

@@ -343,8 +343,8 @@ pub async fn update_body(
     Ok(())
 }
 
-/// The message the author's `message.send` with `client_id` became, if that send was posted. The message may
-/// have been deleted since.
+/// The message the author's `message.send` with `client_id` became, if that send was posted or cancelled. The
+/// message may have been deleted since; a cancelled send has an empty ID.
 pub async fn sent_as(
     pool: &SqlitePool,
     author_id: &str,
@@ -357,7 +357,8 @@ pub async fn sent_as(
         .await
 }
 
-/// Remembers a send, in the transaction that inserts its message.
+/// Remembers a send, in the transaction that inserts its message (or, with an empty `message_id`, one that
+/// is cancelled).
 pub async fn record_send(
     conn: &mut SqliteConnection,
     author_id: &str,

@@ -111,7 +111,7 @@
    python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("DELETE FROM _sqlx_migrations WHERE version >= 2"); c.commit()' "<PINO_DATA_DIR>/pinohub/pinohub.db"
    ```
 
-4. **送信の重複の判定を追加した版（Disnans の DB の移行 22）より前へ戻す場合のみ**: Disnans の DB から、移行 22 の記録を削除する。削除しないと、サーバー全体が起動しない。`sent_messages` の表は、残しても古い版に影響しない。
+4. **送信の重複の判定を追加した版（Disnans の DB の移行 22）より前へ戻す場合のみ**: Disnans の DB から、移行 22 の記録を削除する。削除しないと、サーバー全体が起動しない。`sent_messages` と `sent_uploads` の表は、残す。古い版に影響せず、次の更新でそのまま使う。
 
    ```sh
    sqlite3 "<PINO_DATA_DIR>/disnans/disnans.db" 'DELETE FROM _sqlx_migrations WHERE version = 22;'

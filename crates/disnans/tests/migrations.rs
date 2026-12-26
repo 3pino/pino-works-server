@@ -225,6 +225,45 @@ async fn a_released_database_keeps_its_data_and_recognizes_resends_from_then_on(
     assert_eq!(backups, 1);
 }
 
+/// README 「前の版に戻す」: the records of the newer migrations are deleted (their tables stay), the previous
+/// version runs on the database, and the next update applies them again.
+#[tokio::test]
+async fn a_database_rolled_back_to_the_previous_version_can_be_updated_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disnans.db");
+    let pool = disnans_server::db::connect(&path).await.unwrap();
+    sqlx::query("INSERT INTO sent_messages VALUES ('U1', 'c1', 'M1')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let pool = open(&path).await;
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version >= 22")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The previous version knows the migrations up to 21
+    let mut previous = Migrator::DEFAULT;
+    previous.migrations = sqlx::migrate!("./migrations")
+        .migrations
+        .iter()
+        .filter(|m| m.version < 22)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    previous.run(&pool).await.unwrap();
+    pool.close().await;
+
+    let pool = disnans_server::db::connect(&path).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sent_messages")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn a_current_database_is_not_backed_up_again() {
     let dir = tempfile::tempdir().unwrap();

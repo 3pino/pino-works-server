@@ -131,6 +131,19 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     Ok(())
 }
 
+/// Takes back the send `client_id`, whose answer the client does not have. True when it was posted and the
+/// message is still there; otherwise it is remembered as sent to nothing, so that a copy still on the way is
+/// never posted.
+pub async fn cancel_send(state: &AppState, author_id: &str, client_id: &str) -> AppResult<bool> {
+    let _guard = state.write_lock().await;
+    if let Some(message_id) = messages::sent_as(&state.pool, author_id, client_id).await? {
+        return Ok(messages::get(&state.pool, &message_id).await?.is_some());
+    }
+    let mut conn = state.pool.acquire().await?;
+    messages::record_send(&mut conn, author_id, client_id, "").await?;
+    Ok(false)
+}
+
 /// Answers a send that was already posted: its message goes to the sender's connection only, with the
 /// `client_id`. Nothing is posted, broadcast or notified.
 async fn answer_again(

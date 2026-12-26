@@ -62,6 +62,8 @@ impl Auth {
     /// [`Identify`]); 500 when tailscaled could not be asked. The error's `reason` says which:
     /// - `not_tailnet`: the request did not come from a tailnet address
     /// - `unknown_device`: it did, but this host's tailscaled does not know the device
+    /// - `tagged_device`: it came through Tailscale Serve from a tailnet device that has no user (Serve names
+    ///   none for a tagged device)
     /// - `no_identify`: this server has no way to tell users apart
     /// - `tailscale_unavailable`: tailscaled could not be asked
     ///
@@ -84,6 +86,7 @@ impl Auth {
             }
         };
         let from_tailnet = is_tailnet_addr(addr.ip());
+        let served_without_user = served_from_tailnet(addr, req.headers());
         async move {
             match asked {
                 Err(known) => known,
@@ -93,6 +96,8 @@ impl Auth {
                     .ok_or_else(|| {
                         let reason = if from_tailnet {
                             "unknown_device"
+                        } else if served_without_user {
+                            "tagged_device"
                         } else {
                             "not_tailnet"
                         };
@@ -102,6 +107,19 @@ impl Auth {
             }
         }
     }
+}
+
+/// Whether Tailscale Serve relayed this request from a tailnet address: the peer is then the loopback, and
+/// Serve says where it came from in `X-Forwarded-For` (Funnel requests are marked, and come from outside).
+/// Only picks the reason of a refusal, so a forged header gains nothing.
+fn served_from_tailnet(addr: SocketAddr, headers: &HeaderMap) -> bool {
+    addr.ip().is_loopback()
+        && !headers.contains_key("tailscale-funnel-request")
+        && headers
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok())
+            .is_some_and(is_tailnet_addr)
 }
 
 /// A CORS preflight or other `OPTIONS` request. offsave and pinohub let them through without a
@@ -259,6 +277,24 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(e.reason, Some(reason), "{addr}");
+        }
+        // Behind Tailscale Serve the peer is the loopback
+        for (peer, forwarded, funnel, reason) in [
+            ("127.0.0.1:1", "100.64.0.1", false, "tagged_device"),
+            ("[::1]:1", "fd7a:115c:a1e0::1", false, "tagged_device"),
+            ("127.0.0.1:1", "203.0.113.5", false, "not_tailnet"),
+            ("127.0.0.1:1", "100.64.0.1", true, "not_tailnet"),
+            ("192.168.1.10:1", "100.64.0.1", false, "not_tailnet"),
+        ] {
+            let mut r = req("/", None);
+            r.headers_mut()
+                .insert("x-forwarded-for", forwarded.parse().unwrap());
+            if funnel {
+                r.headers_mut()
+                    .insert("tailscale-funnel-request", "?1".parse().unwrap());
+            }
+            let e = auth.profile(peer.parse().unwrap(), &r).await.unwrap_err();
+            assert_eq!(e.reason, Some(reason), "{peer} {forwarded}");
         }
         let dead = tailscale_identify(Arc::new(Tailscale::new(
             "/nonexistent/tailscaled.sock".into(),

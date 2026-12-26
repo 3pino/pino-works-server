@@ -2,7 +2,7 @@
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Multipart, Path, Request, State};
+use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use disnans_shared::Attachment;
@@ -20,12 +20,20 @@ use crate::store::files::{self as file_store, FileRow};
 use disnans_shared::User;
 use server_kit::auth::CurrentUser;
 
+#[derive(serde::Deserialize)]
+pub(crate) struct UploadQuery {
+    /// The client's ID for this upload, the same every time it sends the same file again
+    client_id: Option<String>,
+}
+
 /// アップロード（multipart、フィールド名 `file`）。ディスクにストリーミングで書いてから変換する。
 pub(crate) async fn upload(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
+    Query(query): Query<UploadQuery>,
     mut multipart: Multipart,
 ) -> AppResult<Json<Attachment>> {
+    let upload_id = query.client_id.filter(|id| !id.is_empty());
     while let Some(mut field) = multipart.next_field().await.map_err(bad_multipart)? {
         if field.name() != Some("file") {
             continue;
@@ -62,7 +70,7 @@ pub(crate) async fn upload(
         }
 
         // 別名はここで 1 回だけ決める（同じ名前があれば `name (2).ext`…）
-        let row = attachments::create(
+        let row = attachments::create_keyed(
             &state,
             &user.id,
             tmp,
@@ -70,6 +78,7 @@ pub(crate) async fn upload(
             mime,
             Naming::Unique,
             false,
+            upload_id.as_deref(),
         )
         .await?;
         tracing::info!(id = %row.id, mime = %row.mime, size = row.size, "ファイルを保存しました");

@@ -253,6 +253,164 @@ async fn a_refused_send_can_be_sent_again() {
     assert_eq!(bodies(&server).await, ["answer"]);
 }
 
+/// `POST /api/messages/cancel`: whether the send had been posted.
+async fn cancel(server: &TestServer, user: &str, client_id: &str) -> bool {
+    let res = server
+        .post_json(
+            user,
+            "/api/messages/cancel",
+            &serde_json::json!({ "client_id": client_id }),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "cancel: {}", res.status());
+    res.json::<Value>().await.unwrap()["posted"]
+        .as_bool()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_cancelled_send_is_never_posted() {
+    let server = TestServer::start().await;
+    let mut alice = server.ws(ALICE).await;
+    let mut bob = server.ws(BOB).await;
+
+    assert!(!cancel(&server, ALICE, "c1").await);
+    assert!(!cancel(&server, ALICE, "c1").await);
+    // The copy that was still on the way arrives now
+    alice.send(send("c1", "taken back")).await;
+    assert_eq!(
+        alice.expect_error().await,
+        (Some("c1".into()), "message_deleted".into())
+    );
+    assert!(bodies(&server).await.is_empty());
+
+    // Only for its author
+    bob.send(send("c1", "from bob")).await;
+    answer(&mut bob, "c1").await;
+    assert_eq!(bodies(&server).await, ["from bob"]);
+}
+
+#[tokio::test]
+async fn cancelling_a_posted_send_says_so_and_keeps_it() {
+    let server = TestServer::start().await;
+    let mut alice = server.ws(ALICE).await;
+    alice.send(send("c1", "arrived")).await;
+    let message = answer(&mut alice, "c1").await;
+
+    assert!(cancel(&server, ALICE, "c1").await);
+    assert_eq!(bodies(&server).await, ["arrived"]);
+
+    alice
+        .send(ClientEvent::MessageDelete {
+            message_id: message.id,
+        })
+        .await;
+    alice
+        .recv_until(|e| matches!(e, ServerEvent::MessageDeleted { .. }))
+        .await;
+    assert!(!cancel(&server, ALICE, "c1").await);
+}
+
+#[tokio::test]
+async fn a_cancel_and_the_send_racing_never_leave_a_message_the_client_was_told_is_not_there() {
+    let server = TestServer::start().await;
+    let mut alice = server.ws(ALICE).await;
+    for i in 0..30 {
+        let id = format!("race-{i}");
+        let (posted, ()) = tokio::join!(cancel(&server, ALICE, &id), alice.send(send(&id, &id)));
+        // The send is answered either way, so its outcome is known before looking
+        alice
+            .recv_until(|e| {
+                matches!(e, ServerEvent::MessageCreated { client_id: Some(c), .. } if c == &id)
+                    || matches!(e, ServerEvent::Error { client_id: Some(c), .. } if c == &id)
+            })
+            .await;
+        let there = bodies(&server).await.contains(&id);
+        assert!(posted || !there, "{id}: told not posted, and it is there");
+    }
+}
+
+/// `POST /api/files` as `user`, with the client's ID for the upload. Returns the attachment's ID and name.
+async fn upload(server: &TestServer, user: &str, client_id: &str) -> (String, String) {
+    let part = reqwest::multipart::Part::bytes(b"same bytes".to_vec()).file_name("note.txt");
+    let res = server
+        .http
+        .post(server.url(&format!("/api/files?client_id={client_id}")))
+        .header("X-Dev-User", user)
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "upload: {}", res.status());
+    let value: Value = res.json().await.unwrap();
+    let text = |key: &str| value[key].as_str().unwrap().to_owned();
+    (text("id"), text("file_name"))
+}
+
+fn stored_files(server: &TestServer) -> usize {
+    std::fs::read_dir(server.state.config.files_dir())
+        .unwrap()
+        .count()
+}
+
+#[tokio::test]
+async fn an_upload_that_arrives_again_is_the_same_file() {
+    let server = TestServer::start().await;
+    let first = upload(&server, ALICE, "u1").await;
+    assert_eq!(first.1, "note.txt");
+    assert_eq!(upload(&server, ALICE, "u1").await, first);
+    assert_eq!(stored_files(&server), 1);
+
+    // Another upload, or another user's, is its own file
+    assert_ne!(upload(&server, ALICE, "u2").await.0, first.0);
+    assert_ne!(upload(&server, BOB, "u1").await.0, first.0);
+    assert_eq!(stored_files(&server), 3);
+
+    // Once it is discarded, the same ID stores it again
+    let res = server
+        .delete(ALICE, &format!("/api/files/{}", first.0))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "discard: {}", res.status());
+    let again = upload(&server, ALICE, "u1").await;
+    assert_ne!(again.0, first.0);
+    assert_eq!(upload(&server, ALICE, "u1").await, again);
+}
+
+#[tokio::test]
+async fn uploads_of_one_file_at_once_store_it_once() {
+    let server = TestServer::start().await;
+    let (a, b, c) = tokio::join!(
+        upload(&server, ALICE, "u1"),
+        upload(&server, ALICE, "u1"),
+        upload(&server, ALICE, "u1"),
+    );
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+    assert_eq!(stored_files(&server), 1);
+}
+
+#[tokio::test]
+async fn an_upload_is_recognized_after_a_restart() {
+    let data = tempfile::tempdir().unwrap();
+    let start = || async {
+        TestServer {
+            dev: DevServer::start_on(data.path().to_owned(), tempfile::tempdir().unwrap()).await,
+            http: reqwest::Client::new(),
+        }
+    };
+    let server = start().await;
+    let first = upload(&server, ALICE, "u1").await;
+    server.dev.stop().await;
+
+    let server = start().await;
+    assert_eq!(upload(&server, ALICE, "u1").await, first);
+    assert_eq!(stored_files(&server), 1);
+}
+
 #[tokio::test]
 async fn the_history_names_the_client_id_on_the_requesters_own_messages() {
     let server = TestServer::start().await;
