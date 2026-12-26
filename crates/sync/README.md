@@ -12,6 +12,7 @@
 | `<PINO_DATA_DIR>/pinohub/backup/sync-<時刻>.db` | 自動更新の前の写し（5 世代） |
 | `<共有>/public/<同期フォルダ>/` | ファイル |
 | `<共有>/.disnans-sync/objects/` | 版と競合の内容 |
+| `<共有>/.disnans-sync/aside/` | 置き換え・削除したファイル（1 日） |
 | `<共有>/.disnans-sync/db/` | DB の 1 日ごとの写し（7 世代） |
 
 `.disnans-sync/` は、Disnans のバックアップに含まれません。
