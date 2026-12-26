@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/server", "crates/kit", "crates/disnans", "crates/offsave", "crates/pinohub"]
+members = ["crates/server", "crates/kit", "crates/disnans", "crates/offsave", "crates/pinohub", "crates/sync"]
 
 [workspace.package]
 edition = "2024"
@@ -10,7 +10,13 @@ version = "0.3.16"
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
 disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.98" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.20" }
+# Not released yet (https://github.com/3pino/pinohub/pull/46, merged): pinned to a commit of main
+# until it is
+pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "bf47a8ceee7cef31c5824f7a9c6afa0bf7ccd9ff" }
+# The engine, for the tests of the server only
+pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "bf47a8ceee7cef31c5824f7a9c6afa0bf7ccd9ff" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
 pinohub-server = { path = "crates/pinohub" }
+sync-server = { path = "crates/sync" }

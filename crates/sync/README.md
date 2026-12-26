@@ -1,0 +1,42 @@
+# sync-server
+
+最終更新: v0.3.17
+
+[Pinohub](https://github.com/3pino/pinohub) の Pinohub Sync のサーバー側です。pino-works-server が `/pinohub/api/sync` に載せます。API は [pinohub の development/sync.md](https://github.com/3pino/pinohub/blob/main/development/sync.md) にあります。
+
+## データ
+
+| 場所 | 内容 |
+| --- | --- |
+| `<PINO_DATA_DIR>/pinohub/sync.db` | 索引、版の一覧、競合 |
+| `<PINO_DATA_DIR>/pinohub/backup/sync-<時刻>.db` | 自動更新の前の写し（5 世代） |
+| `<共有>/public/<同期フォルダ>/` | ファイル |
+| `<共有>/.disnans-sync/objects/` | 版と競合の内容 |
+| `<共有>/.disnans-sync/aside/` | 置き換え・削除したファイル（1 日） |
+| `<共有>/.disnans-sync/db/sync-<日付>.db` | DB の写し（1 日 1 つ、7 つ） |
+
+`.disnans-sync/` は、Disnans のバックアップに含まれません。
+
+`sync.db` を開けない場合は、同期の API のみ 503 を返します。ほかのアプリは動きます。
+
+## 共有に直接書いた変更
+
+- ファイルは、閉じて 5 秒変化がないときに取り込みます。閉じないファイルは、10 分変化がないときに取り込みます。
+- 書かれ続けるファイルは、書き込みが止まってから取り込みます。ほかの変化は先に取り込みます。
+- 5 分ごとに、すべての同期フォルダを照合します。
+- 大量の削除や書き換えは、デバイスで「反映」か「元に戻す」を選ぶまで取り込みません。「元に戻す」が途中で失敗した場合は、確認待ちのまま、次の照合で続けます。
+- 確認が出た後に追加したファイルは、「元に戻す」でも残します。変化に含まれる新しいファイルは共有から削除し、デバイスの「履歴」から戻せます。
+- 「元に戻す」を開始した後に書いたファイルは、戻さずに新しい変更にします。
+- 実行の権限は、持ち主の実行のビットのみを見ます。
+- 同期フォルダが共有に無いとき、共有の保存先が無いときは、削除にしません。
+- シンボリックリンク、特殊なファイル、除外、Windows で使えない名前は、同期しません。
+
+## DB を写しから戻す
+
+1. `systemctl --user stop pino-works-server`
+2. `<PINO_DATA_DIR>/pinohub/` の `sync.db`、`sync.db-wal`、`sync.db-shm` を、別の場所に移します。
+3. `<共有>/.disnans-sync/db/` の写しを、`<PINO_DATA_DIR>/pinohub/sync.db` にコピーします。
+4. `systemctl --user start pino-works-server`
+5. デバイスに共有の確認が出た場合は、「反映」を選びます（共有の今の内容を残します）。「元に戻す」は、共有を写しの時点の内容にします。
+
+写しより後の版と競合は、一覧に出ません。

@@ -1,0 +1,38 @@
+[package]
+name = "sync-server"
+version.workspace = true
+edition.workspace = true
+description = "Pinohub Sync, the server side: folders of the share kept the same on devices"
+
+[dependencies]
+server-kit.workspace = true
+pinohub-server.workspace = true
+pinohub-sync-protocol.workspace = true
+axum = { version = "0.8", features = ["macros"] }
+futures-util = "0.3"
+jiff = "0.2"
+notify = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tracing = "0.1"
+ulid = "1"
+
+# The dev-mode server for the integration tests (src/testing.rs). Not in production
+tempfile = { version = "3", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }
+
+[features]
+test-support = ["dep:tempfile", "server-kit/testing"]
+
+[dev-dependencies]
+sync-server = { path = ".", features = ["test-support"] }
+# The scenarios of pinohub's engine, run against this server
+pinohub-sync-core = { workspace = true, features = ["test-support"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+tracing-subscriber = "0.3"
+tempfile = "3"

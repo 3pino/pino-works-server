@@ -26,6 +26,8 @@ pub struct Config {
     pub tailscale_socket: PathBuf,
     /// `PINO_AUTO_UPDATE=1`: follow the latest release of this repository.
     pub auto_update: bool,
+    /// `PINOHUB_SYNC=1`: serve Pinohub Sync (needs Disnans' external share).
+    pub sync: bool,
     /// `PINO_LEGACY_DISNANS_BIND`: comma-separated addresses that serve disnans at the root
     /// (`/api/...`, `/dav/...`), for clients that still point at the old disnans-server.
     pub legacy_disnans: Vec<SocketAddr>,
@@ -83,6 +85,7 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(default_tailscale_socket),
             auto_update: flag("PINO_AUTO_UPDATE"),
+            sync: flag("PINOHUB_SYNC"),
             legacy_disnans: parse_list(
                 "PINO_LEGACY_DISNANS_BIND",
                 var("PINO_LEGACY_DISNANS_BIND"),
@@ -163,7 +166,7 @@ mod tests {
         assert_eq!(c.disnans_dir(), PathBuf::from("./data/disnans"));
         assert_eq!(c.offsave_dir(), PathBuf::from("./data/offsave"));
         assert_eq!(c.pinohub_dir(), PathBuf::from("./data/pinohub"));
-        assert!(!c.dev && !c.auto_update);
+        assert!(!c.dev && !c.auto_update && !c.sync);
         assert_eq!(c.origin_check, OriginCheckMode::Enforce);
         assert!(c.local_bind.is_none());
         assert!(c.legacy_disnans.is_empty() && c.legacy_offsave.is_empty());
@@ -228,8 +231,13 @@ mod tests {
 
     #[test]
     fn flags() {
-        let c = config(&[("PINO_DEV", "1"), ("PINO_AUTO_UPDATE", "true")]).unwrap();
-        assert!(c.dev && c.auto_update);
+        let c = config(&[
+            ("PINO_DEV", "1"),
+            ("PINO_AUTO_UPDATE", "true"),
+            ("PINOHUB_SYNC", "1"),
+        ])
+        .unwrap();
+        assert!(c.dev && c.auto_update && c.sync);
         assert!(!config(&[("PINO_DEV", "0")]).unwrap().dev);
     }
 }

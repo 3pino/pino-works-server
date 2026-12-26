@@ -28,12 +28,25 @@
 | `disnans-attachments/` | Disnans の添付 | 読み取りのみ |
 | `.trash/` | ゴミ箱 | 見えない |
 | `.pino-data/` | アプリのデータ（`PINO_DATA_DIR`） | 見えない |
+| `.disnans-sync/` | Pinohub Sync の版と競合の内容 | 見えない |
 
 - 直下には、フォルダもファイルも作れない。
 - Disnans の「ファイル」は、`public/` の中身と添付（`attachments`）を表示する。
 - `public/` で削除したファイルは、Pinohub Share のゴミ箱に入る。戻すときは、Disnans の「ファイル」のゴミ箱を開く。
 
 設定は [crates/disnans/README.md](crates/disnans/README.md) と [CONTRIBUTING.md](CONTRIBUTING.md#smb-で公開する)。
+
+## Pinohub Sync
+
+`public/` の中のフォルダを、デバイスと同じ内容に保ちます。SMB で変えたファイルもデバイスに反映します。既定は無効です。
+
+- `DISNANS_SHARED_MODE=external` の環境で、`PINOHUB_SYNC=1` を付けると有効になります。
+- 以前の版と削除したファイルは、Pinohub Sync の履歴に残ります。
+- デバイスから同期で削除したファイルは、ゴミ箱に入りません。
+- 共有の空きが 20 GB 未満のときは、新しい内容を受け取りません。
+- 無効にするには、`PINOHUB_SYNC` を削除して再起動します。`public/` のファイルは残ります。
+
+詳しくは [crates/sync/README.md](crates/sync/README.md)。
 
 ## 動かす（管理者）
 
@@ -66,9 +79,10 @@
 | `PINO_ORIGIN_CHECK` | `enforce` | `Origin` と `Host` の検査。`enforce` は `403` で拒否し警告を記録。`log` は拒否せず警告のみ記録し、CORS も要求の `Origin` を返す。不正な値は警告を出して `enforce` で動く |
 | `PINO_TAILSCALE_SOCKET` | `/var/run/tailscale/tailscaled.sock`（なければ snap 版の `/var/snap/tailscale/common/socket/tailscaled.sock`） | tailscaled の LocalAPI のソケット |
 | `PINO_AUTO_UPDATE` | なし | `1` で自動更新（下記。Linux x86_64 のみ） |
+| `PINOHUB_SYNC` | なし | `1` で [Pinohub Sync](#pinohub-sync) を有効にします |
 | `PINO_LEGACY_DISNANS_BIND` | なし | 旧 disnans-server と同じ形（根に `/api/…`・`/dav/…`）で Disnans を出す待ち受け。`,` 区切りで複数 |
 | `PINO_LEGACY_OFFSAVE_BIND` | なし | 同じく、旧 offsave-server の形で Offsave を出す待ち受け |
-| `RUST_LOG` | `info,pino_works_server=debug,disnans_server=debug,offsave_server=debug,pinohub_server=debug` | ログの出し方（`tracing-subscriber` の書式） |
+| `RUST_LOG` | `info,pino_works_server=debug,disnans_server=debug,offsave_server=debug,pinohub_server=debug,sync_server=debug` | ログの出し方（`tracing-subscriber` の書式） |
 
 アプリごとの設定（`DISNANS_IMAGE_MAX_EDGE`・`OFFSAVE_DEFAULT_TZ` など）は、各アプリの README。
 

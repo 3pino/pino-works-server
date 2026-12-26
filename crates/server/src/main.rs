@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::serve::ListenerExt;
 use pino_works_server::config::Config;
 use pino_works_server::legacy;
 use pino_works_server::update::{self, RESTART_EXIT_CODE, Restart};
@@ -87,7 +88,7 @@ async fn main() -> Result<(), BoxError> {
     }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-            EnvFilter::new("info,pino_works_server=debug,disnans_server=debug,offsave_server=debug,pinohub_server=debug")
+            EnvFilter::new("info,pino_works_server=debug,disnans_server=debug,offsave_server=debug,pinohub_server=debug,sync_server=debug")
         }))
         .init();
 
@@ -154,6 +155,13 @@ async fn main() -> Result<(), BoxError> {
     for (listener, router) in bound {
         let stop = stop.clone();
         servers.spawn(async move {
+            // Without it a small answer waits for the acknowledgement of what was sent before
+            // (Nagle): some 40 ms for each small file.
+            let listener = listener.tap_io(|stream| {
+                if let Err(e) = stream.set_nodelay(true) {
+                    tracing::debug!("cannot set TCP_NODELAY: {e}");
+                }
+            });
             axum::serve(
                 listener,
                 router.into_make_service_with_connect_info::<SocketAddr>(),

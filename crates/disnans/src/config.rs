@@ -94,6 +94,14 @@ impl Config {
         self.shared_mode != SharedMode::Legacy
     }
 
+    /// The share, for another writer of its `public/` (Pinohub Sync). None: there is no share
+    /// which can be written.
+    pub fn writable_share(&self) -> Option<&SharedStorage> {
+        self.shared_storage
+            .as_ref()
+            .filter(|_| self.external_share() && !self.shared_read_only())
+    }
+
     pub(crate) fn shared_read_only(&self) -> bool {
         self.shared_mode == SharedMode::ReadRehearsal
     }

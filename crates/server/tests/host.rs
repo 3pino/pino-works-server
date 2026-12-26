@@ -78,6 +78,33 @@ async fn apps_are_mounted_under_their_names() {
 }
 
 #[tokio::test]
+async fn sync_is_served_only_when_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = start_apps(dir.path()).await;
+    assert!(apps.sync.is_none());
+    let base = serve(apps.router()).await;
+    let (status, _) = get_json(&format!("{base}/pinohub/api/sync/folders"), "alice@example").await;
+    assert_eq!(status, 404);
+    assert!(!dir.path().join("pinohub/sync.db").exists());
+
+    // without the external share it does not start
+    let other = tempfile::tempdir().unwrap();
+    let data = other.path().to_string_lossy().into_owned();
+    let config = Config::from_vars(|name| match name {
+        "PINO_DATA_DIR" => Some(data.clone()),
+        "PINO_DEV" | "PINOHUB_SYNC" => Some("1".into()),
+        "PINO_TAILSCALE_SOCKET" => Some("/nonexistent".into()),
+        _ => None,
+    })
+    .unwrap();
+    let failed = build(&config).await.err().expect("no share");
+    assert!(
+        failed.to_string().contains("DISNANS_SHARED_MODE"),
+        "{failed}"
+    );
+}
+
+#[tokio::test]
 async fn health_reports_the_version_and_every_app() {
     let dir = tempfile::tempdir().unwrap();
     let apps = start_apps(dir.path()).await;

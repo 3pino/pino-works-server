@@ -148,8 +148,10 @@ async fn require_room(state: &SharedState, root: &Path) -> Result<(), String> {
                 .len();
             for folder in folders {
                 if folder.is_dir() {
-                    // The share root also holds the data itself, with these generations.
-                    needed += crate::webdav::usage::usage(&folder, &[crate::config::APP_DATA_DIR])
+                    // The share root also holds the data itself, with these generations, and
+                    // Pinohub Sync's own files, which are not copied.
+                    let skip = [crate::config::APP_DATA_DIR, ".disnans-sync"];
+                    needed += crate::webdav::usage::usage(&folder, &skip)
                         .map_err(|e| e.to_string())?
                         .size;
                 }
