@@ -66,10 +66,17 @@ async fn check_one(
     let target = root.as_deref().map(|r| share::join(r, &aside.path));
     // where a change left it: aside, or beside its target when the change did not finish
     let mut places = vec![objects::asides(&sync_dir).join(&aside.id)];
-    places.extend(
-        root.as_deref()
-            .map(|r| share::temp_path(r, &aside.path, &aside.id)),
-    );
+    if let Some(temp) = root
+        .as_deref()
+        .map(|r| share::temp_path(r, &aside.path, &aside.id))
+    {
+        // a file which was not written to its end is nobody's content
+        match fs::remove_file(share::part_path(&temp)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error::io(e)),
+            _ => {}
+        }
+        places.push(temp);
+    }
     let expired = db::now_ms().saturating_sub(aside.at_ms)
         >= i64::try_from(KEEP_FOR.as_millis()).unwrap_or(0);
     let mut done = true;

@@ -99,6 +99,15 @@ CREATE TABLE watchers (
     PRIMARY KEY (folder, device)
 ) WITHOUT ROWID;
 
+-- The paths of an undo of a large change of the share which is not finished. What belongs there is
+-- what the index says. `found`: what the file there held when the person chose (NULL: no file).
+CREATE TABLE undos (
+    folder TEXT NOT NULL,
+    path TEXT NOT NULL,
+    found TEXT,
+    PRIMARY KEY (folder, path)
+) WITHOUT ROWID;
+
 -- Files taken off the share by a change, kept for a day for programs which still have them open.
 -- `hash`: what it held when last looked at; `disk`: how it looked then.
 CREATE TABLE asides (

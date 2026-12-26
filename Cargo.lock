@@ -1787,6 +1787,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
+ "pinohub-sync-core",
+ "pinohub-sync-protocol",
  "reqwest",
  "semver",
  "serde",

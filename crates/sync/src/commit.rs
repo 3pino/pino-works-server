@@ -44,7 +44,8 @@ pub(crate) struct Changing<'a> {
     pub held: Held,
     /// Folder of the share -> its names by their form without case, as first read.
     names: HashMap<String, HashMap<String, String>>,
-    _lock: tokio::sync::OwnedMutexGuard<()>,
+    /// None: the caller holds the folder's lock.
+    _lock: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl<'a> Changing<'a> {
@@ -52,6 +53,13 @@ impl<'a> Changing<'a> {
     /// there, and the folder is where it was.
     pub(crate) async fn open(state: &'a State, id: &str) -> AppResult<Self> {
         let lock = state.lock_folder(id).await;
+        let mut changing = Self::held(state, id).await?;
+        changing._lock = Some(lock);
+        Ok(changing)
+    }
+
+    /// [`Changing::open`] for a caller which holds the folder's lock.
+    pub(crate) async fn held(state: &'a State, id: &str) -> AppResult<Self> {
         let folder = db::folder(&mut *state.pool.acquire().await?, id)
             .await?
             .ok_or_else(error::folder_not_found)?;
@@ -72,7 +80,7 @@ impl<'a> Changing<'a> {
             excludes,
             held,
             names: HashMap::new(),
-            _lock: lock,
+            _lock: None,
         })
     }
 

@@ -18,8 +18,11 @@ use pinohub_sync_protocol::path as names;
 pub const PUBLIC: &str = "public";
 /// The server's own files on the share: hidden over SMB, not in the apps' lists.
 const SYNC_DIR: &str = ".disnans-sync";
-/// Files being written into a sync folder. The prefix is reserved for the server.
+/// Files being put into a sync folder. The prefix is reserved for the server.
 const TEMP_PREFIX: &str = ".disnans-tmp-sync-";
+/// Added while a temporary file is being written: what has it may be cut off, and is never taken
+/// for a file.
+const PART_SUFFIX: &str = ".part";
 
 /// The shared storage, as the host gives it.
 #[derive(Clone)]
@@ -143,7 +146,8 @@ impl Stat {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let executable = meta.mode() & 0o111 != 0;
+            // the owner's bit only: with an ACL the group's bits are its mask, not permissions
+            let executable = meta.mode() & 0o100 != 0;
             let changed_ms = meta
                 .ctime()
                 .saturating_mul(1000)
@@ -333,8 +337,30 @@ pub(crate) fn is_temp(name: &str) -> bool {
     name.starts_with(TEMP_PREFIX)
 }
 
-/// Writes a new file with the content, its time and mode, and puts it on the disk.
+/// A temporary file which was not written to its end.
+pub(crate) fn is_part(name: &str) -> bool {
+    is_temp(name) && name.ends_with(PART_SUFFIX)
+}
+
+/// The name under which the temporary file `temp` is written.
+pub(crate) fn part_path(temp: &Path) -> PathBuf {
+    let mut name = temp.as_os_str().to_owned();
+    name.push(PART_SUFFIX);
+    name.into()
+}
+
+/// Makes the temporary file `temp` with the content, its time and mode. It gets the name only
+/// when it is whole and on the disk.
 fn write_temp(object: &Path, temp: &Path, content: &Content) -> io::Result<()> {
+    let part = part_path(temp);
+    let written = write_part(object, &part, content).and_then(|()| fs::rename(&part, temp));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written
+}
+
+fn write_part(object: &Path, part: &Path, content: &Content) -> io::Result<()> {
     let mut from = File::open(object)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -343,7 +369,7 @@ fn write_temp(object: &Path, temp: &Path, content: &Content) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(if content.executable { 0o777 } else { 0o666 });
     }
-    let mut to = options.open(temp)?;
+    let mut to = options.open(part)?;
     if copy_hashed(&mut from, &mut to)? != content.hash {
         return Err(io::Error::other("a stored content is damaged"));
     }
@@ -368,7 +394,11 @@ fn write_temp(object: &Path, temp: &Path, content: &Content) -> io::Result<()> {
     if let Some(modified) = modified {
         to.set_times(FileTimes::new().set_modified(modified))?;
     }
-    to.sync_all()
+    to.sync_all()?;
+    if to.metadata()?.len() != content.size {
+        return Err(io::Error::other("a written file has another size"));
+    }
+    Ok(())
 }
 
 /// A file to put into a sync folder.
@@ -411,9 +441,8 @@ pub(crate) fn place(place: &Place) -> io::Result<Placed> {
     let target = join(&place.root, &place.rel);
     let temp = temp_path(&place.root, &place.rel, &place.id);
     let parent = temp.parent().map(Path::to_path_buf).unwrap_or_default();
-    let result = write_temp(&place.object, &temp, &place.content)
-        .and_then(|()| swap_in(&temp, &target, &place.expected));
-    let replaced = match result {
+    write_temp(&place.object, &temp, &place.content)?;
+    let replaced = match swap_in(&temp, &target, &place.expected) {
         Ok(Some(replaced)) => replaced,
         Ok(None) => {
             // It was swapped in and out again: a program may have written to it meanwhile, and

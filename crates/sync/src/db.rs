@@ -141,6 +141,10 @@ pub(crate) async fn remove_folder(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM undos WHERE folder = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await
 }
 
@@ -765,6 +769,59 @@ pub(crate) async fn watchers(
         .iter()
         .map(|row| Ok((row.try_get("device")?, row.try_get("login")?)))
         .collect()
+}
+
+pub(crate) async fn add_undo(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    path: &str,
+    found: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT OR REPLACE INTO undos (folder, path, found) VALUES (?, ?, ?)")
+        .bind(folder)
+        .bind(path)
+        .bind(found)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// (path, found) of a folder's unfinished undo, by path.
+pub(crate) async fn undos(
+    conn: &mut SqliteConnection,
+    folder: &str,
+) -> Result<Vec<(String, Option<String>)>, sqlx::Error> {
+    sqlx::query("SELECT path, found FROM undos WHERE folder = ? ORDER BY path")
+        .bind(folder)
+        .fetch_all(conn)
+        .await?
+        .iter()
+        .map(|row| Ok((row.try_get("path")?, row.try_get("found")?)))
+        .collect()
+}
+
+pub(crate) async fn remove_undo(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    path: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM undos WHERE folder = ? AND path = ?")
+        .bind(folder)
+        .bind(path)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn clear_undos(
+    conn: &mut SqliteConnection,
+    folder: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM undos WHERE folder = ?")
+        .bind(folder)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// A file taken off the share (or about to be).

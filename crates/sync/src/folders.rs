@@ -187,6 +187,7 @@ pub(crate) async fn remove(state: &State, id: &str) -> AppResult<()> {
         .ok_or_else(error::folder_not_found)?;
     db::remove_folder(&mut conn, id).await?;
     lock(&state.waiting).remove(id);
+    lock(&state.arriving).remove(id);
     state.activity.touch(id);
     Ok(())
 }

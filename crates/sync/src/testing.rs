@@ -16,7 +16,7 @@ use crate::{CHANGES_PAGE, Config, PUBLIC, Share, SyncServer, build, db, lock};
 
 const SHARE_ID: &str = "test-share";
 const MARKER: &str = ".pino-shared-id";
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
     "folders",
     "positions",
     "entries",
@@ -25,6 +25,7 @@ const TABLES: [&str; 8] = [
     "kept",
     "watchers",
     "asides",
+    "undos",
 ];
 
 #[derive(Debug, Clone, Copy)]

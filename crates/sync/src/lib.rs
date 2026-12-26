@@ -17,6 +17,7 @@ mod objects;
 mod routes;
 mod scan;
 mod share;
+mod undo;
 mod watch;
 
 #[cfg(feature = "test-support")]
@@ -25,7 +26,7 @@ pub mod testing;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use pinohub_server::Pinohub;
@@ -95,6 +96,8 @@ pub(crate) struct State {
     folder_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One registration or removal of a folder at a time.
     pub registry: tokio::sync::Mutex<()>,
+    /// Folder id -> the new files of its share which are being written, and since when.
+    pub arriving: Mutex<HashMap<String, HashMap<String, Instant>>>,
     /// Folder id -> the large change of its share which waits.
     pub waiting: Mutex<HashMap<String, Waiting>>,
     /// Folders whose share is not read yet since the start.
@@ -264,6 +267,7 @@ pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServ
         pinohub,
         folder_locks: Mutex::default(),
         registry: Default::default(),
+        arriving: Mutex::default(),
         waiting: Mutex::default(),
         unread: Mutex::default(),
         activity: watch::Activity::default(),

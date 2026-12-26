@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use notify::event::{AccessKind, AccessMode, ModifyKind};
 use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher};
+use pinohub_sync_protocol::exclude::Excludes;
 use server_kit::error::{AppError, AppResult};
 use tokio::sync::mpsc;
 
@@ -30,8 +31,11 @@ const DAILY_COPIES: usize = 7;
 
 #[derive(Default)]
 struct Seen {
-    /// Folder -> when its share last changed.
+    /// Folder -> since when its share is to be read: when a path not yet among `paths` changed.
     changed: HashMap<String, Instant>,
+    /// Folder -> the paths which changed since it was last read. One which keeps changing does
+    /// not put the reading off again; it is left out of it while it is written.
+    paths: HashMap<String, HashSet<String>>,
     /// (folder, path) written and not closed -> when last written.
     open: HashMap<(String, String), Instant>,
     /// A folder was registered: watch it now.
@@ -48,6 +52,18 @@ impl Activity {
         lock(&self.0)
             .changed
             .insert(folder.to_owned(), Instant::now());
+    }
+
+    fn changed(&self, folder: &str, path: &str) {
+        let mut seen = lock(&self.0);
+        let paths = seen.paths.entry(folder.to_owned()).or_default();
+        if paths.insert(path.to_owned()) {
+            seen.changed.insert(folder.to_owned(), Instant::now());
+        } else {
+            seen.changed
+                .entry(folder.to_owned())
+                .or_insert_with(Instant::now);
+        }
     }
 
     pub(crate) fn rewatch(&self) {
@@ -91,13 +107,22 @@ impl Activity {
             .collect();
         for folder in &ready {
             seen.changed.remove(folder);
+            seen.paths.remove(folder);
         }
         ready
     }
 }
 
-/// A watched folder: where, and which directory is there.
-type Watched = HashMap<String, (PathBuf, u64)>;
+/// A watched folder.
+struct Root {
+    path: PathBuf,
+    /// Which directory is there.
+    directory: u64,
+    /// What is not synchronised: its changes are nothing to read.
+    excludes: Excludes,
+}
+
+type Watched = HashMap<String, Root>;
 
 pub(crate) fn spawn(state: Arc<State>) {
     tokio::spawn(run(state));
@@ -217,25 +242,37 @@ async fn watch_folders(
     if state.config.share.hold().is_some() {
         for folder in folders {
             let path = share::join(&public, &folder.path);
-            if let Some(found) = directory(&path) {
-                wanted.insert(folder.id, (path, found));
+            // checked when the folder was registered or changed
+            let Ok(excludes) = Excludes::new(&folder.settings.excludes) else {
+                continue;
+            };
+            if let Some(directory) = directory(&path) {
+                let root = Root {
+                    path,
+                    directory,
+                    excludes,
+                };
+                wanted.insert(folder.id, root);
             }
         }
     }
     watched.retain(|id, old| {
-        let keep = wanted.get(id) == Some(&*old);
+        let keep = wanted
+            .get(id)
+            .is_some_and(|new| new.path == old.path && new.directory == old.directory);
         if !keep {
             // gone already, when the directory was removed
-            let _ = watcher.unwatch(&old.0);
+            let _ = watcher.unwatch(&old.path);
             state.activity.touch(id);
         }
         keep
     });
     for (id, new) in wanted {
-        if watched.contains_key(&id) {
+        if let Some(old) = watched.get_mut(&id) {
+            old.excludes = new.excludes;
             continue;
         }
-        if let Err(e) = watcher.watch(&new.0, RecursiveMode::Recursive) {
+        if let Err(e) = watcher.watch(&new.path, RecursiveMode::Recursive) {
             // tried again the next time; the comparisons go on meanwhile
             tracing::warn!("sync: a folder of the share is not watched: {e}");
             continue;
@@ -264,8 +301,8 @@ fn seen(activity: &Activity, watched: &Watched, event: notify::Result<Event>) {
         return;
     }
     for path in &event.paths {
-        for (folder, (root, _)) in watched {
-            let Ok(relative) = path.strip_prefix(root) else {
+        for (folder, root) in watched {
+            let Ok(relative) = path.strip_prefix(&root.path) else {
                 continue;
             };
             let parts: Vec<String> = relative
@@ -277,6 +314,10 @@ fn seen(activity: &Activity, watched: &Watched, event: notify::Result<Event>) {
                 continue;
             }
             let relative = parts.join("/");
+            let is_dir = fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+            if !relative.is_empty() && root.excludes.is_excluded(&relative, is_dir) {
+                continue;
+            }
             match event.kind {
                 EventKind::Modify(ModifyKind::Data(_)) => activity.written(folder, &relative),
                 EventKind::Access(_)
@@ -284,7 +325,7 @@ fn seen(activity: &Activity, watched: &Watched, event: notify::Result<Event>) {
                 | EventKind::Modify(ModifyKind::Name(_)) => activity.closed(folder, &relative),
                 _ => {}
             }
-            activity.touch(folder);
+            activity.changed(folder, &relative);
         }
     }
 }

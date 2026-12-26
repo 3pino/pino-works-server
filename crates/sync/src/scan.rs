@@ -1,13 +1,15 @@
 //! Reading the share: what was written there over SMB or by other programs goes into the index.
 //!
 //! A deletion is recorded only when the file is surely not there. A file which is being written is
-//! left for later. A large change waits for a person, as on a device.
+//! left for later. A large change waits for a person, as on a device; undoing it is
+//! [`crate::undo`].
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use pinohub_sync_protocol::api::{PendingAction, PendingRequest};
 use pinohub_sync_protocol::exclude::Excludes;
@@ -20,7 +22,7 @@ use crate::aside::share_author;
 use crate::commit::Changing;
 use crate::db::{self, Folder, Indexed};
 use crate::share::{self, Disk, Stat};
-use crate::{State, Waiting, blocking, error, lock, objects};
+use crate::{State, Waiting, blocking, error, lock, objects, undo};
 
 /// The content of a file written to the share. `synced_ms`: when the index last recorded the path.
 fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
@@ -35,14 +37,9 @@ fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
     }
 }
 
-/// The numbers of a change, if it is large. `deleted`, `added`: the contents; a deletion and an
-/// addition of the same content are a move.
-pub(crate) fn mass(
-    deleted: Vec<&str>,
-    added: Vec<&str>,
-    changed: u64,
-    total: u64,
-) -> Option<MassCounts> {
+/// The numbers of a change, and whether it is large. `deleted`, `added`: the contents; a deletion
+/// and an addition of the same content are a move.
+fn count(deleted: Vec<&str>, added: Vec<&str>, changed: u64, total: u64) -> (MassCounts, bool) {
     let empties = !deleted.is_empty() && total + added.len() as u64 <= deleted.len() as u64;
     let moved = rules::moved(deleted.iter().copied(), added);
     let counts = MassCounts {
@@ -50,7 +47,19 @@ pub(crate) fn mass(
         changed,
         total,
     };
-    rules::is_mass_change(&counts, empties).then_some(counts)
+    let large = rules::is_mass_change(&counts, empties);
+    (counts, large)
+}
+
+/// The numbers of a change, if it is large.
+pub(crate) fn mass(
+    deleted: Vec<&str>,
+    added: Vec<&str>,
+    changed: u64,
+    total: u64,
+) -> Option<MassCounts> {
+    let (counts, large) = count(deleted, added, changed, total);
+    large.then_some(counts)
 }
 
 /// One difference between the share and the index.
@@ -93,6 +102,10 @@ struct Reading {
     unkept: Vec<String>,
     /// Something was still being written: read again later.
     busy: bool,
+    /// The new files which are being written, and since when.
+    arriving: HashMap<String, Instant>,
+    /// The files of the index which are not as it says and are still being written.
+    unsettled: u64,
     /// Some file is not among the changes because no copy of it could be kept.
     skipped: Option<Skipped>,
     /// The files in the index before.
@@ -100,8 +113,38 @@ struct Reading {
 }
 
 impl Reading {
-    /// The large change which this is, if it is one.
-    fn waiting(&self) -> Option<Waiting> {
+    /// Whether the share is as the index says, as far as it was read.
+    fn unchanged(&self) -> bool {
+        self.changes
+            .iter()
+            .all(|change| matches!(change, Change::Same { .. }))
+    }
+
+    /// Whether the change is large once what is still being written is counted with it: then no
+    /// part of it is recorded.
+    fn going_on(&self) -> bool {
+        if self.unsettled == 0 {
+            return false;
+        }
+        let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), self.unsettled);
+        for change in &self.changes {
+            match change {
+                Change::Delete { hash, .. } => deleted.extend(hash.as_deref()),
+                Change::File {
+                    content, replaces, ..
+                } => match replaces {
+                    Some(old) => changed += u64::from(*old != content.hash),
+                    None => added.push(content.hash.as_str()),
+                },
+                Change::Folder { .. } | Change::Same { .. } => {}
+            }
+        }
+        count(deleted, added, changed, self.total).1
+    }
+
+    /// The large change which this is, if it is one. `undoing`: an undo of one did not finish,
+    /// and whatever differs still waits.
+    fn waiting(&self, undoing: bool) -> Option<Waiting> {
         let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), 0);
         let mut lines = Vec::new();
         for change in &self.changes {
@@ -129,7 +172,14 @@ impl Reading {
                 Change::Same { .. } => {}
             }
         }
-        let counts = mass(deleted, added, changed, self.total)?;
+        let (mut counts, large) = count(deleted, added, changed, self.total);
+        if !large && !(undoing && !lines.is_empty()) {
+            return None;
+        }
+        // an added file or folder which is left to take away
+        if counts.deleted == 0 && counts.changed == 0 {
+            counts.changed = lines.len() as u64;
+        }
         lines.sort();
         Some(Waiting {
             counts,
@@ -145,6 +195,8 @@ struct Walk {
     dirs: BTreeSet<String>,
     /// Paths which could not be read, or hold a link: what the index has there and below stays.
     unknown: Vec<String>,
+    /// The server's own files which were not written to their end.
+    parts: Vec<String>,
 }
 
 impl Walk {
@@ -185,6 +237,10 @@ fn walk(root: &Path, excludes: &Excludes, index: &BTreeMap<String, Indexed>) -> 
         // of names which differ only by case, one is synchronised: the one the index has
         let mut by_key: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for name in entries {
+            if share::is_part(&name) {
+                found.parts.push(names::join(dir.as_deref(), &name));
+                continue;
+            }
             by_key.entry(names::name_key(&name)).or_default().push(name);
         }
         for mut same in by_key.into_values() {
@@ -217,6 +273,11 @@ fn walk(root: &Path, excludes: &Excludes, index: &BTreeMap<String, Indexed>) -> 
     Ok(found)
 }
 
+/// A new file which is being written may be the other half of a move, so deletions wait for it:
+/// for this many times the quiet time. One which is written for longer is a file of its own (a
+/// log), and holds nothing back.
+const ARRIVING_SETTLES: i64 = 6;
+
 struct Input {
     root: PathBuf,
     sync_dir: PathBuf,
@@ -227,6 +288,8 @@ struct Input {
     open: HashSet<String>,
     /// How many bytes may still be stored.
     room: u64,
+    /// [`Reading::arriving`] of the reading before.
+    arriving: HashMap<String, Instant>,
 }
 
 /// Compares the share with the index, storing the new contents.
@@ -240,8 +303,15 @@ fn compare(input: Input) -> io::Result<Reading> {
         settle_ms,
         open,
         mut room,
+        arriving: before,
     } = input;
     let found = walk(&root, &excludes, &index)?;
+    // the caller holds the folder's lock, so none of these is being written
+    for part in &found.parts {
+        if let Err(e) = fs::remove_file(share::join(&root, part)) {
+            tracing::warn!("sync: cannot remove a half written file: {e}");
+        }
+    }
     let now = db::now_ms();
     let total = index
         .values()
@@ -303,9 +373,19 @@ fn compare(input: Input) -> io::Result<Reading> {
 
     let mut files = Vec::new();
     let mut busy = false;
+    let mut unsettled = 0;
     let mut skipped = None;
     // a new file which is not ready may be the other half of a move
-    let mut arriving = false;
+    let mut hold = false;
+    let mut arriving = HashMap::new();
+    let arriving_for = Duration::from_millis(
+        u64::try_from(settle_ms.saturating_mul(ARRIVING_SETTLES)).unwrap_or_default(),
+    );
+    let mut written = |path: &str| {
+        let since = before.get(path).copied().unwrap_or_else(Instant::now);
+        arriving.insert(path.to_owned(), since);
+        since.elapsed() <= arriving_for
+    };
     for (path, looks) in &found.files {
         let known = index.get(path).filter(|i| i.entry.kind == EntryKind::File);
         if known.is_some_and(|i| i.read_as(looks)) {
@@ -315,7 +395,12 @@ fn compare(input: Input) -> io::Result<Reading> {
             && (now.saturating_sub(looks.changed_ms) < settle_ms || open.contains(path))
         {
             busy = true;
-            arriving |= known.is_none();
+            match known {
+                Some(known) => {
+                    unsettled += u64::from(known.disk.as_deref() != Some(looks.signature.as_str()));
+                }
+                None => hold |= written(path),
+            }
             continue;
         }
         let file = share::join(&root, path);
@@ -339,7 +424,7 @@ fn compare(input: Input) -> io::Result<Reading> {
         }
         if looks.size > room {
             tracing::warn!("sync: not enough free space to read a file of the share");
-            arriving |= known.is_none();
+            hold |= known.is_none();
             skipped = Some(Skipped::NoRoom);
             continue;
         }
@@ -355,19 +440,24 @@ fn compare(input: Input) -> io::Result<Reading> {
             }
             Ok(None) => {
                 busy = true;
-                arriving |= known.is_none();
+                match known {
+                    Some(_) => unsettled += 1,
+                    None => hold |= written(path),
+                }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => busy = true,
-            // unreadable: what the index has stays
+            // Unreadable: what the index has stays. A new one does not hold back deletions, as
+            // it would do so for as long as it is there (a moved file keeps its permissions).
             Err(e) => {
                 tracing::warn!("sync: cannot read a file of the share: {e}");
-                arriving |= known.is_none();
-                skipped = Some(Skipped::Unreadable);
+                if known.is_some() {
+                    skipped = Some(Skipped::Unreadable);
+                }
             }
         }
     }
 
-    if arriving {
+    if hold {
         // What takes the place of a held deletion waits with it: the index never has two
         // spellings of one name, nor a folder where a file has not been deleted.
         let held: HashSet<String> = gone.iter().map(|(path, _)| names::path_key(path)).collect();
@@ -392,6 +482,8 @@ fn compare(input: Input) -> io::Result<Reading> {
         changes,
         unkept,
         busy,
+        arriving,
+        unsettled,
         skipped,
         total,
     })
@@ -424,6 +516,10 @@ async fn read(
             .free_space()
             .map_err(error::io)?
             .saturating_sub(state.config.min_free_bytes),
+        arriving: lock(&state.arriving)
+            .get(&folder.id)
+            .cloned()
+            .unwrap_or_default(),
     };
     let reading = blocking(move || {
         // the paths go through the held share
@@ -432,7 +528,10 @@ async fn read(
     })
     .await?;
     match reading {
-        Ok(reading) => Ok(Some(reading)),
+        Ok(reading) => {
+            lock(&state.arriving).insert(folder.id.clone(), reading.arriving.clone());
+            Ok(Some(reading))
+        }
         Err(e) => {
             tracing::warn!("sync: cannot read a folder of the share: {e}");
             Ok(None)
@@ -515,6 +614,8 @@ pub(crate) async fn reconcile(state: &State, id: &str) -> AppResult<Reconciled> 
 
 /// [`reconcile`] for a caller which holds the folder's lock.
 pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Reconciled> {
+    // an undo which did not finish goes on first
+    let mut undoing = undo::resume(state, id).await?;
     let mut conn = state.pool.acquire().await?;
     let Some(folder) = db::folder(&mut conn, id).await? else {
         lock(&state.waiting).remove(id);
@@ -529,7 +630,12 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
     } else {
         Reconciled::Done
     };
-    if let Some(waiting) = reading.waiting() {
+    if undoing && reading.unchanged() && !reading.busy && reading.skipped.is_none() {
+        // nothing differs any more
+        db::clear_undos(&mut conn, id).await?;
+        undoing = false;
+    }
+    if let Some(waiting) = reading.waiting(undoing) {
         let old = lock(&state.waiting).insert(id.to_owned(), waiting.clone());
         drop(conn);
         if old.as_ref() != Some(&waiting) {
@@ -541,6 +647,10 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
             state.notify(id, None).await;
         }
         return Ok(after);
+    }
+    // Held back until it can be judged as a whole.
+    if undoing || reading.going_on() {
+        return Ok(Reconciled::Again);
     }
     lock(&state.waiting).remove(id);
     // the storage may have gone while it was read
@@ -555,69 +665,31 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
     Ok(after)
 }
 
-/// Puts the share back as the index says. What is on the share now is kept in the history first.
-async fn put_back(
-    changing: &mut Changing<'_>,
-    conn: &mut SqliteConnection,
-    reading: &Reading,
-) -> AppResult<()> {
-    let id = changing.folder.id.clone();
+/// Records what an undo of this reading puts back, before any of it is. What is on the share now
+/// is kept in the history.
+async fn begin_undo(conn: &mut SqliteConnection, folder: &str, reading: &Reading) -> AppResult<()> {
     let by = share_author();
+    // path -> what the file there holds
+    let mut paths: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    let mut tx = db::write(conn).await?;
     for change in &reading.changes {
-        if let Change::File { path, content, .. } = change {
-            db::keep_version(conn, &id, path, content, &by).await?;
-        }
-    }
-    // what was added goes: files, then their folders, the deepest first
-    for change in &reading.changes {
-        if let Change::File {
-            path,
-            content,
-            replaces: None,
-            ..
-        } = change
-        {
-            changing.take_added(conn, path, &content.hash).await?;
-        }
-    }
-    for change in reading.changes.iter().rev() {
-        if let Change::Folder { path } = change {
-            // one which holds files that are not synchronised stays
-            let _ = fs::remove_dir(share::join(&changing.root()?, path));
-        }
-    }
-    // what was deleted comes back: folders, parents first, then files
-    for change in reading.changes.iter().rev() {
-        if let Change::Delete { path, hash: None } = change {
-            share::make_dirs(&changing.root()?, path).map_err(error::io)?;
-        }
-    }
-    for change in &reading.changes {
-        let (path, found) = match change {
-            Change::Delete {
-                path,
-                hash: Some(_),
-            } => (path, None),
-            Change::File {
-                path,
-                content,
-                replaces: Some(_),
-                ..
-            } => (path, Some(content.hash.clone())),
-            Change::Same { path, stat } => {
-                db::seen(conn, &id, path, stat, reading.at_ms).await?;
-                continue;
+        match change {
+            Change::Delete { path, .. } | Change::Folder { path } => {
+                paths.entry(path).or_insert(None);
             }
-            _ => continue,
-        };
-        let Some(content) = db::entry(conn, &id, path)
-            .await?
-            .and_then(|i| i.entry.content)
-        else {
-            continue;
-        };
-        changing.put_back(conn, path, &content, found).await?;
+            Change::File { path, content, .. } => {
+                db::keep_version(&mut tx, folder, path, content, &by).await?;
+                paths.insert(path, Some(&content.hash));
+            }
+            Change::Same { path, stat } => {
+                db::seen(&mut tx, folder, path, stat, reading.at_ms).await?;
+            }
+        }
     }
+    for (path, found) in paths {
+        db::add_undo(&mut tx, folder, path, found).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -625,12 +697,15 @@ async fn put_back(
 pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> AppResult<()> {
     let mut changing = Changing::open(state, id).await?;
     let mut conn = state.pool.acquire().await?;
+    let undoing = !db::undos(&mut conn, id).await?.is_empty();
     let reading = read(state, &mut conn, &changing.folder)
         .await?
         .ok_or_else(error::storage_unavailable)?;
-    let waiting = reading.waiting();
+    let waiting = reading.waiting(undoing);
     let shown = waiting.as_ref().is_some_and(|w| w.token == request.token);
-    if reading.busy || !shown {
+    // A file which is written all the time does not stop the answer: it is judged by itself,
+    // later. A large change which is still going on does.
+    if reading.going_on() || !shown {
         // what waits now is shown the next time the folder is asked for
         match waiting {
             Some(waiting) => lock(&state.waiting).insert(id.to_owned(), waiting),
@@ -640,9 +715,11 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
         return Err(error::stale());
     }
     let share = state.config.share.lock.clone().lock_owned().await;
-    match request.action {
+    let undone = match request.action {
         PendingAction::Apply => {
             record(&mut conn, id, &reading).await?;
+            db::clear_undos(&mut conn, id).await?;
+            None
         }
         // only when everything written to the share is in the history first
         PendingAction::Restore => match reading.skipped {
@@ -650,13 +727,26 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
             Some(Skipped::Unreadable) => {
                 return Err(AppError::internal("a file of the share cannot be read"));
             }
-            None => put_back(&mut changing, &mut conn, &reading).await?,
+            None => {
+                begin_undo(&mut conn, id, &reading).await?;
+                Some(match undo::run(&mut changing, &mut conn).await {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(error::stale()),
+                    Err(e) => Err(e),
+                })
+            }
         },
-    }
+    };
     lock(&state.waiting).remove(id);
-    drop((share, conn));
+    drop((share, conn, changing));
+    // what is left of an undo, and what else differs, is shown from now on
+    if undone.is_some()
+        && let Err(e) = reconcile(state, id).await
+    {
+        tracing::warn!("sync: cannot read a folder of the share: {}", e.message);
+    }
     state.notify(id, None).await;
-    Ok(())
+    undone.unwrap_or(Ok(()))
 }
 
 #[cfg(test)]
@@ -702,6 +792,7 @@ mod tests {
             settle_ms: 0,
             open: HashSet::new(),
             room: 10,
+            arriving: HashMap::new(),
         })
         .unwrap();
         assert!(reading.changes.is_empty());

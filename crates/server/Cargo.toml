@@ -23,5 +23,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["json"] }
+# a device, for the test with Disnans' SMB support (tests/sync_smb.rs)
+pinohub-sync-core.workspace = true
+pinohub-sync-protocol.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 tempfile = "3"
