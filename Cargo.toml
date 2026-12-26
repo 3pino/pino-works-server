@@ -4,12 +4,12 @@ members = ["crates/server", "crates/kit", "crates/disnans", "crates/offsave", "c
 
 [workspace.package]
 edition = "2024"
-version = "0.3.15"
+version = "0.3.16"
 
 [workspace.dependencies]
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
-disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.97" }
-offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.19" }
+disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.98" }
+offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.20" }
 # Not released yet (https://github.com/3pino/pinohub/pull/44): pinned to a commit until it is
 pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "af25aec937562579df34af89f067238bbb09576d" }
 # The engine, for the tests of the server only

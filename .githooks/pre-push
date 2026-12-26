@@ -7,4 +7,4 @@
 # git は GIT_DIR などでリポジトリの場所を渡す。npx が works を git で取得するときにこれを引き継ぐと、
 # このリポジトリを書き換えるため、渡さない。
 unset $(git rev-parse --local-env-vars)
-exec npx --yes -p github:3pino/works#v0.27.0 check-push --hook "$@"
+exec npx --yes -p github:3pino/works#v0.28.0 check-push --hook "$@"
