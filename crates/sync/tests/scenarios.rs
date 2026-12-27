@@ -52,13 +52,21 @@ impl TestServer for Real {
     }
 
     fn share_delete(&self, folder: &str, path: &str) {
+        self.share_delete_unnoticed(folder, path);
+        self.0.reconcile(folder);
+    }
+
+    fn share_delete_unnoticed(&self, folder: &str, path: &str) {
         let target = self.0.folder(folder).join(path);
         let _ = if target.is_dir() {
             fs::remove_dir_all(target)
         } else {
             fs::remove_file(target)
         };
-        self.0.reconcile(folder);
+    }
+
+    fn age_history(&self, folder: &str, by_ms: i64) {
+        self.0.age_history(folder, by_ms);
     }
 
     fn snapshot(&self) -> Box<dyn Any> {
@@ -80,6 +88,8 @@ fn server() -> Arc<dyn TestServer> {
     Arc::new(Real(DevSync::start(Options {
         changes_page: 7,
         versions_page: 7,
+        history_page: 5,
+        files_page: 7,
         ..Options::default()
     })))
 }

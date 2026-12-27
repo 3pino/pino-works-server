@@ -12,11 +12,14 @@ use axum::Router;
 use server_kit::testing::Listening;
 use tokio::runtime::Runtime;
 
-use crate::{CHANGES_PAGE, Config, PUBLIC, Share, SyncServer, VERSIONS_PAGE, build, db, lock};
+use crate::{
+    CHANGES_PAGE, Config, FILES_PAGE, HISTORY_PAGE, PUBLIC, Share, SyncServer, VERSIONS_PAGE,
+    build, db, lock,
+};
 
 const SHARE_ID: &str = "test-share";
 const MARKER: &str = ".pino-shared-id";
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 12] = [
     "folders",
     "positions",
     "entries",
@@ -26,6 +29,9 @@ const TABLES: [&str; 9] = [
     "watchers",
     "asides",
     "undos",
+    "changes",
+    "change_items",
+    "reports",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +42,8 @@ pub struct Options {
     pub watch: bool,
     pub changes_page: usize,
     pub versions_page: usize,
+    pub history_page: usize,
+    pub files_page: usize,
     pub min_free_bytes: u64,
 }
 
@@ -46,6 +54,8 @@ impl Default for Options {
             watch: false,
             changes_page: CHANGES_PAGE,
             versions_page: VERSIONS_PAGE,
+            history_page: HISTORY_PAGE,
+            files_page: FILES_PAGE,
             min_free_bytes: 0,
         }
     }
@@ -86,6 +96,8 @@ fn run(dir: &Path, options: Options) -> Running {
     config.watch = options.watch;
     config.changes_page = options.changes_page;
     config.versions_page = options.versions_page;
+    config.history_page = options.history_page;
+    config.files_page = options.files_page;
     let (router, server) = runtime
         .block_on(build(config, pinohub.clone()))
         .expect("sync");
@@ -194,6 +206,36 @@ impl DevSync {
     pub fn check_asides(&self) {
         self.block_on(self.running.server.check_asides(Duration::ZERO))
             .expect("asides");
+    }
+
+    /// Makes the DB as a server which recorded no history left it. [`DevSync::restart`] it after.
+    pub fn forget_history(&self) {
+        self.block_on(async {
+            for statement in [
+                "DROP TABLE changes",
+                "DROP TABLE change_items",
+                "DROP TABLE reports",
+                "ALTER TABLE entries DROP COLUMN maker",
+                "DELETE FROM _sqlx_migrations WHERE version = 2",
+            ] {
+                sqlx::query(statement)
+                    .execute(&self.running.server.0.pool)
+                    .await
+                    .expect("forget the history");
+            }
+        });
+    }
+
+    /// Makes a folder's history older, as if so long had passed.
+    pub fn age_history(&self, folder: &str, by_ms: i64) {
+        self.block_on(async {
+            sqlx::query("UPDATE changes SET at_ms = at_ms - ? WHERE folder = ?")
+                .bind(by_ms)
+                .bind(folder)
+                .execute(&self.running.server.0.pool)
+                .await
+                .expect("age the history");
+        });
     }
 
     pub fn set_storage(&self, available: bool) {

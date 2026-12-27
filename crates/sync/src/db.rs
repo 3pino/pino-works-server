@@ -12,6 +12,7 @@ use pinohub_sync_protocol::{
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
 
+use crate::history::Log;
 use crate::scan::FirstSeen;
 use crate::share::Stat;
 
@@ -138,6 +139,10 @@ pub(crate) async fn remove_folder(
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    sqlx::query("DELETE FROM reports WHERE folder = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM kept WHERE folder = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -214,7 +219,7 @@ fn kind_text(kind: EntryKind) -> &'static str {
     }
 }
 
-fn via_text(via: Via) -> &'static str {
+pub(crate) fn via_text(via: Via) -> &'static str {
     match via {
         Via::Device => "device",
         Via::Share | Via::Unknown => "share",
@@ -390,17 +395,18 @@ pub(crate) async fn clashes(
     Ok(false)
 }
 
-/// Records a new state of a path, with its position and its version. `seen`: the file on the share
-/// and when it was looked at. Call it in a transaction.
+/// Records a new state of a path, with its position, its version and its place in the history.
+/// `seen`: the file on the share and when it was looked at. Call it in a transaction.
 pub(crate) async fn record(
     conn: &mut SqliteConnection,
     folder: &str,
     path: &str,
     kind: EntryKind,
     content: Option<&Content>,
-    by: &Author,
+    log: &mut Log,
     seen: Option<(&Stat, i64)>,
 ) -> Result<Entry, sqlx::Error> {
+    let was = entry(conn, folder, path).await?.map(|i| i.entry);
     let seq: i64 =
         sqlx::query_scalar("UPDATE folders SET seq = seq + 1 WHERE id = ? RETURNING seq")
             .bind(folder)
@@ -412,7 +418,8 @@ pub(crate) async fn record(
         .bind(new_id())
         .execute(&mut *conn)
         .await?;
-    let entry = Entry {
+    let by = &log.by;
+    let new = Entry {
         path: path.to_owned(),
         kind,
         content: content.cloned(),
@@ -423,8 +430,9 @@ pub(crate) async fn record(
     };
     sqlx::query(
         "INSERT OR REPLACE INTO entries (folder, path, key, kind, hash, size, executable,
-             modified_ms, edited_ms, version, seq, at_ms, device, login, via, disk, checked_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             modified_ms, edited_ms, version, seq, at_ms, device, login, via, disk, checked_ms,
+             maker)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(folder)
     .bind(path)
@@ -435,18 +443,20 @@ pub(crate) async fn record(
     .bind(content.map(|c| c.executable))
     .bind(content.map(|c| c.modified_ms))
     .bind(content.and_then(|c| c.edited_ms))
-    .bind(&entry.version)
+    .bind(&new.version)
     .bind(seq)
-    .bind(entry.at_ms)
+    .bind(new.at_ms)
     .bind(&by.device)
     .bind(&by.user)
     .bind(via_text(by.via))
     .bind(seen.map(|(stat, _)| stat.signature.as_str()))
     .bind(seen.map(|(_, at)| at).unwrap_or_default())
+    .bind(log.maker())
     .execute(&mut *conn)
     .await?;
-    add_version(conn, folder, path, &entry.version, content, by, false).await?;
-    Ok(entry)
+    add_version(conn, folder, path, &new.version, content, by, false).await?;
+    log.note(conn, folder, was, &new).await?;
+    Ok(new)
 }
 
 /// Records what the file of an entry looks like now (its content is the same).
@@ -472,14 +482,14 @@ pub(crate) async fn make_parents(
     conn: &mut SqliteConnection,
     folder: &str,
     path: &str,
-    by: &Author,
+    log: &mut Log,
 ) -> Result<bool, sqlx::Error> {
     for dir in names::ancestors(path) {
         match entry(conn, folder, dir).await?.map(|i| i.entry.kind) {
             Some(EntryKind::Dir) => {}
             Some(EntryKind::File | EntryKind::Unknown) => return Ok(false),
             Some(EntryKind::Deleted) | None => {
-                record(conn, folder, dir, EntryKind::Dir, None, by, None).await?;
+                record(conn, folder, dir, EntryKind::Dir, None, log, None).await?;
             }
         }
     }

@@ -11,9 +11,11 @@ use common::{App, DESK, LAPTOP, client, confirmation, register, start, wait_for}
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
 use pinohub_sync_protocol::api::{
     Choice, CommitRequest, CreateFolder, Op, OpResult, PendingAction, PendingRequest,
-    ResolveRequest, RestoreRequest,
+    ResolveRequest, RestoreRequest, RevertMode, RevertRequest,
 };
-use pinohub_sync_protocol::{ConflictPolicy, EntryKind, FolderSettings, FolderState, Via, hash};
+use pinohub_sync_protocol::{
+    ChangeKind, ConflictPolicy, EntryKind, FolderSettings, FolderState, Via, hash,
+};
 use sync_server::testing::{DevSync, Options};
 
 #[test]
@@ -138,7 +140,7 @@ fn a_sync_folder_which_is_gone_is_not_made_again() {
 }
 
 #[test]
-fn undoing_a_large_change_of_the_share_keeps_what_was_there() {
+fn undoing_an_emptied_share_brings_the_files_back() {
     let server = start();
     let app = App::new(&server, "notes");
     let root = server.folder(&app.folder);
@@ -149,38 +151,85 @@ fn undoing_a_large_change_of_the_share_keeps_what_was_there() {
     assert_eq!(app.entries().len(), 40);
 
     for i in 0..40 {
-        fs::write(root.join(format!("f{i:02}.md")), format!("encrypted {i}")).unwrap();
+        fs::remove_file(root.join(format!("f{i:02}.md"))).unwrap();
     }
-    fs::create_dir(root.join("added")).unwrap();
-    fs::write(root.join("added/ransom.txt"), "pay").unwrap();
     server.reconcile(&app.folder);
     let (deleted, changed, token) = confirmation(&app);
-    assert_eq!((deleted, changed), (0, 40));
+    assert_eq!((deleted, changed), (40, 0));
     assert_eq!(
-        app.entries().len(),
-        40,
+        app.entry("f07.md").kind,
+        EntryKind::File,
         "nothing is recorded while it waits"
     );
 
-    let answer = |token: &str, action| {
-        let request = PendingRequest {
-            action,
-            token: token.into(),
-        };
-        app.remote.pending(&app.folder, &request)
-    };
-    let other = answer("another", PendingAction::Apply);
+    let other = app.answer("another", PendingAction::Apply);
     assert!(matches!(other, Err(RemoteError::Stale)), "{other:?}");
-    answer(&token, PendingAction::Restore).expect("undo");
+    app.answer(&token, PendingAction::Restore).expect("undo");
 
     assert_eq!(app.status(), FolderState::Ok);
     assert_eq!(
         fs::read_to_string(root.join("f07.md")).unwrap(),
         "content 7"
     );
-    assert!(!root.join("added").exists());
-    assert_eq!(app.history("f07.md"), ["encrypted 7", "content 7"]);
-    assert_eq!(app.history("added/ransom.txt"), ["pay"]);
+    assert_eq!(app.history("f07.md"), ["content 7"]);
+}
+
+#[test]
+fn what_is_read_from_the_share_within_a_minute_is_one_entry() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let root = server.folder(&app.folder);
+    let write = |name: &str| {
+        fs::write(root.join(name), name).unwrap();
+        server.reconcile(&app.folder);
+    };
+    let entries = || app.remote.history(&app.folder, None).unwrap().changes;
+    write("a.md");
+    write("b.md");
+    assert_eq!(entries().len(), 1);
+    assert_eq!(entries()[0].counts.added, 2);
+    assert_eq!(entries()[0].kind, ChangeKind::Share);
+
+    server.age_history(&app.folder, 61_000);
+    write("c.md");
+    assert_eq!(entries().len(), 2);
+}
+
+/// The update from a server which recorded no history.
+#[test]
+fn what_a_server_before_the_history_recorded_stays_usable() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let first = app.applied("note.md", "v1", None);
+    let second = app.applied("note.md", "v2", Some(&first));
+    let put = app.put("note.md", "other", Some(&first));
+    assert!(matches!(put, OpResult::Conflict { .. }), "{put:?}");
+
+    server.forget_history();
+    let server = server.restart();
+    let app = app.moved_to(&server.url());
+    assert_eq!(app.entry("note.md"), second);
+    assert_eq!(app.history("note.md"), ["other", "v2", "v1"]);
+    assert_eq!(app.remote.conflicts(&app.folder).unwrap().len(), 1);
+    let listed = app.remote.history(&app.folder, None).unwrap();
+    assert!(listed.changes.is_empty());
+
+    // what changes from now on is listed, and can be taken back
+    app.applied("note.md", "v3", Some(&second));
+    let changes = app.remote.history(&app.folder, None).unwrap().changes;
+    assert_eq!(changes.len(), 1);
+    let request = RevertRequest {
+        mode: RevertMode::Undo,
+        path: None,
+        preview: false,
+    };
+    let done = app
+        .remote
+        .revert_change(&app.folder, &changes[0].id, &request)
+        .expect("undo");
+    assert_eq!((done.reverted, done.failed), (1, 0));
+    let file = server.folder(&app.folder).join("note.md");
+    assert_eq!(fs::read_to_string(file).unwrap(), "v2");
 }
 
 #[test]
@@ -333,7 +382,7 @@ fn a_folder_of_the_share_is_counted_before_it_is_registered() {
 }
 
 #[test]
-fn many_files_replaced_without_their_base_wait_too() {
+fn many_files_replaced_without_their_base_are_applied_and_can_be_taken_back() {
     let server = start();
     let remote = HttpRemote::new(&server.url(), LAPTOP, client());
     let settings = FolderSettings {
@@ -351,7 +400,8 @@ fn many_files_replaced_without_their_base_wait_too() {
     for i in 0..40 {
         app.applied(&format!("f{i:02}"), &format!("one {i}"), None);
     }
-    // "latest" would write each of them over
+    server.age_history(&app.folder, 10 * 60 * 1000);
+    // "latest" writes each of them over
     let ops = (0..40)
         .map(|i| Op::Put {
             path: format!("f{i:02}"),
@@ -365,7 +415,24 @@ fn many_files_replaced_without_their_base_wait_too() {
         allow_mass_change: false,
     };
     let response = app.remote.commit(&app.folder, &request).expect("commit");
-    assert_eq!(response.refused.map(|counts| counts.changed), Some(40));
+    assert!(response.refused.is_none(), "{:?}", response.refused);
+
+    let folders = app.remote.folders().expect("folders");
+    let large = &folders[0].large_changes;
+    assert_eq!(large.len(), 1);
+    assert_eq!(large[0].counts.changed, 40);
+    let request = RevertRequest {
+        mode: RevertMode::Undo,
+        path: None,
+        preview: false,
+    };
+    let done = app
+        .remote
+        .revert_change(&app.folder, &large[0].id, &request)
+        .expect("undo");
+    assert_eq!((done.reverted, done.skipped, done.failed), (40, 0, 0));
+    let file = server.folder(&app.folder).join("f07");
+    assert_eq!(fs::read_to_string(file).unwrap(), "one 7");
 }
 
 #[test]

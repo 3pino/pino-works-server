@@ -243,7 +243,7 @@ async fn watch_folders(
         for folder in folders {
             let path = share::join(&public, &folder.path);
             // checked when the folder was registered or changed
-            let Ok(excludes) = Excludes::new(&folder.settings.excludes) else {
+            let Ok(excludes) = Excludes::of(&folder.settings) else {
                 continue;
             };
             if let Some(directory) = directory(&path) {

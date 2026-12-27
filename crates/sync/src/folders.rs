@@ -1,21 +1,21 @@
-//! Registering folders, and what is said about them.
+//! Registering folders, what is said about them, and what the share holds.
 
 use std::fs;
 use std::io;
 
 use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
-use pinohub_sync_protocol::exclude::Excludes;
+use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes};
 use pinohub_sync_protocol::path as names;
 use pinohub_sync_protocol::{
-    ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareSummary,
+    ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareEntry, ShareSummary,
 };
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder};
-use crate::share::{self, Disk, Held};
-use crate::{State, blocking, error, lock, objects, scan};
+use crate::share::{self, Disk, Held, Stat};
+use crate::{State, blocking, devices, error, history, lock, objects, scan};
 
 pub(crate) async fn info(
     state: &State,
@@ -48,6 +48,8 @@ pub(crate) async fn info(
         files,
         bytes,
         conflicts,
+        devices: devices::list(conn, &folder.id).await?,
+        large_changes: history::large(conn, &folder.id).await?,
     })
 }
 
@@ -59,9 +61,30 @@ pub(crate) fn check_settings(settings: &FolderSettings) -> AppResult<()> {
     if settings.conflict == ConflictPolicy::Unknown {
         return Err(error::bad_request("競合の扱いが正しくありません"));
     }
-    Excludes::new(&settings.excludes)
+    Excludes::of(settings)
         .map(drop)
         .map_err(|_| error::bad_request("除外の書式が正しくありません"))
+}
+
+/// The settings to keep for those sent. An app which does not know the whole list sends none, and
+/// the list stays; with a list, `excludes` holds its lines beyond the defaults, for such apps.
+fn settings_of(old: Option<&FolderSettings>, sent: FolderSettings) -> FolderSettings {
+    let ignore = sent
+        .ignore
+        .or_else(|| old.and_then(|old| old.ignore.clone()));
+    let excludes = match &ignore {
+        Some(list) => list
+            .iter()
+            .filter(|line| !DEFAULT_EXCLUDES.contains(&line.as_str()))
+            .cloned()
+            .collect(),
+        None => sent.excludes,
+    };
+    FolderSettings {
+        conflict: sent.conflict,
+        excludes,
+        ignore,
+    }
 }
 
 /// Refuses a path which differs from one on the share only by case.
@@ -156,6 +179,70 @@ pub(crate) async fn summary(state: &State, path: &str) -> AppResult<ShareSummary
     })
 }
 
+/// The files and folders of a folder of `public/` ("": of `public/` itself), folders first, for
+/// choosing where a sync folder is. What cannot be part of one is left out.
+pub(crate) async fn entries(state: &State, path: &str) -> AppResult<Vec<ShareEntry>> {
+    if !path.is_empty() {
+        check_path(state, path)?;
+    }
+    let held = state
+        .config
+        .share
+        .hold()
+        .ok_or_else(error::storage_unavailable)?;
+    let public = held.public();
+    let (dir, reserved) = if path.is_empty() {
+        let reserved = &state.config.share.reserved;
+        (
+            public,
+            reserved.iter().map(|r| names::name_key(r)).collect(),
+        )
+    } else if matches!(share::look(&public, path).map_err(error::io)?, Disk::Dir) {
+        (share::join(&public, path), Vec::new())
+    } else {
+        return Ok(Vec::new());
+    };
+    blocking(move || {
+        // the paths go through the held share
+        let _held = held;
+        list(&dir, &reserved)
+    })
+    .await?
+    .map_err(error::io)
+}
+
+fn list(dir: &std::path::Path, reserved: &[String]) -> io::Result<Vec<ShareEntry>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if names::check_name(&name).is_err()
+            || share::is_temp(&name)
+            || reserved.contains(&names::name_key(&name))
+        {
+            continue;
+        }
+        // one which is gone meanwhile is left out; links are not followed
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !(meta.is_dir() || meta.is_file()) {
+            continue;
+        }
+        let stat = Stat::of(&meta);
+        found.push(ShareEntry {
+            name,
+            dir: meta.is_dir(),
+            size: if meta.is_dir() { 0 } else { stat.size },
+            modified_ms: stat.modified_ms,
+        });
+    }
+    found.sort_by(|a, b| (!a.dir, &a.name).cmp(&(!b.dir, &b.name)));
+    Ok(found)
+}
+
 /// Registers a folder of `public/`, making it if it is not there, and indexes what is in it.
 pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<FolderInfo> {
     let path = request.path;
@@ -184,7 +271,7 @@ pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<Fo
     let folder = Folder {
         id: db::new_id(),
         path,
-        settings: request.settings,
+        settings: settings_of(None, request.settings),
     };
     {
         let _share = state.config.share.lock.lock().await;
@@ -215,9 +302,10 @@ pub(crate) async fn update(
     {
         let _folder = state.lock_folder(id).await;
         let mut conn = state.pool.acquire().await?;
-        db::folder(&mut conn, id)
+        let old = db::folder(&mut conn, id)
             .await?
             .ok_or_else(error::folder_not_found)?;
+        let settings = settings_of(Some(&old.settings), settings);
         db::set_settings(&mut conn, id, &settings).await?;
     }
     // files which are no longer excluded are read
