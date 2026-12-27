@@ -2,6 +2,9 @@
 //! share, close in time, and one for each thing a person chose or took back. An entry holds, for
 //! each path it changed, its state before the first change and after the last. What an entry did,
 //! and what taking it back does, is in `pinohub_sync_protocol::history`.
+//!
+//! A large send of a device is also kept by itself, beside the entry which holds it: the devices
+//! are told send by send, and taking one back returns to right before it.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Slot;
@@ -26,6 +29,10 @@ pub(crate) struct Log {
     target_ms: Option<i64>,
     /// The entry (its row and id), once something was recorded.
     at: Option<(i64, String)>,
+    /// Whether what is recorded is also kept by itself: a send which may be large.
+    by_itself: bool,
+    /// The row and id of that.
+    send: Option<(i64, String)>,
 }
 
 impl Log {
@@ -36,6 +43,8 @@ impl Log {
             device: device.unwrap_or_default().to_owned(),
             target_ms: None,
             at: None,
+            by_itself: false,
+            send: None,
         }
     }
 
@@ -50,6 +59,12 @@ impl Log {
             kind: None,
             ..Self::share()
         }
+    }
+
+    /// What a device sends is kept by itself too, when it may be large. [`Log::finish`] after it.
+    pub(crate) fn keeping_send(mut self, may_be_large: bool) -> Self {
+        self.by_itself = may_be_large;
+        self
     }
 
     /// The change takes back an entry which was made at `target_ms`.
@@ -78,26 +93,11 @@ impl Log {
             return Ok(());
         };
         let n = self.entry(conn, folder, kind).await?;
-        let old: Option<String> =
-            sqlx::query_scalar("SELECT item FROM change_items WHERE change_n = ? AND path = ?")
-                .bind(n)
-                .bind(&became.path)
-                .fetch_optional(&mut *conn)
-                .await?;
-        let item = match old {
-            Some(old) => {
-                let mut item: Item = from_json(&old)?;
-                item.then(became.clone());
-                item
-            }
-            None => Item::new(was.filter(Entry::is_live), became.clone()),
-        };
-        sqlx::query("INSERT OR REPLACE INTO change_items (change_n, path, item) VALUES (?, ?, ?)")
-            .bind(n)
-            .bind(&became.path)
-            .bind(to_json(&item)?)
-            .execute(conn)
-            .await?;
+        add(conn, n, was.clone(), became).await?;
+        if self.by_itself {
+            let send = self.send_row(conn, folder, n).await?;
+            add(conn, send, was, became).await?;
+        }
         Ok(())
     }
 
@@ -117,7 +117,7 @@ impl Log {
         }
         let last = sqlx::query(
             "SELECT n, id, kind, device, at_ms, reverted FROM changes
-             WHERE folder = ? ORDER BY n DESC LIMIT 1",
+             WHERE folder = ? AND part_of IS NULL ORDER BY n DESC LIMIT 1",
         )
         .bind(folder)
         .fetch_optional(&mut *conn)
@@ -137,13 +137,47 @@ impl Log {
                 return Ok(n);
             }
         }
+        let (n, id) = self.insert(conn, folder, None, kind, now).await?;
+        self.at = Some((n, id));
+        Ok(n)
+    }
+
+    /// The row which keeps this send by itself, in the entry at row `entry`.
+    async fn send_row(
+        &mut self,
+        conn: &mut SqliteConnection,
+        folder: &str,
+        entry: i64,
+    ) -> Result<i64, sqlx::Error> {
+        let now = db::now_ms();
+        if let Some((n, id)) = &self.send
+            && touch(conn, *n, id, now).await?
+        {
+            return Ok(*n);
+        }
+        let kind = ChangeKind::Sync;
+        let (n, id) = self.insert(conn, folder, Some(entry), kind, now).await?;
+        self.send = Some((n, id));
+        Ok(n)
+    }
+
+    async fn insert(
+        &self,
+        conn: &mut SqliteConnection,
+        folder: &str,
+        part_of: Option<i64>,
+        kind: ChangeKind,
+        now: i64,
+    ) -> Result<(i64, String), sqlx::Error> {
         let id = db::new_id();
         let n: i64 = sqlx::query_scalar(
-            "INSERT INTO changes (id, folder, kind, device, name, login, via, at_ms, target_ms)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n",
+            "INSERT INTO changes
+             (id, folder, part_of, kind, device, name, login, via, at_ms, target_ms)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n",
         )
         .bind(&id)
         .bind(folder)
+        .bind(part_of)
         .bind(kind_text(kind))
         .bind(&self.device)
         .bind(&self.by.device)
@@ -153,9 +187,71 @@ impl Log {
         .bind(self.target_ms)
         .fetch_one(conn)
         .await?;
-        self.at = Some((n, id));
-        Ok(n)
+        Ok((n, id))
     }
+
+    /// Ends a send: what it did is kept by itself only when that is large. One which did not get
+    /// here (the server was stopped) stays, and counts as what it had done.
+    pub(crate) async fn finish(&mut self, conn: &mut SqliteConnection) -> Result<(), sqlx::Error> {
+        let Some((n, id)) = self.send.take() else {
+            return Ok(());
+        };
+        let mut tx = db::write(conn).await?;
+        let summary = history::summary(&items(&mut tx, n).await?);
+        if summary.large {
+            sqlx::query("UPDATE changes SET summary = ?, large = 1 WHERE n = ? AND id = ?")
+                .bind(to_json(&summary)?)
+                .bind(n)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query(
+                "DELETE FROM change_items
+                 WHERE change_n = (SELECT n FROM changes WHERE n = ? AND id = ?)",
+            )
+            .bind(n)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query("DELETE FROM changes WHERE n = ? AND id = ?")
+                .bind(n)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+}
+
+/// Adds a new state of a path to a row of the history.
+async fn add(
+    conn: &mut SqliteConnection,
+    n: i64,
+    was: Option<Entry>,
+    became: &Entry,
+) -> Result<(), sqlx::Error> {
+    let old: Option<String> =
+        sqlx::query_scalar("SELECT item FROM change_items WHERE change_n = ? AND path = ?")
+            .bind(n)
+            .bind(&became.path)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let item = match old {
+        Some(old) => {
+            let mut item: Item = from_json(&old)?;
+            item.then(became.clone());
+            item
+        }
+        None => Item::new(was.filter(Entry::is_live), became.clone()),
+    };
+    sqlx::query("INSERT OR REPLACE INTO change_items (change_n, path, item) VALUES (?, ?, ?)")
+        .bind(n)
+        .bind(&became.path)
+        .bind(to_json(&item)?)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// Marks an entry as added to. False: it is not there.
@@ -201,9 +297,11 @@ fn from_json<T: DeserializeOwned>(text: &str) -> Result<T, sqlx::Error> {
     serde_json::from_str(text).map_err(|e| sqlx::Error::Decode(Box::new(e)))
 }
 
-/// An entry of the history as it is stored.
+/// An entry of the history, or a send kept by itself, as it is stored.
 pub(crate) struct Record {
     pub n: i64,
+    /// For a send: the row of the entry which holds it.
+    pub part_of: Option<i64>,
     pub id: String,
     pub kind: ChangeKind,
     author: Author,
@@ -218,6 +316,7 @@ impl Record {
         let summary: Option<String> = row.try_get("summary")?;
         Ok(Self {
             n: row.try_get("n")?,
+            part_of: row.try_get("part_of")?,
             id: row.try_get("id")?,
             kind: kind_of(&row.try_get::<String, _>("kind")?),
             author: Author {
@@ -299,13 +398,15 @@ pub(crate) async fn page(
 ) -> Result<(Vec<Change>, bool), sqlx::Error> {
     let mut found = Vec::new();
     loop {
-        let rows =
-            sqlx::query("SELECT * FROM changes WHERE folder = ? AND n < ? ORDER BY n DESC LIMIT ?")
-                .bind(folder)
-                .bind(before)
-                .bind(i64::try_from(size + 1).unwrap_or(i64::MAX))
-                .fetch_all(&mut *conn)
-                .await?;
+        let rows = sqlx::query(
+            "SELECT * FROM changes WHERE folder = ? AND n < ? AND part_of IS NULL
+             ORDER BY n DESC LIMIT ?",
+        )
+        .bind(folder)
+        .bind(before)
+        .bind(i64::try_from(size + 1).unwrap_or(i64::MAX))
+        .fetch_all(&mut *conn)
+        .await?;
         let read = rows.len();
         let mut records: Vec<Record> = rows.iter().map(Record::of).collect::<Result<_, _>>()?;
         summarise(conn, &mut records).await?;
@@ -320,7 +421,8 @@ pub(crate) async fn page(
     Ok((found, more))
 }
 
-/// The recent entries which are told to the devices: large, and not taken back.
+/// What is told to the devices: the recent large sends, and large entries of the share and of
+/// restores, which were not taken back.
 pub(crate) async fn large(
     conn: &mut SqliteConnection,
     folder: &str,
@@ -334,7 +436,7 @@ pub(crate) async fn large(
     .fetch_all(&mut *conn)
     .await?;
     let mut records: Vec<Record> = rows.iter().map(Record::of).collect::<Result<_, _>>()?;
-    records.retain(|r| history::told(r.kind));
+    records.retain(|r| r.part_of.is_some() || history::told(r.kind));
     summarise(conn, &mut records).await?;
     Ok(records
         .iter()
@@ -362,7 +464,7 @@ pub(crate) async fn items_after(
     let rows = sqlx::query(
         "SELECT i.path AS path, i.item AS item FROM changes c
          JOIN change_items i ON i.change_n = c.n
-         WHERE c.folder = ? AND c.n > ? ORDER BY c.n",
+         WHERE c.folder = ? AND c.n > ? AND c.part_of IS NULL ORDER BY c.n",
     )
     .bind(folder)
     .bind(n)
@@ -378,9 +480,10 @@ pub(crate) async fn items_after(
     Ok(first.into_values().collect())
 }
 
-/// The entry was taken back.
+/// The entry or the send was taken back, and with an entry the sends which it holds.
 pub(crate) async fn set_reverted(conn: &mut SqliteConnection, n: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE changes SET reverted = 1 WHERE n = ?")
+    sqlx::query("UPDATE changes SET reverted = 1 WHERE n = ? OR part_of = ?")
+        .bind(n)
         .bind(n)
         .execute(conn)
         .await?;

@@ -799,7 +799,14 @@ pub(crate) async fn commit(
         user: login,
         via: Via::Device,
     };
-    changing.log = Log::new(ChangeKind::Sync, sender.as_deref(), by);
+    // only a send of so many can lose so many
+    let lossy = request
+        .ops
+        .iter()
+        .filter(|op| matches!(op, Op::Put { .. } | Op::Delete { .. }))
+        .count() as u64;
+    changing.log = Log::new(ChangeKind::Sync, sender.as_deref(), by)
+        .keeping_send(lossy >= rules::LARGE_CHANGE);
     let before = db::head(&mut conn, id).await?;
     let mut results = Vec::with_capacity(request.ops.len());
     let mut conflicted = false;
@@ -822,6 +829,10 @@ pub(crate) async fn commit(
                 }
             },
         }
+    }
+    // also after a failure: what was done counts
+    if let Err(e) = changing.log.finish(&mut conn).await {
+        tracing::warn!("sync: the record of a send could not be closed: {e}");
     }
     let head = db::head(&mut conn, id).await?;
     drop(conn);
@@ -936,6 +947,10 @@ pub(crate) async fn revert(
     let entry = history::record(&mut conn, id, change)
         .await?
         .ok_or_else(error::not_found)?;
+    // a send is only taken back
+    if entry.part_of.is_some() && request.mode != RevertMode::Undo {
+        return Err(error::not_found());
+    }
     let items = match request.mode {
         RevertMode::Point => history::items_after(&mut conn, id, entry.n).await?,
         RevertMode::Undo | RevertMode::File => history::items(&mut conn, entry.n).await?,

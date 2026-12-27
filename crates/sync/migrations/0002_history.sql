@@ -4,14 +4,16 @@
 -- The id of the device which sent the state: it has it, the others may not. NULL: none does.
 ALTER TABLE entries ADD COLUMN maker TEXT;
 
--- One row for each entry of a folder's history (`pinohub_sync_protocol::history`). `device`: the
--- id of the device, empty for the share. `at_ms`: when it was last added to. `summary`: what the
--- list says, as JSON, and `large`: whether the devices are told; NULL until made again after the
--- last change.
+-- One row for each entry of a folder's history (`pinohub_sync_protocol::history`), and one for
+-- each large send of a device, which is told and taken back by itself. `part_of`: for a send, the
+-- row of the entry which holds it; NULL: an entry. `device`: the id of the device, empty for the
+-- share. `at_ms`: when it was last added to. `summary`: what the list says, as JSON, and `large`:
+-- whether it is large; NULL until made again after the last change.
 CREATE TABLE changes (
     n INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL,
     folder TEXT NOT NULL,
+    part_of INTEGER,
     kind TEXT NOT NULL,
     device TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -27,7 +29,7 @@ CREATE UNIQUE INDEX changes_id ON changes (id);
 CREATE INDEX changes_folder ON changes (folder, n);
 CREATE INDEX changes_recent ON changes (folder, at_ms);
 
--- What an entry did to one path: its state before the first change of the entry and after the
+-- What an entry or a send did to one path: its state before the first change of it and after the
 -- last, as JSON.
 CREATE TABLE change_items (
     change_n INTEGER NOT NULL,
