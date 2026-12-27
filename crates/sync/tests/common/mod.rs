@@ -4,7 +4,9 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Cursor;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +15,7 @@ use pinohub_sync_protocol::api::{
     ChangesQuery, CommitRequest, CreateFolder, NewContent, Op, OpResult, PendingAction,
     PendingRequest,
 };
-use pinohub_sync_protocol::{Entry, FolderSettings, FolderState, hash};
+use pinohub_sync_protocol::{Entry, FolderSettings, FolderState, hash, path as names};
 use sync_server::testing::{DevSync, Options};
 
 pub const LAPTOP: &str = "laptop-device-0001";
@@ -21,6 +23,32 @@ pub const DESK: &str = "desk-device-000001";
 
 pub fn start() -> DevSync {
     DevSync::start(Options::default())
+}
+
+/// Writes a file of the share as over SMB.
+pub fn smb_write(root: &Path, path: &str, content: &[u8]) {
+    // what is in the way is removed first
+    for dir in names::ancestors(path) {
+        let dir = root.join(dir);
+        if dir.is_file() {
+            fs::remove_file(dir).expect("remove the file in the way");
+        }
+    }
+    let file = root.join(path);
+    if file.is_dir() {
+        fs::remove_dir_all(&file).expect("remove the folder in the way");
+    }
+    fs::create_dir_all(file.parent().expect("parent")).expect("folders");
+    fs::write(file, content).expect("write");
+}
+
+pub fn smb_delete(root: &Path, path: &str) {
+    let target = root.join(path);
+    let _ = if target.is_dir() {
+        fs::remove_dir_all(target)
+    } else {
+        fs::remove_file(target)
+    };
 }
 
 pub fn client() -> reqwest::blocking::Client {

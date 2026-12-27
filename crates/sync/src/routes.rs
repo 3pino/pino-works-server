@@ -9,16 +9,18 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State a
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use pinohub_server::Profile;
 use pinohub_sync_protocol::api::{
-    ChangesQuery, ChangesResponse, CommitRequest, CommitResponse, ConflictList, CreateFolder,
-    DEVICE_HEADER, FolderList, MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PROTOCOL_HEADER,
-    PROTOCOL_VERSION, PendingRequest, ResolveRequest, RestoreRequest, UpdateFolder, VersionList,
-    code,
+    ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest, CommitResponse,
+    ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList, MAX_COMMIT_BYTES,
+    MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION, PendingRequest,
+    ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries, UpdateFolder,
+    VersionList, code,
 };
+use pinohub_sync_protocol::history;
 use pinohub_sync_protocol::{Author, Entry, FolderInfo, ShareSummary, Via, hash, path as names};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -30,7 +32,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
 use crate::share::Held;
-use crate::{State, blocking, commit, db, error, folders, objects, scan};
+use crate::{State, blocking, commit, db, devices, error, folders, history as past, objects, scan};
 
 type Shared = AxumState<Arc<State>>;
 type User = CurrentUser<Profile>;
@@ -40,6 +42,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
     let origins = AllowedOrigins::none().with_mode(state.config.origin_check);
     Router::new()
         .route("/share", get(share_summary))
+        .route("/share/entries", get(share_entries))
         .route("/folders", get(list).post(create))
         .route("/folders/{id}", patch(update).delete(remove))
         .route("/folders/{id}/changes", get(changes))
@@ -55,6 +58,10 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/folders/{id}/versions", get(versions))
         .route("/folders/{id}/restore", post(restore))
         .route("/folders/{id}/pending", post(pending))
+        .route("/folders/{id}/history", get(history_list))
+        .route("/folders/{id}/history/{change}", get(change))
+        .route("/folders/{id}/history/{change}/revert", post(revert))
+        .route("/folders/{id}/devices/me", put(report).delete(leave))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_BYTES))
         .layer(middleware::from_fn(protocol))
         .layer(middleware::from_fn_with_state(
@@ -154,7 +161,10 @@ async fn list(AxumState(state): Shared) -> AppResult<Json<FolderList>> {
     for folder in db::folders(&mut conn).await? {
         found.push(folders::info(&state, &mut conn, &folder).await?);
     }
-    Ok(Json(FolderList { folders: found }))
+    Ok(Json(FolderList {
+        folders: found,
+        removed: db::removed_folders(&mut conn).await?,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -473,5 +483,128 @@ async fn pending(
     Sent(request): Sent<PendingRequest>,
 ) -> AppResult<StatusCode> {
     detached(async move { scan::answer(&state, &id, request).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn share_entries(
+    AxumState(state): Shared,
+    Query(query): Query<ShareQuery>,
+) -> AppResult<Json<ShareEntries>> {
+    let entries = folders::entries(&state, &query.path).await?;
+    Ok(Json(ShareEntries { entries }))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    /// `next` of the page before.
+    before: Option<String>,
+}
+
+async fn history_list(
+    AxumState(state): Shared,
+    Path(id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> AppResult<Json<ChangeList>> {
+    let _held = usable(&state, &id).await?;
+    let mut conn = state.pool.acquire().await?;
+    let before = match &query.before {
+        Some(before) => past::row_of(&mut conn, &id, before)
+            .await?
+            .ok_or_else(error::not_found)?,
+        None => i64::MAX,
+    };
+    let size = state.config.history_page.max(1);
+    let (changes, more) = past::page(&mut conn, &id, before, size).await?;
+    let next = changes.last().filter(|_| more).map(|c| c.id.clone());
+    Ok(Json(ChangeList { changes, next }))
+}
+
+#[derive(Deserialize)]
+struct FilesQuery {
+    /// `next` of the page before.
+    after: Option<String>,
+}
+
+async fn change(
+    AxumState(state): Shared,
+    Path((id, change)): Path<(String, String)>,
+    Query(query): Query<FilesQuery>,
+) -> AppResult<Json<ChangeDetail>> {
+    let _held = usable(&state, &id).await?;
+    let mut conn = state.pool.acquire().await?;
+    let record = past::record(&mut conn, &id, &change)
+        .await?
+        .ok_or_else(error::not_found)?;
+    let change = record.change().ok_or_else(error::not_found)?;
+    let mut files = history::files(&past::items(&mut conn, record.n).await?);
+    if let Some(after) = &query.after {
+        files.retain(|f| f.path > *after);
+    }
+    let size = state.config.files_page.max(1);
+    let more = files.len() > size;
+    files.truncate(size);
+    let next = files.last().filter(|_| more).map(|f| f.path.clone());
+    Ok(Json(ChangeDetail {
+        change,
+        files,
+        next,
+    }))
+}
+
+async fn revert(
+    AxumState(state): Shared,
+    Path((id, change)): Path<(String, String)>,
+    CurrentUser(user): User,
+    headers: HeaderMap,
+    Sent(request): Sent<RevertRequest>,
+) -> AppResult<Json<RevertResponse>> {
+    let by = author(&state, user.login_name, &headers).await?;
+    let sender = device(&headers);
+    detached(async move {
+        let result = commit::revert(&state, &id, &change, request, by, sender).await;
+        state.after_change(&id).await;
+        result
+    })
+    .await
+    .map(Json)
+}
+
+/// The sending device, for what is about itself.
+fn own_device(headers: &HeaderMap) -> AppResult<String> {
+    device(headers)
+        .filter(|d| (1..=64).contains(&d.len()))
+        .ok_or_else(|| error::bad_request("デバイスの指定がありません"))
+}
+
+async fn report(
+    AxumState(state): Shared,
+    Path(id): Path<String>,
+    CurrentUser(user): User,
+    headers: HeaderMap,
+    Sent(mut request): Sent<DeviceReport>,
+) -> AppResult<StatusCode> {
+    let device = own_device(&headers)?;
+    let _held = usable(&state, &id).await?;
+    // the name in pinohub's list of devices, when it is there
+    let listed = author(&state, user.login_name.clone(), &headers)
+        .await?
+        .device;
+    if !listed.is_empty() {
+        request.name = listed;
+    }
+    let mut conn = state.pool.acquire().await?;
+    devices::report(&mut conn, &id, &device, &user.login_name, &request).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn leave(
+    AxumState(state): Shared,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> AppResult<StatusCode> {
+    let device = own_device(&headers)?;
+    let _held = usable(&state, &id).await?;
+    let mut conn = state.pool.acquire().await?;
+    devices::leave(&mut conn, &id, &device).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -1,8 +1,9 @@
 //! Reading the share: what was written there over SMB or by other programs goes into the index.
 //!
 //! A deletion is recorded only when the file is surely not there. A file which is being written is
-//! left for later. A large change waits for a person, as on a device; undoing it is
-//! [`crate::undo`]. What is added while it waits is not part of it ([`FirstSeen`]).
+//! left for later. A change which leaves the folder without a file waits for a person, as on a
+//! device; undoing it is [`crate::undo`]. What is added while it waits is not part of it
+//! ([`FirstSeen`]). Every other change is recorded as it is read; the history takes it back.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -14,13 +15,14 @@ use std::time::{Duration, Instant};
 use pinohub_sync_protocol::api::{PendingAction, PendingRequest};
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::path as names;
-use pinohub_sync_protocol::{Content, EntryKind, MassCounts, hash, rules};
+use pinohub_sync_protocol::{Content, EntryKind, FolderSettings, MassCounts, hash, rules};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::aside::share_author;
 use crate::commit::Changing;
 use crate::db::{self, Folder, Indexed};
+use crate::history::Log;
 use crate::share::{self, Disk, Stat};
 use crate::{State, Waiting, blocking, error, lock, objects, undo};
 
@@ -37,30 +39,30 @@ fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
     }
 }
 
-/// The numbers of a change, and whether it is large. `deleted`, `added`: the contents; a deletion
-/// and an addition of the same content are a move. The new files are counted by the caller.
+/// The numbers of a change, and whether it waits for a person: it leaves the folder without a
+/// file. `deleted`, `added`: the contents; a deletion and an addition of the same content are a
+/// move. The new files are counted by the caller.
 fn count(deleted: Vec<&str>, added: Vec<&str>, changed: u64, total: u64) -> (MassCounts, bool) {
-    let empties = !deleted.is_empty() && total + added.len() as u64 <= deleted.len() as u64;
-    let moved = rules::moved(deleted.iter().copied(), added);
+    let empties = rules::empties(total, added.len() as u64, deleted.len() as u64);
+    let moves = rules::moves(deleted.iter().copied(), added);
     let counts = MassCounts {
-        deleted: moved.iter().filter(|m| !**m).count() as u64,
+        deleted: moves.iter().filter(|m| m.is_none()).count() as u64,
         changed,
         total,
         added: 0,
     };
-    let large = rules::is_mass_change(&counts, empties);
-    (counts, large)
+    (counts, empties)
 }
 
-/// The numbers of a change, if it is large.
+/// The numbers of a change, if it waits for a person.
 pub(crate) fn mass(
     deleted: Vec<&str>,
     added: Vec<&str>,
     changed: u64,
     total: u64,
 ) -> Option<MassCounts> {
-    let (counts, large) = count(deleted, added, changed, total);
-    large.then_some(counts)
+    let (counts, waits) = count(deleted, added, changed, total);
+    waits.then_some(counts)
 }
 
 /// One difference between the share and the index.
@@ -87,8 +89,8 @@ enum Change {
     },
 }
 
-/// What a large change of the share added and deleted when it was first seen. What is added later
-/// is not part of it: it is neither counted nor undone.
+/// What a waiting change of the share added and deleted when it was first seen. What is added
+/// later is not part of it: it is neither counted nor undone.
 #[derive(Debug, Default)]
 pub(crate) struct FirstSeen {
     /// The new files, with their hash, and the new folders (None).
@@ -152,8 +154,6 @@ struct Reading {
     arriving: HashMap<String, Instant>,
     /// Deletions are left out for a new file which is not ready.
     held: bool,
-    /// The files of the index which are not as it says and are still being written.
-    unsettled: u64,
     /// Some file is not among the changes because no copy of it could be kept.
     skipped: Option<Skipped>,
     /// The files in the index before.
@@ -205,7 +205,7 @@ impl Reading {
         tally
     }
 
-    /// What a large change which is seen now holds.
+    /// What a waiting change which is seen now holds.
     fn first_seen(&self) -> FirstSeen {
         let mut first = FirstSeen::default();
         for change in &self.changes {
@@ -230,19 +230,8 @@ impl Reading {
         first
     }
 
-    /// Whether the change is large once what is still being written is counted with it: then no
-    /// part of it is recorded.
-    fn going_on(&self, first: Option<&FirstSeen>) -> bool {
-        if self.unsettled == 0 {
-            return false;
-        }
-        let tally = self.tally(first);
-        let changed = tally.changed + self.unsettled;
-        count(tally.deleted, tally.added, changed, self.total).1
-    }
-
-    /// The large change which this is, if it is one. `undoing`: an undo of one did not finish,
-    /// and whatever differs still waits.
+    /// The change which waits for a person, if this is one. `undoing`: an undo of one did not
+    /// finish, and whatever differs still waits.
     fn waiting(&self, undoing: bool, first: Option<&FirstSeen>) -> Option<Waiting> {
         let Tally {
             deleted,
@@ -251,8 +240,8 @@ impl Reading {
             mut lines,
         } = self.tally(first);
         let new_files = added.len() as u64;
-        let (mut counts, large) = count(deleted, added, changed, self.total);
-        if !large && !(undoing && !lines.is_empty()) {
+        let (mut counts, waits) = count(deleted, added, changed, self.total);
+        if !waits && !(undoing && !lines.is_empty()) {
             return None;
         }
         counts.added = new_files;
@@ -360,7 +349,7 @@ const ARRIVING_SETTLES: i64 = 6;
 
 /// The files of a folder of the share which would be synchronised, and their bytes.
 pub(crate) fn count_files(root: &Path) -> io::Result<(u64, u64)> {
-    let excludes = Excludes::new::<&str>(&[]).map_err(io::Error::other)?;
+    let excludes = Excludes::of(&FolderSettings::default()).map_err(io::Error::other)?;
     let found = walk(root, &excludes, &BTreeMap::new())?;
     let bytes = found.files.values().map(|stat| stat.size).sum();
     Ok((found.files.len() as u64, bytes))
@@ -401,9 +390,11 @@ fn compare(input: Input) -> io::Result<Reading> {
         }
     }
     let now = db::now_ms();
+    // only what the folder synchronises: a file which it leaves out stays in the index, and would
+    // keep an emptied share from looking empty
     let total = index
-        .values()
-        .filter(|i| i.entry.kind == EntryKind::File)
+        .iter()
+        .filter(|(path, i)| i.entry.kind == EntryKind::File && !excludes.is_excluded(path, false))
         .count() as u64;
 
     let mut changes = Vec::new();
@@ -461,7 +452,6 @@ fn compare(input: Input) -> io::Result<Reading> {
 
     let mut files = Vec::new();
     let mut busy = false;
-    let mut unsettled = 0;
     let mut skipped = None;
     // a new file which is not ready may be the other half of a move
     let mut hold = false;
@@ -483,11 +473,8 @@ fn compare(input: Input) -> io::Result<Reading> {
             && (now.saturating_sub(looks.changed_ms) < settle_ms || open.contains(path))
         {
             busy = true;
-            match known {
-                Some(known) => {
-                    unsettled += u64::from(known.disk.as_deref() != Some(looks.signature.as_str()));
-                }
-                None => hold |= written(path),
+            if known.is_none() {
+                hold |= written(path);
             }
             continue;
         }
@@ -528,9 +515,8 @@ fn compare(input: Input) -> io::Result<Reading> {
             }
             Ok(None) => {
                 busy = true;
-                match known {
-                    Some(_) => unsettled += 1,
-                    None => hold |= written(path),
+                if known.is_none() {
+                    hold |= written(path);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => busy = true,
@@ -572,7 +558,6 @@ fn compare(input: Input) -> io::Result<Reading> {
         busy,
         arriving,
         held: hold,
-        unsettled,
         skipped,
         total,
     })
@@ -591,7 +576,7 @@ async fn read(
     let Some(root) = held.folder(&folder.path) else {
         return Ok(None);
     };
-    let excludes = Excludes::new(&folder.settings.excludes)
+    let excludes = Excludes::of(&folder.settings)
         .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
     let input = Input {
         root,
@@ -655,7 +640,7 @@ async fn record_changes(
     changes: &[&Change],
     reading: &Reading,
 ) -> AppResult<bool> {
-    let by = share_author();
+    let mut log = Log::share();
     let mut recorded = false;
     let mut tx = db::write(conn).await?;
     for &change in changes {
@@ -665,7 +650,8 @@ async fn record_changes(
                     .await?
                     .is_some_and(|i| i.entry.is_live());
                 if live {
-                    db::record(&mut tx, folder, path, EntryKind::Deleted, None, &by, None).await?;
+                    let kind = EntryKind::Deleted;
+                    db::record(&mut tx, folder, path, kind, None, &mut log, None).await?;
                     recorded = true;
                 }
             }
@@ -673,8 +659,9 @@ async fn record_changes(
                 let there = db::entry(&mut tx, folder, path)
                     .await?
                     .is_some_and(|i| i.entry.kind == EntryKind::Dir);
-                if !there && db::make_parents(&mut tx, folder, path, &by).await? {
-                    db::record(&mut tx, folder, path, EntryKind::Dir, None, &by, None).await?;
+                if !there && db::make_parents(&mut tx, folder, path, &mut log).await? {
+                    let kind = EntryKind::Dir;
+                    db::record(&mut tx, folder, path, kind, None, &mut log, None).await?;
                     recorded = true;
                 }
             }
@@ -687,14 +674,14 @@ async fn record_changes(
                 let is_dir = db::entry(&mut tx, folder, path)
                     .await?
                     .is_some_and(|i| i.entry.kind == EntryKind::Dir);
-                if !is_dir && db::make_parents(&mut tx, folder, path, &by).await? {
+                if !is_dir && db::make_parents(&mut tx, folder, path, &mut log).await? {
                     db::record(
                         &mut tx,
                         folder,
                         path,
                         EntryKind::File,
                         Some(content),
-                        &by,
+                        &mut log,
                         Some((stat, reading.at_ms)),
                     )
                     .await?;
@@ -768,7 +755,7 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
                 deleted = waiting.counts.deleted,
                 changed = waiting.counts.changed,
                 added = waiting.counts.added,
-                "sync: a large change on the share waits for a person"
+                "sync: a change on the share which empties a folder waits for a person"
             );
         }
         if new || taken {
@@ -776,9 +763,8 @@ pub(crate) async fn reconcile_locked(state: &State, id: &str) -> AppResult<Recon
         }
         return Ok(after);
     }
-    // Held back until it can be judged as a whole. So is the waiting change while deletions are
-    // left out of the reading.
-    if undoing || reading.going_on(first.as_ref()) || (first.is_some() && reading.held) {
+    // The waiting change is held back while deletions are left out of the reading.
+    if undoing || (first.is_some() && reading.held) {
         drop(conn);
         if taken {
             state.notify(id, None).await;
@@ -812,6 +798,8 @@ async fn begin_undo(
     let by = share_author();
     // path -> what the file there holds
     let mut paths: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    // what is taken away again is not part of the history
+    let mut unlisted = Log::unlisted();
     let mut tx = db::write(conn).await?;
     for change in &reading.changes {
         if first.is_some_and(|f| f.later(change)) {
@@ -834,7 +822,8 @@ async fn begin_undo(
                     .await?
                     .is_some_and(|i| i.entry.is_live());
                 if replaces.is_none() && !live {
-                    db::record(&mut tx, folder, path, EntryKind::Deleted, None, &by, None).await?;
+                    let kind = EntryKind::Deleted;
+                    db::record(&mut tx, folder, path, kind, None, &mut unlisted, None).await?;
                 }
                 paths.insert(path, Some(&content.hash));
             }
@@ -862,9 +851,9 @@ pub(crate) async fn answer(state: &State, id: &str, request: PendingRequest) -> 
     let waiting = reading.waiting(undoing, first.as_ref());
     let shown = waiting.as_ref().is_some_and(|w| w.token == request.token);
     // A file which is written all the time does not stop the answer: it is judged by itself,
-    // later. A large change which is still going on does.
+    // later.
     let partly = first.is_some() && reading.held;
-    if reading.going_on(first.as_ref()) || partly || !shown {
+    if partly || !shown {
         // what waits now is shown the next time the folder is asked for
         match waiting {
             Some(waiting) => lock(&state.waiting).insert(id.to_owned(), waiting),

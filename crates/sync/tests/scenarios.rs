@@ -1,24 +1,21 @@
 //! The scenarios of pinohub's sync engine (`pinohub_sync_core::testing`), against this server.
 
+mod common;
+
 use std::any::Any;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use common::{client, smb_delete, smb_write};
 use pinohub_sync_core::testing::TestServer;
 use pinohub_sync_core::{HttpRemote, Remote};
-use pinohub_sync_protocol::path as names;
 use sync_server::testing::{DevSync, Options};
 
 struct Real(DevSync);
 
 impl TestServer for Real {
     fn remote(&self, device: &str) -> Arc<dyn Remote> {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("client");
-        Arc::new(HttpRemote::new(&self.0.url(), device, client))
+        Arc::new(HttpRemote::new(&self.0.url(), device, client()))
     }
 
     fn url(&self) -> String {
@@ -31,20 +28,7 @@ impl TestServer for Real {
     }
 
     fn share_write_unnoticed(&self, folder: &str, path: &str, content: &[u8]) {
-        let root = self.0.folder(folder);
-        // over SMB, what is in the way is removed first
-        for dir in names::ancestors(path) {
-            let dir = root.join(dir);
-            if dir.is_file() {
-                fs::remove_file(dir).expect("remove the file in the way");
-            }
-        }
-        let file = root.join(path);
-        if file.is_dir() {
-            fs::remove_dir_all(&file).expect("remove the folder in the way");
-        }
-        fs::create_dir_all(file.parent().expect("parent")).expect("folders");
-        fs::write(file, content).expect("write");
+        smb_write(&self.0.folder(folder), path, content);
     }
 
     fn share_notice(&self, folder: &str) {
@@ -52,13 +36,16 @@ impl TestServer for Real {
     }
 
     fn share_delete(&self, folder: &str, path: &str) {
-        let target = self.0.folder(folder).join(path);
-        let _ = if target.is_dir() {
-            fs::remove_dir_all(target)
-        } else {
-            fs::remove_file(target)
-        };
+        self.share_delete_unnoticed(folder, path);
         self.0.reconcile(folder);
+    }
+
+    fn share_delete_unnoticed(&self, folder: &str, path: &str) {
+        smb_delete(&self.0.folder(folder), path);
+    }
+
+    fn age_history(&self, folder: &str, by_ms: i64) {
+        self.0.age_history(folder, by_ms);
     }
 
     fn snapshot(&self) -> Box<dyn Any> {
@@ -80,6 +67,8 @@ fn server() -> Arc<dyn TestServer> {
     Arc::new(Real(DevSync::start(Options {
         changes_page: 7,
         versions_page: 7,
+        history_page: 5,
+        files_page: 7,
         ..Options::default()
     })))
 }

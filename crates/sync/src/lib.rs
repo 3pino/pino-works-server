@@ -11,8 +11,10 @@
 mod aside;
 mod commit;
 mod db;
+mod devices;
 mod error;
 mod folders;
+mod history;
 mod objects;
 mod routes;
 mod scan;
@@ -48,6 +50,10 @@ pub const SETTLE: Duration = Duration::from_secs(5);
 pub const CHANGES_PAGE: usize = 5_000;
 /// The most versions of one page of a path's history.
 pub const VERSIONS_PAGE: usize = 100;
+/// The most entries of one page of a folder's history.
+pub const HISTORY_PAGE: usize = 50;
+/// The most files of one page of an entry of the history.
+pub const FILES_PAGE: usize = 500;
 /// How long after a change the file it took off the share is looked at.
 const ASIDE_AGE: Duration = Duration::from_secs(10 * 60);
 /// A device which has not asked for a folder's changes for this long is no longer told.
@@ -66,6 +72,8 @@ pub struct Config {
     pub watch: bool,
     pub changes_page: usize,
     pub versions_page: usize,
+    pub history_page: usize,
+    pub files_page: usize,
     pub origin_check: OriginCheckMode,
 }
 
@@ -79,12 +87,14 @@ impl Config {
             watch: true,
             changes_page: CHANGES_PAGE,
             versions_page: VERSIONS_PAGE,
+            history_page: HISTORY_PAGE,
+            files_page: FILES_PAGE,
             origin_check: OriginCheckMode::Enforce,
         }
     }
 }
 
-/// A large change of the share which waits for a person.
+/// A change of the share which waits for a person.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Waiting {
     pub counts: MassCounts,
@@ -102,7 +112,7 @@ pub(crate) struct State {
     pub registry: tokio::sync::Mutex<()>,
     /// Folder id -> the new files of its share which are being written, and since when.
     pub arriving: Mutex<HashMap<String, HashMap<String, Instant>>>,
-    /// Folder id -> the large change of its share which waits.
+    /// Folder id -> the change of its share which waits.
     pub waiting: Mutex<HashMap<String, Waiting>>,
     /// Folders whose share is not read yet since the start.
     unread: Mutex<HashSet<String>>,

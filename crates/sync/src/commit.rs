@@ -1,10 +1,11 @@
-//! The changes which devices ask for: a commit, the choice of a conflict, the restore of a version.
+//! The changes which devices ask for: a commit, the choice of a conflict, the restore of a version,
+//! the taking back of an entry of the history.
 //!
 //! The share is changed first and the index after it, one path at a time. A file is replaced or
 //! removed only when it holds what the index says (or what is being written anyway): anything else
 //! is a write to the share which is not read yet, and the operation is answered as `stale`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,18 +13,20 @@ use std::path::{Path, PathBuf};
 use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{
     Choice, CommitRequest, CommitResponse, NewContent, Op, OpResult, ResolveRequest,
-    RestoreRequest, code,
+    RestoreRequest, RevertMode, RevertRequest, RevertResponse, code,
 };
 use pinohub_sync_protocol::exclude::Excludes;
+use pinohub_sync_protocol::history::{self as past, Step};
 use pinohub_sync_protocol::path as names;
 use pinohub_sync_protocol::rules::{self, Current, DeleteDecision, MkdirDecision, PutDecision};
 use pinohub_sync_protocol::{
-    Author, Conflict, Content, Entry, EntryKind, Failure, MassCounts, Via,
+    Author, ChangeKind, Conflict, Content, Entry, EntryKind, Failure, MassCounts, Via,
 };
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder, Indexed};
+use crate::history::{self, Log};
 use crate::share::{self, Disk, Held, Place, Placed, Removal, Taken};
 use crate::{State, blocking, error, objects, scan};
 
@@ -44,6 +47,8 @@ pub(crate) struct Changing<'a> {
     pub folder: Folder,
     pub excludes: Excludes,
     pub held: Held,
+    /// Who records what is changed, and in which entry of the history.
+    pub log: Log,
     /// Folder of the share -> its names by their form without case, as first read.
     names: HashMap<String, HashMap<String, String>>,
     /// None: the caller holds the folder's lock.
@@ -74,13 +79,14 @@ impl<'a> Changing<'a> {
         if held.folder(&folder.path).is_none() {
             return Err(error::folder_missing());
         }
-        let excludes = Excludes::new(&folder.settings.excludes)
+        let excludes = Excludes::of(&folder.settings)
             .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
         Ok(Self {
             state,
             folder,
             excludes,
             held,
+            log: Log::unlisted(),
             names: HashMap::new(),
             _lock: None,
         })
@@ -217,7 +223,6 @@ impl<'a> Changing<'a> {
         conn: &mut SqliteConnection,
         path: &str,
         content: &Content,
-        by: &Author,
     ) -> AppResult<Written> {
         let row = db::entry(conn, &self.folder.id, path).await?;
         let live = row.as_ref().filter(|i| i.entry.is_live());
@@ -246,14 +251,14 @@ impl<'a> Changing<'a> {
             Placed::Unusable => return Ok(Written::Unusable),
         };
         let mut tx = db::write(conn).await?;
-        db::make_parents(&mut tx, &self.folder.id, path, by).await?;
+        db::make_parents(&mut tx, &self.folder.id, path, &mut self.log).await?;
         let entry = db::record(
             &mut tx,
             &self.folder.id,
             path,
             EntryKind::File,
             Some(content),
-            by,
+            &mut self.log,
             Some((&stat, db::now_ms())),
         )
         .await?;
@@ -327,7 +332,6 @@ impl<'a> Changing<'a> {
     async fn put(
         &mut self,
         conn: &mut SqliteConnection,
-        by: &Author,
         path: &str,
         new: &NewContent,
         base: Option<&str>,
@@ -341,24 +345,23 @@ impl<'a> Changing<'a> {
             .await?;
         Ok(match (decision, live) {
             (PutDecision::Unchanged, Some(entry)) => OpResult::Applied { entry },
-            (PutDecision::Write, replaced) => {
-                match self.write_file(conn, path, &content, by).await? {
-                    Written::Done(entry) => {
-                        if let Some(old) = replaced
-                            .as_ref()
-                            .filter(|e| base != Some(e.version.as_str()))
-                        {
-                            db::mark_lost(conn, &self.folder.id, path, &old.version).await?;
-                        }
-                        OpResult::Applied { entry }
+            (PutDecision::Write, replaced) => match self.write_file(conn, path, &content).await? {
+                Written::Done(entry) => {
+                    if let Some(old) = replaced
+                        .as_ref()
+                        .filter(|e| base != Some(e.version.as_str()))
+                    {
+                        db::mark_lost(conn, &self.folder.id, path, &old.version).await?;
                     }
-                    other => self.refused(&other, replaced),
+                    OpResult::Applied { entry }
                 }
-            }
+                other => self.refused(&other, replaced),
+            },
             (PutDecision::KeepAsConflict, Some(current)) => {
                 let mut tx = db::write(conn).await?;
                 let conflict_id =
-                    db::add_conflict(&mut tx, &self.folder.id, path, &content, by).await?;
+                    db::add_conflict(&mut tx, &self.folder.id, path, &content, &self.log.by)
+                        .await?;
                 tx.commit().await?;
                 OpResult::Conflict {
                     current,
@@ -366,7 +369,7 @@ impl<'a> Changing<'a> {
                 }
             }
             (PutDecision::KeepInHistory, Some(current)) => {
-                db::keep_version(conn, &self.folder.id, path, &content, by).await?;
+                db::keep_version(conn, &self.folder.id, path, &content, &self.log.by).await?;
                 OpResult::Superseded { current }
             }
             (_, current) => OpResult::Stale { current },
@@ -401,12 +404,7 @@ impl<'a> Changing<'a> {
         ))
     }
 
-    async fn mkdir(
-        &mut self,
-        conn: &mut SqliteConnection,
-        by: &Author,
-        path: &str,
-    ) -> AppResult<OpResult> {
+    async fn mkdir(&mut self, conn: &mut SqliteConnection, path: &str) -> AppResult<OpResult> {
         let live = self.live_entry(conn, path).await?;
         match rules::decide_mkdir(live.as_ref().map(current)) {
             MkdirDecision::Unchanged => {
@@ -432,14 +430,14 @@ impl<'a> Changing<'a> {
             Disk::File | Disk::Blocked => return Ok(self.refused(&Written::Stale, live)),
         }
         let mut tx = db::write(conn).await?;
-        db::make_parents(&mut tx, &self.folder.id, path, by).await?;
+        db::make_parents(&mut tx, &self.folder.id, path, &mut self.log).await?;
         let entry = db::record(
             &mut tx,
             &self.folder.id,
             path,
             EntryKind::Dir,
             None,
-            by,
+            &mut self.log,
             None,
         )
         .await?;
@@ -453,7 +451,6 @@ impl<'a> Changing<'a> {
     async fn delete(
         &mut self,
         conn: &mut SqliteConnection,
-        by: &Author,
         path: &str,
         base: &str,
     ) -> AppResult<OpResult> {
@@ -471,7 +468,7 @@ impl<'a> Changing<'a> {
                     version: String::new(),
                     seq: 0,
                     at_ms: db::now_ms(),
-                    author: by.clone(),
+                    author: self.log.by.clone(),
                 });
                 return Ok(OpResult::Applied { entry });
             }
@@ -507,7 +504,7 @@ impl<'a> Changing<'a> {
             path,
             EntryKind::Deleted,
             None,
-            by,
+            &mut self.log,
             None,
         )
         .await?;
@@ -520,12 +517,7 @@ impl<'a> Changing<'a> {
         Ok(OpResult::Applied { entry })
     }
 
-    async fn apply(
-        &mut self,
-        conn: &mut SqliteConnection,
-        by: &Author,
-        op: &Op,
-    ) -> AppResult<OpResult> {
+    async fn apply(&mut self, conn: &mut SqliteConnection, op: &Op) -> AppResult<OpResult> {
         let path = op.path();
         if names::check_path(path).is_err() {
             return Ok(rejected(code::INVALID_PATH));
@@ -543,22 +535,20 @@ impl<'a> Changing<'a> {
             return Ok(rejected(code::NAME_TAKEN));
         }
         match op {
-            Op::Put { content, base, .. } => {
-                self.put(conn, by, path, content, base.as_deref()).await
-            }
-            Op::Mkdir { .. } => self.mkdir(conn, by, path).await,
-            Op::Delete { base, .. } => self.delete(conn, by, path, base).await,
+            Op::Put { content, base, .. } => self.put(conn, path, content, base.as_deref()).await,
+            Op::Mkdir { .. } => self.mkdir(conn, path).await,
+            Op::Delete { base, .. } => self.delete(conn, path, base).await,
             Op::Archive { content, .. } => {
                 let Some(content) = self.uploaded(content) else {
                     return Ok(OpResult::MissingContent);
                 };
-                db::keep_version(conn, &self.folder.id, path, &content, by).await?;
+                db::keep_version(conn, &self.folder.id, path, &content, &self.log.by).await?;
                 Ok(OpResult::Archived)
             }
         }
     }
 
-    /// The numbers of the change these operations make, if it is large.
+    /// The numbers of the change these operations make, if it waits for a person.
     async fn mass_change(
         &self,
         conn: &mut SqliteConnection,
@@ -566,12 +556,19 @@ impl<'a> Changing<'a> {
     ) -> AppResult<Option<MassCounts>> {
         let live = db::live(conn, &self.folder.id).await?;
         let file = |path: &str| live.get(path).filter(|i| i.entry.kind == EntryKind::File);
+        // only what the folder synchronises: what it leaves out is not sent and not deleted, so it
+        // would keep a folder which is emptied from looking empty
+        let left_out = |path: &str, dir| self.excludes.is_excluded(path, dir);
         let total = live
             .values()
-            .filter(|i| i.entry.kind == EntryKind::File)
+            .filter(|i| i.entry.kind == EntryKind::File && !left_out(&i.entry.path, false))
             .count() as u64;
         let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), 0);
         for op in ops {
+            // refused below
+            if left_out(op.path(), matches!(op, Op::Mkdir { .. })) {
+                continue;
+            }
             match (op, file(op.path())) {
                 (Op::Delete { base, .. }, Some(known)) if known.entry.version == *base => {
                     deleted.extend(known.file_hash());
@@ -604,6 +601,11 @@ impl<'a> Changing<'a> {
             Op::Put { content, .. } => sum.saturating_add(content.size),
             _ => sum,
         });
+        self.check_room(wanted)
+    }
+
+    /// Refuses when `wanted` bytes would leave too little room on the share.
+    fn check_room(&self, wanted: u64) -> AppResult<()> {
         if wanted > 0
             && self
                 .held
@@ -622,9 +624,8 @@ impl<'a> Changing<'a> {
         conn: &mut SqliteConnection,
         path: &str,
         content: &Content,
-        by: &Author,
     ) -> AppResult<Entry> {
-        match self.write_file(conn, path, content, by).await? {
+        match self.write_file(conn, path, content).await? {
             Written::Done(entry) => Ok(entry),
             Written::NameTaken => Err(error::name_taken()),
             _ => {
@@ -659,6 +660,44 @@ impl<'a> Changing<'a> {
             }
         }
         Err(error::stale())
+    }
+
+    /// One thing of the taking back of entries. False: it could not be done now.
+    async fn take_back(&mut self, conn: &mut SqliteConnection, step: Step) -> AppResult<bool> {
+        let done = match step {
+            Step::RemoveFile(current) => {
+                let live = self.live_entry(conn, &current.path).await?;
+                if live.is_none_or(|e| e.version != current.version) {
+                    return Ok(false);
+                }
+                let removed = self.delete(conn, &current.path, &current.version).await?;
+                matches!(removed, OpResult::Applied { .. })
+            }
+            // one which holds something stays
+            Step::RemoveDir(current) => {
+                if !db::has_children(conn, &self.folder.id, &current.path).await? {
+                    self.delete(conn, &current.path, &current.version).await?;
+                }
+                true
+            }
+            Step::MakeDir(path) => {
+                let taken = self.live_entry(conn, &path).await?.is_none()
+                    && db::clashes(conn, &self.folder.id, &path).await?;
+                !taken && matches!(self.mkdir(conn, &path).await?, OpResult::Applied { .. })
+            }
+            Step::Write(path, content) => {
+                match self.write_file(conn, &path, &content).await? {
+                    Written::Done(_) => true,
+                    Written::Stale => {
+                        // the share is not as the index says: read it
+                        self.state.activity.touch(&self.folder.id);
+                        false
+                    }
+                    Written::NameTaken | Written::Unusable => false,
+                }
+            }
+        };
+        Ok(done)
     }
 }
 
@@ -767,13 +806,21 @@ pub(crate) async fn commit(
         user: login,
         via: Via::Device,
     };
+    // only a send of so many can lose so many
+    let lossy = request
+        .ops
+        .iter()
+        .filter(|op| matches!(op, Op::Put { .. } | Op::Delete { .. }))
+        .count() as u64;
+    changing.log = Log::new(ChangeKind::Sync, sender.as_deref(), by)
+        .keeping_send(lossy >= rules::LARGE_CHANGE);
     let before = db::head(&mut conn, id).await?;
     let mut results = Vec::with_capacity(request.ops.len());
     let mut conflicted = false;
     let mut failed = None;
     for op in &request.ops {
         let _share = state.config.share.lock.clone().lock_owned().await;
-        match changing.apply(&mut conn, &by, op).await {
+        match changing.apply(&mut conn, op).await {
             Ok(result) => {
                 conflicted |= matches!(result, OpResult::Conflict { .. });
                 results.push(result);
@@ -789,6 +836,10 @@ pub(crate) async fn commit(
                 }
             },
         }
+    }
+    // also after a failure: what was done counts
+    if let Err(e) = changing.log.finish(&mut conn).await {
+        tracing::warn!("sync: the record of a send could not be closed: {e}");
     }
     let head = db::head(&mut conn, id).await?;
     drop(conn);
@@ -824,11 +875,12 @@ pub(crate) async fn resolve(
     if current.as_ref().map(|e| &e.version) != request.current_version.as_ref() {
         return Err(error::stale());
     }
+    changing.log = Log::new(ChangeKind::Resolve, sender.as_deref(), by);
     match request.choice {
         Choice::Current => {}
         Choice::Conflict => {
             changing
-                .must_write(&mut conn, &chosen.path, &chosen.content, &by)
+                .must_write(&mut conn, &chosen.path, &chosen.content)
                 .await?;
             if let Some(old) = &current {
                 db::mark_lost(&mut conn, id, &chosen.path, &old.version).await?;
@@ -843,7 +895,7 @@ pub(crate) async fn resolve(
             }
             let copy = changing.copy_name(&mut conn, &chosen).await?;
             changing
-                .must_write(&mut conn, &copy, &chosen.content, &by)
+                .must_write(&mut conn, &copy, &chosen.content)
                 .await?;
         }
     }
@@ -874,10 +926,102 @@ pub(crate) async fn restore(
     let content = db::version_content(&mut conn, id, &request.path, &request.version)
         .await?
         .ok_or_else(error::not_found)?;
+    changing.log = Log::new(ChangeKind::Version, sender.as_deref(), by);
     let entry = changing
-        .must_write(&mut conn, &request.path, &content, &by)
+        .must_write(&mut conn, &request.path, &content)
         .await?;
     drop((share, conn));
     state.notify(id, sender.as_deref()).await;
     Ok(entry)
+}
+
+/// Takes an entry of the history back, or one file of it, or puts the folder back to right after
+/// it. What this does is an entry of its own. After a stop half way, the same request does the
+/// rest.
+pub(crate) async fn revert(
+    state: &State,
+    id: &str,
+    change: &str,
+    request: RevertRequest,
+    by: Author,
+    sender: Option<String>,
+) -> AppResult<RevertResponse> {
+    if request.mode == RevertMode::File && request.path.is_none() {
+        return Err(error::bad_request("ファイルの指定がありません"));
+    }
+    let mut changing = Changing::open(state, id).await?;
+    let mut conn = state.pool.acquire().await?;
+    let entry = history::record(&mut conn, id, change)
+        .await?
+        .ok_or_else(error::not_found)?;
+    // a send is only taken back
+    if entry.part_of.is_some() && request.mode != RevertMode::Undo {
+        return Err(error::not_found());
+    }
+    if entry.gap_after && request.mode == RevertMode::Point {
+        return Err(error::bad_request("この時点には戻せません"));
+    }
+    let items = match request.mode {
+        RevertMode::Point => history::items_after(&mut conn, id, entry.n).await?,
+        RevertMode::Undo | RevertMode::File => history::items(&mut conn, entry.n).await?,
+    };
+    let current: BTreeMap<String, Entry> = db::live(&mut conn, id)
+        .await?
+        .into_iter()
+        .map(|(path, indexed)| (path, indexed.entry))
+        .collect();
+    let plan = past::plan(
+        request.mode,
+        request.path.as_deref(),
+        &items,
+        &current,
+        &changing.excludes,
+    );
+    let mut response = RevertResponse {
+        reverted: plan.reverted,
+        skipped: plan.skipped,
+        failed: 0,
+        removed: plan.removed,
+        later: plan.later,
+    };
+    if request.preview {
+        return Ok(response);
+    }
+    let wanted = plan.steps.iter().fold(0u64, |sum, step| match step {
+        Step::Write(_, content) => sum.saturating_add(content.size),
+        _ => sum,
+    });
+    changing.check_room(wanted)?;
+    let kind = match request.mode {
+        RevertMode::Undo => ChangeKind::Undo,
+        RevertMode::Point => ChangeKind::Point,
+        RevertMode::File => ChangeKind::File,
+    };
+    changing.log = Log::new(kind, sender.as_deref(), by).taking_back(entry.at_ms);
+    let before = db::head(&mut conn, id).await?;
+    let mut failed = None;
+    for step in plan.steps {
+        let _share = state.config.share.lock.clone().lock_owned().await;
+        match changing.take_back(&mut conn, step).await {
+            Ok(done) => response.failed += u64::from(!done),
+            Err(e) if failure(&e).is_some() => response.failed += 1,
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
+        }
+    }
+    response.reverted = response.reverted.saturating_sub(response.failed);
+    if request.mode == RevertMode::Undo && response.failed == 0 && failed.is_none() {
+        history::set_reverted(&mut conn, entry.n).await?;
+    }
+    let head = db::head(&mut conn, id).await?;
+    drop(conn);
+    if head != before {
+        state.notify(id, sender.as_deref()).await;
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(response),
+    }
 }

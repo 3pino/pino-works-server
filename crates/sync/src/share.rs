@@ -621,6 +621,8 @@ fn only_leftovers(
 
 #[cfg(test)]
 mod tests {
+    use pinohub_sync_protocol::FolderSettings;
+
     use super::*;
 
     fn content(bytes: &[u8]) -> Content {
@@ -710,7 +712,7 @@ mod tests {
     #[test]
     fn a_folder_is_removed_only_when_nothing_of_it_is_synchronised() {
         let tmp = tempfile::tempdir().unwrap();
-        let excludes = Excludes::new::<&str>(&[]).unwrap();
+        let excludes = Excludes::of(&FolderSettings::default()).unwrap();
         let none = HashSet::new();
         let remove = || remove_folder(tmp.path(), "d", &excludes, &none).unwrap();
         fs::create_dir(tmp.path().join("d")).unwrap();
