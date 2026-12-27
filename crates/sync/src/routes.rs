@@ -161,7 +161,10 @@ async fn list(AxumState(state): Shared) -> AppResult<Json<FolderList>> {
     for folder in db::folders(&mut conn).await? {
         found.push(folders::info(&state, &mut conn, &folder).await?);
     }
-    Ok(Json(FolderList { folders: found }))
+    Ok(Json(FolderList {
+        folders: found,
+        removed: db::removed_folders(&mut conn).await?,
+    }))
 }
 
 #[derive(Deserialize)]

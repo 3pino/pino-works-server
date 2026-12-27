@@ -42,6 +42,7 @@ CREATE TABLE reports (
     device TEXT NOT NULL,
     login TEXT NOT NULL,
     name TEXT NOT NULL,
+    mobile INTEGER NOT NULL,
     seq INTEGER NOT NULL,
     syncing INTEGER NOT NULL,
     paused INTEGER NOT NULL,

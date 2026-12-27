@@ -87,6 +87,14 @@ pub(crate) async fn folders(conn: &mut SqliteConnection) -> Result<Vec<Folder>, 
         .collect()
 }
 
+pub(crate) async fn removed_folders(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM folders WHERE removed_at IS NOT NULL ORDER BY id")
+        .fetch_all(conn)
+        .await
+}
+
 fn settings_json(settings: &FolderSettings) -> String {
     serde_json::to_string(settings).unwrap_or_default()
 }

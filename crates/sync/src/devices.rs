@@ -37,16 +37,18 @@ pub(crate) async fn report(
     let now = db::now_ms();
     let name: String = report.name.chars().take(100).collect();
     sqlx::query(
-        "INSERT INTO reports (folder, device, login, name, seq, syncing, paused, at_ms, synced_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO reports
+             (folder, device, login, name, mobile, seq, syncing, paused, at_ms, synced_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (folder, device) DO UPDATE SET login = excluded.login, name = excluded.name,
-             seq = excluded.seq, syncing = excluded.syncing, paused = excluded.paused,
+             mobile = excluded.mobile, seq = excluded.seq, syncing = excluded.syncing, paused = excluded.paused,
              at_ms = excluded.at_ms, synced_ms = COALESCE(excluded.synced_ms, reports.synced_ms)",
     )
     .bind(folder)
     .bind(device)
     .bind(login)
     .bind(name)
+    .bind(report.mobile)
     .bind(seq)
     .bind(report.syncing)
     .bind(report.paused)
@@ -75,6 +77,7 @@ pub(crate) async fn list(
         let pending = pending(conn, folder, &id, row.try_get("seq")?).await?;
         devices.push(Device {
             name: row.try_get("name")?,
+            mobile: row.try_get("mobile")?,
             status: rules::device_status(
                 row.try_get("paused")?,
                 row.try_get("syncing")?,
