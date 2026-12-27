@@ -4,6 +4,7 @@
 //! and what taking it back does, is in `pinohub_sync_protocol::history`.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry as Slot;
 
 use pinohub_sync_protocol::history::{self, Item, Summary};
 use pinohub_sync_protocol::{Author, Change, ChangeKind, Entry, Via};
@@ -369,10 +370,9 @@ pub(crate) async fn items_after(
     .await?;
     let mut first = BTreeMap::new();
     for row in rows {
-        let path: String = row.try_get("path")?;
-        if !first.contains_key(&path) {
+        if let Slot::Vacant(slot) = first.entry(row.try_get::<String, _>("path")?) {
             let item: Item = from_json(&row.try_get::<String, _>("item")?)?;
-            first.insert(path, item);
+            slot.insert(item);
         }
     }
     Ok(first.into_values().collect())
