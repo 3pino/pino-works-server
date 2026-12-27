@@ -1787,8 +1787,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core",
- "pinohub-sync-protocol",
+ "pinohub-sync-core 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf)",
+ "pinohub-sync-protocol 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf)",
  "reqwest",
  "semver",
  "serde",
@@ -1830,18 +1830,46 @@ dependencies = [
 [[package]]
 name = "pinohub-sync-core"
 version = "0.3.19-beta.1"
-source = "git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf#a4407665cb0b5cfea083dba7d33fd6f8309551bf"
+source = "git+https://github.com/3pino/pinohub?tag=v0.3.19-beta.1#18e7b50604a14ea4d5f6d6f9552d65f1c023b517"
 dependencies = [
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol",
+ "pinohub-sync-protocol 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?tag=v0.3.19-beta.1)",
  "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pinohub-sync-core"
+version = "0.3.19-beta.1"
+source = "git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf#a4407665cb0b5cfea083dba7d33fd6f8309551bf"
+dependencies = [
+ "jiff",
+ "libc",
+ "notify 8.2.2",
+ "pinohub-sync-protocol 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf)",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pinohub-sync-protocol"
+version = "0.3.19-beta.1"
+source = "git+https://github.com/3pino/pinohub?tag=v0.3.19-beta.1#18e7b50604a14ea4d5f6d6f9552d65f1c023b517"
+dependencies = [
+ "ignore",
+ "serde",
+ "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2804,8 +2832,9 @@ dependencies = [
  "jiff",
  "notify 9.0.1",
  "pinohub-server",
- "pinohub-sync-core",
- "pinohub-sync-protocol",
+ "pinohub-sync-core 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?tag=v0.3.19-beta.1)",
+ "pinohub-sync-core 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf)",
+ "pinohub-sync-protocol 0.3.19-beta.1 (git+https://github.com/3pino/pinohub?rev=a4407665cb0b5cfea083dba7d33fd6f8309551bf)",
  "reqwest",
  "rustix",
  "serde",
