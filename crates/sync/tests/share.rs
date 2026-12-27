@@ -7,7 +7,9 @@ use std::io::{Cursor, Write};
 use std::thread;
 use std::time::Duration;
 
-use common::{App, DESK, LAPTOP, client, confirmation, register, start, wait_for};
+use common::{
+    App, DESK, LAPTOP, client, confirmation, register, smb_delete, smb_write, start, wait_for,
+};
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
 use pinohub_sync_protocol::api::{
     Choice, CommitRequest, CreateFolder, Op, OpResult, PendingAction, PendingRequest,
@@ -172,6 +174,61 @@ fn undoing_an_emptied_share_brings_the_files_back() {
         "content 7"
     );
     assert_eq!(app.history("f07.md"), ["content 7"]);
+}
+
+/// What a program on a PC which writes over SMB can do to a folder: every file written over, or
+/// replaced by one of another name. Neither waits, both are told, and one press takes it back.
+#[test]
+fn many_files_written_over_on_the_share_are_taken_back() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    let root = server.folder(&app.folder);
+    let name = |i: u32| format!("f{i:02}.md");
+    let read = |path: String| fs::read_to_string(root.join(path)).ok();
+    for i in 0..40 {
+        smb_write(&root, &name(i), format!("content {i}").as_bytes());
+    }
+    server.reconcile(&app.folder);
+    let undo = || {
+        let folders = app.remote.folders().expect("folders");
+        let large = &folders[0].large_changes;
+        assert_eq!(large.len(), 1, "{large:?}");
+        let request = RevertRequest {
+            mode: RevertMode::Undo,
+            path: None,
+            preview: false,
+        };
+        app.remote
+            .revert_change(&app.folder, &large[0].id, &request)
+            .expect("undo")
+    };
+
+    server.age_history(&app.folder, 61_000);
+    for i in 0..40 {
+        smb_write(&root, &name(i), format!("locked {i}").as_bytes());
+    }
+    server.reconcile(&app.folder);
+    assert_eq!(app.status(), FolderState::Ok, "nothing waits");
+    let done = undo();
+    assert_eq!((done.reverted, done.skipped, done.failed), (40, 0, 0));
+    assert_eq!(read(name(7)).as_deref(), Some("content 7"));
+
+    server.age_history(&app.folder, 61_000);
+    // the folder does not become empty: the new names are there
+    for i in 0..40 {
+        smb_write(
+            &root,
+            &format!("{}.locked", name(i)),
+            format!("x {i}").as_bytes(),
+        );
+        smb_delete(&root, &name(i));
+    }
+    server.reconcile(&app.folder);
+    assert_eq!(app.status(), FolderState::Ok, "nothing waits");
+    let done = undo();
+    assert_eq!((done.skipped, done.failed), (0, 0));
+    assert_eq!(read(name(7)).as_deref(), Some("content 7"));
+    assert_eq!(read(format!("{}.locked", name(7))), None);
 }
 
 #[test]
