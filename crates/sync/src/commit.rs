@@ -556,12 +556,19 @@ impl<'a> Changing<'a> {
     ) -> AppResult<Option<MassCounts>> {
         let live = db::live(conn, &self.folder.id).await?;
         let file = |path: &str| live.get(path).filter(|i| i.entry.kind == EntryKind::File);
+        // only what the folder synchronises: what it leaves out is not sent and not deleted, so it
+        // would keep a folder which is emptied from looking empty
+        let left_out = |path: &str, dir| self.excludes.is_excluded(path, dir);
         let total = live
             .values()
-            .filter(|i| i.entry.kind == EntryKind::File)
+            .filter(|i| i.entry.kind == EntryKind::File && !left_out(&i.entry.path, false))
             .count() as u64;
         let (mut deleted, mut added, mut changed) = (Vec::new(), Vec::new(), 0);
         for op in ops {
+            // refused below
+            if left_out(op.path(), matches!(op, Op::Mkdir { .. })) {
+                continue;
+            }
             match (op, file(op.path())) {
                 (Op::Delete { base, .. }, Some(known)) if known.entry.version == *base => {
                     deleted.extend(known.file_hash());
@@ -951,6 +958,9 @@ pub(crate) async fn revert(
     if entry.part_of.is_some() && request.mode != RevertMode::Undo {
         return Err(error::not_found());
     }
+    if entry.gap_after && request.mode == RevertMode::Point {
+        return Err(error::bad_request("この時点には戻せません"));
+    }
     let items = match request.mode {
         RevertMode::Point => history::items_after(&mut conn, id, entry.n).await?,
         RevertMode::Undo | RevertMode::File => history::items(&mut conn, entry.n).await?,
@@ -960,11 +970,19 @@ pub(crate) async fn revert(
         .into_iter()
         .map(|(path, indexed)| (path, indexed.entry))
         .collect();
-    let plan = past::plan(request.mode, request.path.as_deref(), &items, &current);
+    let plan = past::plan(
+        request.mode,
+        request.path.as_deref(),
+        &items,
+        &current,
+        &changing.excludes,
+    );
     let mut response = RevertResponse {
         reverted: plan.reverted,
         skipped: plan.skipped,
         failed: 0,
+        removed: plan.removed,
+        later: plan.later,
     };
     if request.preview {
         return Ok(response);

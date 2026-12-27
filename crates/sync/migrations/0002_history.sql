@@ -4,6 +4,13 @@
 -- The id of the device which sent the state: it has it, the others may not. NULL: none does.
 ALTER TABLE entries ADD COLUMN maker TEXT;
 
+-- `history_seq`: the position up to which this server recorded the folder's changes. An older
+-- server moves `seq` and not this, so a larger `seq` tells of changes which are in no entry.
+-- `history_gap`: the row in `changes` of the newest entry which such changes follow.
+ALTER TABLE folders ADD COLUMN history_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE folders ADD COLUMN history_gap INTEGER NOT NULL DEFAULT 0;
+UPDATE folders SET history_seq = seq;
+
 -- One row for each entry of a folder's history (`pinohub_sync_protocol::history`), and one for
 -- each large send of a device, which is told and taken back by itself. `part_of`: for a send, the
 -- row of the entry which holds it; NULL: an entry. `device`: the id of the device, empty for the

@@ -216,6 +216,8 @@ impl DevSync {
                 "DROP TABLE change_items",
                 "DROP TABLE reports",
                 "ALTER TABLE entries DROP COLUMN maker",
+                "ALTER TABLE folders DROP COLUMN history_seq",
+                "ALTER TABLE folders DROP COLUMN history_gap",
                 "DELETE FROM _sqlx_migrations WHERE version = 2",
             ] {
                 sqlx::query(statement)
@@ -223,6 +225,27 @@ impl DevSync {
                     .await
                     .expect("forget the history");
             }
+        });
+    }
+
+    /// Moves a folder's position without a history, as a change made while an older server ran
+    /// does.
+    pub fn change_without_history(&self, folder: &str) {
+        self.block_on(async {
+            let pool = &self.running.server.0.pool;
+            let seq: i64 =
+                sqlx::query_scalar("UPDATE folders SET seq = seq + 1 WHERE id = ? RETURNING seq")
+                    .bind(folder)
+                    .fetch_one(pool)
+                    .await
+                    .expect("the position");
+            sqlx::query("INSERT INTO positions (folder, seq, nonce) VALUES (?, ?, ?)")
+                .bind(folder)
+                .bind(seq)
+                .bind(db::new_id())
+                .execute(pool)
+                .await
+                .expect("the position");
         });
     }
 

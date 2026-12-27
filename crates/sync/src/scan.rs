@@ -390,9 +390,11 @@ fn compare(input: Input) -> io::Result<Reading> {
         }
     }
     let now = db::now_ms();
+    // only what the folder synchronises: a file which it leaves out stays in the index, and would
+    // keep an emptied share from looking empty
     let total = index
-        .values()
-        .filter(|i| i.entry.kind == EntryKind::File)
+        .iter()
+        .filter(|(path, i)| i.entry.kind == EntryKind::File && !excludes.is_excluded(path, false))
         .count() as u64;
 
     let mut changes = Vec::new();

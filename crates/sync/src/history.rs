@@ -6,8 +6,8 @@
 //! A large send of a device is also kept by itself, beside the entry which holds it: the devices
 //! are told send by send, and taking one back returns to right before it.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Slot;
+use std::collections::{BTreeMap, HashSet};
 
 use pinohub_sync_protocol::history::{self, Item, Summary};
 use pinohub_sync_protocol::{Author, Change, ChangeKind, Entry, Via};
@@ -115,10 +115,14 @@ impl Log {
         {
             return Ok(*n);
         }
+        // one which changes of no entry follow is not added to
         let last = sqlx::query(
             "SELECT n, id, kind, device, at_ms, reverted FROM changes
-             WHERE folder = ? AND part_of IS NULL ORDER BY n DESC LIMIT 1",
+             WHERE folder = ? AND part_of IS NULL
+             AND n > (SELECT history_gap FROM folders WHERE id = ?)
+             ORDER BY n DESC LIMIT 1",
         )
+        .bind(folder)
         .bind(folder)
         .fetch_optional(&mut *conn)
         .await?;
@@ -308,6 +312,8 @@ pub(crate) struct Record {
     pub at_ms: i64,
     target_ms: Option<i64>,
     summary: Option<Summary>,
+    /// Whether changes which are in no entry were made after it.
+    pub gap_after: bool,
 }
 
 impl Record {
@@ -331,6 +337,7 @@ impl Record {
             at_ms: row.try_get("at_ms")?,
             target_ms: row.try_get("target_ms")?,
             summary: summary.as_deref().map(from_json).transpose()?,
+            gap_after: false,
         })
     }
 
@@ -346,8 +353,34 @@ impl Record {
             path: summary.path.clone(),
             files: summary.files,
             target_ms: self.target_ms,
+            gap_after: self.gap_after,
         })
     }
+}
+
+/// Marks the entries which changes of no entry follow: an older server recorded them, and the
+/// folder cannot be put back to right after such an entry.
+async fn mark_gap(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    records: &mut [Record],
+) -> Result<(), sqlx::Error> {
+    // the second half: changes since this server recorded one
+    let gap: Option<i64> = sqlx::query_scalar(
+        "SELECT CASE WHEN seq > history_seq THEN
+             (SELECT COALESCE(MAX(n), 0) FROM changes
+              WHERE folder = folders.id AND part_of IS NULL)
+         ELSE history_gap END
+         FROM folders WHERE id = ?",
+    )
+    .bind(folder)
+    .fetch_optional(conn)
+    .await?;
+    let gap = gap.unwrap_or_default();
+    for record in records {
+        record.gap_after = record.part_of.is_none() && record.n <= gap;
+    }
+    Ok(())
 }
 
 /// Makes the summaries which are not made. In one transaction, so that none is stored over a later
@@ -385,6 +418,7 @@ pub(crate) async fn record(
     };
     let mut records = [Record::of(&row)?];
     summarise(conn, &mut records).await?;
+    mark_gap(conn, folder, &mut records).await?;
     let [record] = records;
     Ok(Some(record))
 }
@@ -410,6 +444,7 @@ pub(crate) async fn page(
         let read = rows.len();
         let mut records: Vec<Record> = rows.iter().map(Record::of).collect::<Result<_, _>>()?;
         summarise(conn, &mut records).await?;
+        mark_gap(conn, folder, &mut records).await?;
         found.extend(records.iter().filter_map(Record::change));
         match records.last() {
             Some(last) if read > size && found.len() <= size => before = last.n,
@@ -421,8 +456,9 @@ pub(crate) async fn page(
     Ok((found, more))
 }
 
-/// What is told to the devices: the recent large sends, and large entries of the share and of
-/// restores, which were not taken back.
+/// What is told to the devices: the recent large sends, large entries of the share and of
+/// restores, and entries of a device which are large as a whole while none of their sends is.
+/// Without those which were taken back.
 pub(crate) async fn large(
     conn: &mut SqliteConnection,
     folder: &str,
@@ -436,11 +472,27 @@ pub(crate) async fn large(
     .fetch_all(&mut *conn)
     .await?;
     let mut records: Vec<Record> = rows.iter().map(Record::of).collect::<Result<_, _>>()?;
-    records.retain(|r| r.part_of.is_some() || history::told(r.kind));
     summarise(conn, &mut records).await?;
+    // every large send, also an old one or one taken back: the entry which holds it is not told
+    let rows = sqlx::query(
+        "SELECT * FROM changes WHERE folder = ? AND part_of IS NOT NULL
+         AND (large IS NULL OR large = 1)",
+    )
+    .bind(folder)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut sends: Vec<Record> = rows.iter().map(Record::of).collect::<Result<_, _>>()?;
+    summarise(conn, &mut sends).await?;
+    let large = |r: &Record| r.summary.as_ref().is_some_and(|s| s.large);
+    let sent: HashSet<i64> = sends
+        .iter()
+        .filter(|r| large(r))
+        .filter_map(|r| r.part_of)
+        .collect();
     Ok(records
         .iter()
-        .filter(|r| r.summary.as_ref().is_some_and(|s| s.large))
+        .filter(|r| r.part_of.is_some() || history::told(r.kind, sent.contains(&r.n)))
+        .filter(|r| large(r))
         .filter_map(Record::change)
         .collect())
 }

@@ -415,11 +415,21 @@ pub(crate) async fn record(
     seen: Option<(&Stat, i64)>,
 ) -> Result<Entry, sqlx::Error> {
     let was = entry(conn, folder, path).await?.map(|i| i.entry);
-    let seq: i64 =
-        sqlx::query_scalar("UPDATE folders SET seq = seq + 1 WHERE id = ? RETURNING seq")
-            .bind(folder)
-            .fetch_one(&mut *conn)
-            .await?;
+    // Also notes that changes of an older server, in no entry, come before this one (see the
+    // migration which adds the columns). The right sides see the row as it was.
+    let seq: i64 = sqlx::query_scalar(
+        "UPDATE folders SET
+             history_gap = CASE WHEN seq > history_seq THEN
+                 (SELECT COALESCE(MAX(n), 0) FROM changes
+                  WHERE folder = folders.id AND part_of IS NULL)
+                 ELSE history_gap END,
+             seq = seq + 1,
+             history_seq = seq + 1
+         WHERE id = ? RETURNING seq",
+    )
+    .bind(folder)
+    .fetch_one(&mut *conn)
+    .await?;
     sqlx::query("INSERT INTO positions (folder, seq, nonce) VALUES (?, ?, ?)")
         .bind(folder)
         .bind(seq)
