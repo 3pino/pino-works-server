@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State as AxumState};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -17,9 +17,9 @@ use pinohub_server::Profile;
 use pinohub_sync_protocol::api::{
     CONDITIONS_HEADER, ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest,
     CommitResponse, ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList,
-    MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
-    PendingRequest, ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries,
-    UpdateFolder, VersionList, code,
+    JOURNAL_FROM_HEADER, JournalQuery, MAX_COMMIT_BYTES, MissingRequest, MissingResponse,
+    PROTOCOL_HEADER, PROTOCOL_VERSION, PendingRequest, ResolveRequest, RestoreRequest,
+    RevertRequest, RevertResponse, ShareEntries, UpdateFolder, VersionList, code,
 };
 use pinohub_sync_protocol::exclude;
 use pinohub_sync_protocol::history;
@@ -35,7 +35,9 @@ use tokio_util::io::ReaderStream;
 
 use crate::naming::Names;
 use crate::share::Held;
-use crate::{State, blocking, commit, db, devices, error, folders, history as past, objects, scan};
+use crate::{
+    State, blocking, commit, db, devices, error, folders, history as past, journal, objects, scan,
+};
 
 type Shared = AxumState<Arc<State>>;
 type User = CurrentUser<Profile>;
@@ -56,6 +58,10 @@ pub(crate) fn router(state: Arc<State>) -> Router {
             get(download).put(upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/folders/{id}/commit", post(commit_ops))
+        .route(
+            "/folders/{id}/journal",
+            get(journal_lines).post(add_journal_lines),
+        )
         .route("/folders/{id}/conflicts", get(conflicts))
         .route("/folders/{id}/conflicts/{conflict}/resolve", post(resolve))
         .route("/folders/{id}/versions", get(versions))
@@ -304,6 +310,30 @@ async fn missing(
     })
     .await?;
     Ok(Json(MissingResponse { missing }))
+}
+
+/// The lines of a journal of 「アプリの設定」 from where the device had read it.
+async fn journal_lines(
+    AxumState(state): Shared,
+    Path(id): Path<String>,
+    Query(query): Query<JournalQuery>,
+) -> AppResult<Response> {
+    usable(&state, &id).await?;
+    let (from, bytes) = journal::take(&state, &id, query, None).await?;
+    Ok(([(JOURNAL_FROM_HEADER, from.to_string())], bytes).into_response())
+}
+
+/// Adds the lines which a journal lacks, and answers as [`journal_lines`] does.
+async fn add_journal_lines(
+    AxumState(state): Shared,
+    Path(id): Path<String>,
+    Query(query): Query<JournalQuery>,
+    body: Bytes,
+) -> AppResult<Response> {
+    usable(&state, &id).await?;
+    let (from, bytes) =
+        detached(async move { journal::take(&state, &id, query, Some(body.into())).await }).await?;
+    Ok(([(JOURNAL_FROM_HEADER, from.to_string())], bytes).into_response())
 }
 
 /// Receives a content into a temporary file, checks it, and puts it on the disk before 204.

@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
@@ -22,6 +22,7 @@ use pinohub_sync_protocol::rules::{self, Current, DeleteDecision, MkdirDecision,
 use pinohub_sync_protocol::{
     Author, ChangeKind, Conflict, Content, Entry, EntryKind, Failure, MassCounts, Via,
 };
+use pinohub_sync_protocol::{app_settings, hash, lines};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
@@ -109,6 +110,11 @@ impl<'a> Changing<'a> {
     /// The content of an operation, when it was received.
     fn uploaded(&self, new: &NewContent) -> Option<Content> {
         (objects::size(&self.held.sync_dir(), &new.hash)? == new.size).then(|| content_of(new))
+    }
+
+    /// The bytes of an uploaded content.
+    fn object(&self, hash: &str) -> AppResult<Vec<u8>> {
+        fs::read(objects::path(&self.held.sync_dir(), hash)).map_err(error::io)
     }
 
     /// What to answer when the share has, at or above `path`, a name differing only by case which
@@ -376,7 +382,66 @@ impl<'a> Changing<'a> {
                 db::keep_version(conn, &self.folder.id, path, &content, &self.log.by).await?;
                 OpResult::Superseded { current }
             }
+            (PutDecision::Merge, Some(current)) => {
+                self.merge(conn, path, &content, base, current).await?
+            }
             (_, current) => OpResult::Stale { current },
+        })
+    }
+
+    /// Both sides changed a list of lines: the file gets the lines of both, without those which either removed. What
+    /// was sent stays a version, on which the device's later changes are based.
+    async fn merge(
+        &mut self,
+        conn: &mut SqliteConnection,
+        path: &str,
+        sent: &Content,
+        base: Option<&str>,
+        current: Entry,
+    ) -> AppResult<OpResult> {
+        // Without a base, as where a device joins, or with one the history has not any more: the lines of both.
+        let before = match base {
+            Some(base) => db::version_content(conn, &self.folder.id, path, base).await?,
+            None => None,
+        };
+        let Some(theirs) = current.content.clone() else {
+            return Ok(OpResult::Stale {
+                current: Some(current),
+            });
+        };
+        let before = match &before {
+            Some(before) => self.object(&before.hash)?,
+            None => Vec::new(),
+        };
+        let merged = lines::three_way(
+            &before,
+            &self.object(&theirs.hash)?,
+            &self.object(&sent.hash)?,
+        );
+        let sync_dir = self.held.sync_dir();
+        let kept = db::sent_version(conn, &self.folder.id, path, sent, &self.log.by).await?;
+        let found = hash::hash_bytes(&merged);
+        if found == theirs.hash {
+            return Ok(OpResult::Merged { current, kept });
+        }
+        let temporary = objects::temporary(&sync_dir).join(db::new_id());
+        let stored = fs::File::create_new(&temporary)
+            .and_then(|mut to| to.write_all(&merged).and_then(|()| to.sync_all()))
+            .and_then(|()| objects::adopt(&sync_dir, &temporary, &found));
+        if let Err(e) = stored {
+            let _ = fs::remove_file(&temporary);
+            return Err(error::io(e));
+        }
+        let content = Content {
+            hash: found,
+            size: merged.len() as u64,
+            executable: sent.executable,
+            modified_ms: db::now_ms(),
+            edited_ms: theirs.edited_ms.max(sent.edited_ms),
+        };
+        Ok(match self.write_file(conn, path, &content).await? {
+            Written::Done(current) => OpResult::Merged { current, kept },
+            other => self.refused(&other, Some(current)),
         })
     }
 
@@ -400,6 +465,7 @@ impl<'a> Changing<'a> {
             base,
             base_hash: based_on.as_ref().map(|c| c.hash.as_str()),
             edited_ms: content.edited_ms,
+            merge: self.state.config.app_settings && app_settings::is_merged(path),
         };
         Ok(rules::decide_put(
             self.folder.settings.conflict,
@@ -538,6 +604,15 @@ impl<'a> Changing<'a> {
         {
             return Ok(rejected(code::NAME_TAKEN));
         }
+        // A list of words which is empty, broken or half written would take every word from the other devices.
+        if let Op::Put { content, .. } | Op::Archive { content, .. } = op
+            && self.state.config.app_settings
+            && app_settings::is_merged(path)
+            && self.uploaded(content).is_some()
+            && !app_settings::is_word_list(&self.object(&content.hash)?)
+        {
+            return Ok(rejected(code::BAD_REQUEST));
+        }
         match op {
             Op::Put { content, base, .. } => self.put(conn, path, content, base.as_deref()).await,
             Op::Mkdir { .. } => self.mkdir(conn, path).await,
@@ -591,7 +666,8 @@ impl<'a> Changing<'a> {
                             Some(&known.entry),
                         )
                         .await?;
-                    changed += u64::from(decision == PutDecision::Write);
+                    changed +=
+                        u64::from(matches!(decision, PutDecision::Write | PutDecision::Merge));
                 }
                 (Op::Put { content, .. }, None) => added.push(content.hash.as_str()),
                 _ => {}

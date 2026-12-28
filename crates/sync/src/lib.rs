@@ -17,6 +17,7 @@ mod devices;
 mod error;
 mod folders;
 mod history;
+mod journal;
 mod naming;
 mod objects;
 mod private;
