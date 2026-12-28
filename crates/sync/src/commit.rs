@@ -32,6 +32,8 @@ use crate::share::{self, Disk, Held, Place, Placed, Removal, Taken};
 use crate::{State, blocking, error, objects, scan};
 
 /// The outcome of making a content the file of a path.
+// made once for a write, and taken apart at once
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Written {
     Done(Entry),
     /// The path is not as expected: a folder is there, or a write to the share is not read yet.
