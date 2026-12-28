@@ -61,7 +61,13 @@ fn exclude(app: &App, line: &str) {
         ..FolderSettings::default()
     };
     app.remote
-        .update_folder(&app.folder, &UpdateFolder { settings })
+        .update_folder(
+            &app.folder,
+            &UpdateFolder {
+                settings,
+                base: None,
+            },
+        )
         .expect("settings");
 }
 

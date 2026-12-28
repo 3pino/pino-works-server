@@ -273,6 +273,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "conditions"
+version = "0.1.0"
+source = "git+https://github.com/3pino/tauri-kit?rev=4081a4d51536ea47d53cf15e402aec797131bae7#4081a4d51536ea47d53cf15e402aec797131bae7"
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1857,7 +1862,7 @@ dependencies = [
 [[package]]
 name = "pinohub-sync-core"
 version = "0.3.20-beta.4"
-source = "git+https://github.com/3pino/pinohub?rev=5bac7c652f3c30cfee087d088dad67c22bf2187a#5bac7c652f3c30cfee087d088dad67c22bf2187a"
+source = "git+https://github.com/3pino/pinohub?rev=6042ca9d87a88f54a8d5c25bcdc1880a58a986c3#6042ca9d87a88f54a8d5c25bcdc1880a58a986c3"
 dependencies = [
  "app-paths",
  "jiff",
@@ -1886,8 +1891,9 @@ dependencies = [
 [[package]]
 name = "pinohub-sync-protocol"
 version = "0.3.20-beta.4"
-source = "git+https://github.com/3pino/pinohub?rev=5bac7c652f3c30cfee087d088dad67c22bf2187a#5bac7c652f3c30cfee087d088dad67c22bf2187a"
+source = "git+https://github.com/3pino/pinohub?rev=6042ca9d87a88f54a8d5c25bcdc1880a58a986c3#6042ca9d87a88f54a8d5c25bcdc1880a58a986c3"
 dependencies = [
+ "conditions",
  "ignore",
  "serde",
  "sha2",

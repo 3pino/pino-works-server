@@ -5,7 +5,7 @@ use std::io;
 
 use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
-use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes};
+use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes, patterns};
 use pinohub_sync_protocol::{
     ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareEntry, ShareSummary,
 };
@@ -50,6 +50,7 @@ pub(crate) async fn info(
         bytes,
         conflicts,
         devices: devices::list(conn, &folder.id, &Names::load(state).await).await?,
+        conditions: true,
     })
 }
 
@@ -296,10 +297,12 @@ pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<Fo
     info(state, &mut conn, &folder).await
 }
 
+/// `base`: the exclude list as the sender read it; see `UpdateFolder`.
 pub(crate) async fn update(
     state: &State,
     id: &str,
     settings: FolderSettings,
+    base: Option<Vec<String>>,
 ) -> AppResult<FolderInfo> {
     check_settings(&settings)?;
     {
@@ -308,6 +311,10 @@ pub(crate) async fn update(
         let old = db::folder(&mut conn, id)
             .await?
             .ok_or_else(error::folder_not_found)?;
+        // another device changed the list since the sender read it
+        if base.is_some_and(|base| base != patterns(&old.settings)) {
+            return Err(error::stale());
+        }
         let settings = settings_of(Some(&old.settings), settings);
         db::set_settings(&mut conn, id, &settings).await?;
     }

@@ -245,7 +245,8 @@ impl DevSync {
                 "ALTER TABLE entries DROP COLUMN maker",
                 "ALTER TABLE folders DROP COLUMN history_seq",
                 "ALTER TABLE folders DROP COLUMN history_gap",
-                "DELETE FROM _sqlx_migrations WHERE version = 2",
+                // 4 adds a column to `reports`, which 2 makes again
+                "DELETE FROM _sqlx_migrations WHERE version IN (2, 4)",
             ] {
                 sqlx::query(statement)
                     .execute(&self.running.server.0.pool)
