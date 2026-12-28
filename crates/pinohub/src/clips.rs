@@ -9,16 +9,17 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use futures_util::TryStreamExt;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
 use tokio::io::AsyncWriteExt;
-use tokio_util::io::{ReaderStream, StreamReader};
+use tokio_util::io::StreamReader;
+use tower_http::services::ServeFile;
 
 use crate::db::{new_id, now_ms};
 use crate::error::{AppError, AppResult};
@@ -349,22 +350,33 @@ async fn write_body(path: &std::path::Path, body: Body) -> std::io::Result<u64> 
     Ok(n)
 }
 
-/// The content, with its type and name.
+/// The content, with its type and name. A `Range` request reads a part (the apps show a video or a PDF
+/// without downloading all of it).
 pub async fn data(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser<Profile>,
     Path(id): Path<String>,
+    req: Request,
 ) -> AppResult<Response> {
     let clip = find(&state.pool, &id, &me).await?;
-    let file = tokio::fs::File::open(state.config.clips_dir().join(&clip.id))
+    let missing = || AppError::not_found("ファイルが見つかりません");
+    let path = state.config.clips_dir().join(&clip.id);
+    if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Err(missing());
+    }
+    let res = ServeFile::new(path)
+        .try_call(req)
         .await
-        .map_err(|_| AppError::not_found("ファイルが見つかりません"))?;
-    let mut res = Body::from_stream(ReaderStream::new(file)).into_response();
+        .map_err(|_| missing())?;
+    let mut res = res.map(Body::new);
+    // ServeFile knows nothing of the type (the file is named by the clip's ID)
+    let has_content = res.status().is_success();
     let headers = res.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&clip.mime) {
+    if let Ok(v) = HeaderValue::from_str(&clip.mime)
+        && has_content
+    {
         headers.insert(header::CONTENT_TYPE, v);
     }
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(clip.size as u64));
     // A clip's type is what the sender said: never opened as a document (an SVG or an HTML can carry
     // a script), and the browser may not guess another type (works docs/conventions.md, "SVG")
     headers.insert(
