@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "app-paths"
 version = "0.1.0"
-source = "git+https://github.com/3pino/tauri-kit?tag=v0.19.0#68455b555b908b05f3043a0917096a58d83ebc2f"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.20.0#c37c8000ee9b36f4a9757b56efb42e0ee103966f"
 dependencies = [
  "serde",
  "serde_json",
@@ -275,7 +275,7 @@ checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 [[package]]
 name = "conditions"
 version = "0.1.0"
-source = "git+https://github.com/3pino/tauri-kit?rev=4081a4d51536ea47d53cf15e402aec797131bae7#4081a4d51536ea47d53cf15e402aec797131bae7"
+source = "git+https://github.com/3pino/tauri-kit?rev=f0c8e8e5a7cbf5b6ad06deed632383f016d87349#f0c8e8e5a7cbf5b6ad06deed632383f016d87349"
 
 [[package]]
 name = "const-oid"
@@ -1802,8 +1802,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.20-beta.5",
- "pinohub-sync-protocol 0.3.20-beta.5",
+ "pinohub-sync-core 0.3.20-beta.7",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "semver",
  "serde",
@@ -1861,14 +1861,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.20-beta.5"
-source = "git+https://github.com/3pino/pinohub?rev=de55907c09011d8679e4449c8f5ffdf39e6db888#de55907c09011d8679e4449c8f5ffdf39e6db888"
+version = "0.3.20-beta.7"
+source = "git+https://github.com/3pino/pinohub?rev=2a5021702c425773078591f8817e1b6854c308e6#2a5021702c425773078591f8817e1b6854c308e6"
 dependencies = [
  "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.20-beta.5",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1890,8 +1890,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.20-beta.5"
-source = "git+https://github.com/3pino/pinohub?rev=de55907c09011d8679e4449c8f5ffdf39e6db888#de55907c09011d8679e4449c8f5ffdf39e6db888"
+version = "0.3.20-beta.7"
+source = "git+https://github.com/3pino/pinohub?rev=2a5021702c425773078591f8817e1b6854c308e6#2a5021702c425773078591f8817e1b6854c308e6"
 dependencies = [
  "conditions",
  "ignore",
@@ -2850,8 +2850,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.20-beta.5",
- "pinohub-sync-protocol 0.3.20-beta.5",
+ "pinohub-sync-core 0.3.20-beta.7",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "rustix",
  "serde",
