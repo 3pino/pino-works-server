@@ -135,6 +135,7 @@ fn only_the_apps_settings_are_taken() {
         "pinohub/secrets/tailscale.json",
         "kakiume/settings.jsonc",
         "offsave/secrets/token",
+        "widfull/local/widgets.json",
         "disnans/drafts/notes.txt",
         "notes.md",
     ] {
@@ -161,6 +162,7 @@ fn only_the_apps_settings_are_taken() {
         SETTINGS,
         "offsave/settings.jsonc",
         "disnans/settings.jsonc",
+        "widfull/settings.jsonc",
         &draft,
     ] {
         ann.applied(path, "{}", None);
@@ -176,7 +178,10 @@ fn there_is_one_folder_and_it_stays() {
     assert!(register(&remote, "other").is_err());
     assert!(register(&remote, "apps/fixplor").is_err());
     assert!(remote.delete_folder(&ann.folder).is_err());
-    assert_eq!(remote.folders().expect("folders").len(), 1);
+    let folders = remote.folders().expect("folders");
+    assert_eq!(folders.len(), 1);
+    // the apps whose files a device may send
+    assert_eq!(folders[0].apps, ["fixplor", "offsave", "disnans", "widfull"]);
 }
 
 #[test]
