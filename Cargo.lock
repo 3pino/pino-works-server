@@ -503,7 +503,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.102#8035d7bdf5094c6a5373bcec4ce6198e50ba4728"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.103#494a1b5f1e0c82522558f86598f11bc04d5a2452"
 dependencies = [
  "semver",
  "serde",
@@ -1698,8 +1698,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.21"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.21#1656d58702333d8f4314252864d2e157d2a73325"
+version = "0.3.22"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.22#d704724e3a54ac1aed6178ddccb630a931debd86"
 dependencies = [
  "serde",
  "serde_json",

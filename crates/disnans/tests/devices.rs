@@ -19,7 +19,10 @@ async fn register(server: &TestServer, user: &str, device: &str, name: &str) -> 
         .put_json(
             user,
             &format!("/api/me/devices/{device}"),
-            &PutDevice { name: name.into() },
+            &PutDevice {
+                name: name.into(),
+                pinohub_device: None,
+            },
         )
         .send()
         .await
@@ -179,7 +182,10 @@ async fn invalid_ids_names_and_prefs_are_refused() {
             .put_json(
                 ALICE,
                 &format!("/api/me/devices/{bad}"),
-                &PutDevice { name: "n".into() },
+                &PutDevice {
+                    name: "n".into(),
+                    pinohub_device: None,
+                },
             )
             .send()
             .await
@@ -195,7 +201,10 @@ async fn invalid_ids_names_and_prefs_are_refused() {
         .put_json(
             "alice@test",
             "/api/me/devices/pc-1",
-            &PutDevice { name: "   ".into() },
+            &PutDevice {
+                name: "   ".into(),
+                pinohub_device: None,
+            },
         )
         .send()
         .await
@@ -207,6 +216,7 @@ async fn invalid_ids_names_and_prefs_are_refused() {
             "/api/me/devices/pc-1",
             &PutDevice {
                 name: "x".repeat(65),
+                pinohub_device: None,
             },
         )
         .send()
