@@ -112,6 +112,11 @@ impl<'a> Changing<'a> {
         (objects::size(&self.held.sync_dir(), &new.hash)? == new.size).then(|| content_of(new))
     }
 
+    /// The bytes of an uploaded content.
+    fn object(&self, hash: &str) -> AppResult<Vec<u8>> {
+        fs::read(objects::path(&self.held.sync_dir(), hash)).map_err(error::io)
+    }
+
     /// What to answer when the share has, at or above `path`, a name differing only by case which
     /// the index does not have. `Stale` while it is still to be read; `NameTaken` when it is never
     /// read (excluded, a link).
@@ -394,22 +399,26 @@ impl<'a> Changing<'a> {
         base: Option<&str>,
         current: Entry,
     ) -> AppResult<OpResult> {
+        // Without a base, as where a device joins, or with one the history has not any more: the lines of both.
         let before = match base {
             Some(base) => db::version_content(conn, &self.folder.id, path, base).await?,
             None => None,
         };
-        let (Some(before), Some(theirs)) = (before, current.content.clone()) else {
+        let Some(theirs) = current.content.clone() else {
             return Ok(OpResult::Stale {
                 current: Some(current),
             });
         };
-        let sync_dir = self.held.sync_dir();
-        let read = |hash: &str| fs::read(objects::path(&sync_dir, hash)).map_err(error::io);
+        let before = match &before {
+            Some(before) => self.object(&before.hash)?,
+            None => Vec::new(),
+        };
         let merged = lines::three_way(
-            &read(&before.hash)?,
-            &read(&theirs.hash)?,
-            &read(&sent.hash)?,
+            &before,
+            &self.object(&theirs.hash)?,
+            &self.object(&sent.hash)?,
         );
+        let sync_dir = self.held.sync_dir();
         let kept = db::sent_version(conn, &self.folder.id, path, sent, &self.log.by).await?;
         let found = hash::hash_bytes(&merged);
         if found == theirs.hash {
@@ -594,6 +603,15 @@ impl<'a> Changing<'a> {
             && db::clashes(conn, &self.folder.id, path).await?
         {
             return Ok(rejected(code::NAME_TAKEN));
+        }
+        // A list of words which is empty, broken or half written would take every word from the other devices.
+        if let Op::Put { content, .. } | Op::Archive { content, .. } = op
+            && self.state.config.app_settings
+            && app_settings::is_merged(path)
+            && self.uploaded(content).is_some()
+            && !app_settings::is_word_list(&self.object(&content.hash)?)
+        {
+            return Ok(rejected(code::BAD_REQUEST));
         }
         match op {
             Op::Put { content, base, .. } => self.put(conn, path, content, base.as_deref()).await,

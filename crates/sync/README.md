@@ -27,7 +27,7 @@
 - 同期フォルダは `apps` の 1 つで、解除できません。
 - 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`widfull/settings.jsonc`、`disnans/drafts/` の下書き、Kakiume の `settings.jsonc`・`user/`・`app/dictionaries/` と学習履歴のみです。デバイスは、同期フォルダの `apps` にあるアプリの分のみを送ります。
 - Kakiume の学習履歴は `journals/<同期フォルダの ID>/` に置き、行を足すのみです（`GET`・`POST /folders/{id}/journal`）。版・履歴・通知はありません。内容は入力した文章なので、ログに出しません。
-- Kakiume の登録語（`user/user_dictionary.tsv`）は、両方で変えた場合に行の単位で合わせます。削除した行は戻りません。
+- Kakiume の登録語（`user/user_dictionary.tsv`）は、両方で変えた場合に行の単位で合わせます。削除した行は戻りません。元の版が無い場合は両方の行を残します。1 行目が `# kakiume-user-dictionary 1` でない内容は拒否します。
 - 辞書を受け取るため、データのディスクに 1 GiB（共有の下限が小さい場合はその値）を残せない内容は受け取りません。
 - 自動更新の前に、利用者ごとの `backup/` にも DB の写しを取ります。
 
