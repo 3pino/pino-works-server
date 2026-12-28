@@ -89,12 +89,9 @@ fn a_user_reaches_only_their_own() {
     let mut read = Vec::new();
     let fetched = bobs.remote.download(&bobs.folder, &held.hash, &mut read);
     assert!(fetched.is_err(), "{fetched:?}");
-    assert_eq!(
-        bobs.remote
-            .missing_content(&bobs.folder, std::slice::from_ref(&held.hash))
-            .expect("missing"),
-        [held.hash.clone()]
-    );
+    let wanted = [held.hash.clone()];
+    let missing = bobs.remote.missing_content(&bobs.folder, &wanted);
+    assert_eq!(missing.expect("missing"), wanted);
     let taken = bobs
         .commit(Op::Put {
             path: SETTINGS.into(),
