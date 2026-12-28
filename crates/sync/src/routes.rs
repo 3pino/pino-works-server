@@ -1,12 +1,13 @@
 //! The API. The user is known as in pinohub's other API (Tailscale); a device also sends its
 //! pinohub id.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State as AxumState};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -14,12 +15,13 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use pinohub_server::Profile;
 use pinohub_sync_protocol::api::{
-    ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest, CommitResponse,
-    ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList, MAX_COMMIT_BYTES,
-    MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION, PendingRequest,
-    ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries, UpdateFolder,
-    VersionList, code,
+    CONDITIONS_HEADER, ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest,
+    CommitResponse, ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList,
+    MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    PendingRequest, ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries,
+    UpdateFolder, VersionList, code,
 };
+use pinohub_sync_protocol::exclude;
 use pinohub_sync_protocol::history;
 use pinohub_sync_protocol::{Author, Entry, FolderInfo, ShareSummary, Via, hash, path as names};
 use serde::Deserialize;
@@ -31,6 +33,7 @@ use sqlx::Connection;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
+use crate::naming::Names;
 use crate::share::Held;
 use crate::{State, blocking, commit, db, devices, error, folders, history as past, objects, scan};
 
@@ -62,6 +65,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/folders/{id}/history/{change}", get(change))
         .route("/folders/{id}/history/{change}/revert", post(revert))
         .route("/folders/{id}/devices/me", put(report).delete(leave))
+        .route_layer(middleware::from_fn_with_state(state.clone(), conditions))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_BYTES))
         .layer(middleware::from_fn(protocol))
         .layer(middleware::from_fn_with_state(
@@ -78,13 +82,47 @@ async fn protocol(request: Request, next: Next) -> Response {
     if theirs.is_some_and(|value| value.as_bytes() == ours.as_bytes()) {
         next.run(request).await
     } else {
-        AppError::new(
-            StatusCode::UPGRADE_REQUIRED,
-            code::UPGRADE_REQUIRED,
-            "アプリかサーバーの更新が必要です",
-        )
-        .into_response()
+        upgrade_required()
     }
+}
+
+fn upgrade_required() -> Response {
+    AppError::new(
+        StatusCode::UPGRADE_REQUIRED,
+        code::UPGRADE_REQUIRED,
+        "アプリかサーバーの更新が必要です",
+    )
+    .into_response()
+}
+
+/// A sync folder whose exclude list has lines with a condition is refused to an app which does not
+/// know them: it would send and receive what is left out on its device. Removing and leaving it
+/// still work.
+async fn conditions(
+    AxumState(state): Shared,
+    Path(params): Path<HashMap<String, String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let unaware = !request.headers().contains_key(CONDITIONS_HEADER);
+    if let Some(id) = params.get("id")
+        && unaware
+        && request.method() != Method::DELETE
+    {
+        match has_conditions(&state, id).await {
+            Ok(false) => {}
+            Ok(true) => return upgrade_required(),
+            Err(e) => return e.into_response(),
+        }
+    }
+    next.run(request).await
+}
+
+/// false for an unknown folder: the request is answered by what it asks.
+async fn has_conditions(state: &State, id: &str) -> AppResult<bool> {
+    let mut conn = state.pool.acquire().await?;
+    let folder = db::folder(&mut conn, id).await?;
+    Ok(folder.is_some_and(|folder| exclude::has_conditions(&folder.settings)))
 }
 
 /// A request's JSON. What cannot be read, a value of a later version included, is a bad request.
@@ -116,23 +154,16 @@ fn device(headers: &HeaderMap) -> Option<String> {
     headers.get(DEVICE_HEADER)?.to_str().ok().map(str::to_owned)
 }
 
-/// Who chose something on a device: the name its pinohub told the server.
-async fn author(state: &State, login: String, headers: &HeaderMap) -> AppResult<Author> {
-    let name: Option<String> = match device(headers) {
-        Some(id) => {
-            sqlx::query_scalar("SELECT name FROM devices WHERE id = ? AND login_name = ?")
-                .bind(id)
-                .bind(&login)
-                .fetch_optional(&state.pinohub.state().pool)
-                .await?
-        }
-        None => None,
-    };
-    Ok(Author {
-        device: name.unwrap_or_default(),
+/// Who chose something on a device: its id, and the name its pinohub told the server.
+async fn author(state: &State, login: String, headers: &HeaderMap) -> Author {
+    let id = device(headers).unwrap_or_default();
+    let names = Names::load(state).await;
+    Author {
+        device: names.of(&id, &login).unwrap_or_default().to_owned(),
+        device_id: id,
         user: login,
         via: Via::Device,
-    })
+    }
 }
 
 /// Work which changes things goes on when the app stops waiting for the answer.
@@ -193,7 +224,7 @@ async fn update(
     Path(id): Path<String>,
     Sent(request): Sent<UpdateFolder>,
 ) -> AppResult<Json<FolderInfo>> {
-    detached(async move { folders::update(&state, &id, request.settings).await })
+    detached(async move { folders::update(&state, &id, request.settings, request.base).await })
         .await
         .map(Json)
 }
@@ -238,6 +269,8 @@ async fn changes(
         Some(last) if more => last.seq,
         _ => head.seq,
     };
+    let names = Names::load(&state).await;
+    entries.iter_mut().for_each(|e| names.entry(e));
     if let Some(device) = device(&headers).filter(|d| pinohub_server::ws::valid_device_id(d)) {
         db::add_watcher(&mut conn, &id, &device, &user.login_name, query.since).await?;
     }
@@ -372,8 +405,12 @@ async fn commit_ops(
     let sender = device(&headers);
     request.device = request.device.chars().take(100).collect();
     detached(async move {
-        let result = commit::commit(&state, &id, user.login_name, sender, request).await;
+        let mut result = commit::commit(&state, &id, user.login_name, sender, request).await;
         state.after_change(&id).await;
+        if let Ok(response) = &mut result {
+            let names = Names::load(&state).await;
+            response.results.iter_mut().for_each(|r| names.result(r));
+        }
         result
     })
     .await
@@ -387,11 +424,16 @@ async fn conflicts(
     let _held = usable(&state, &id).await?;
     let mut conn = state.pool.acquire().await?;
     let mut found = db::conflicts(&mut conn, &id).await?;
+    let names = Names::load(&state).await;
     for conflict in &mut found {
         conflict.current = db::entry(&mut conn, &id, &conflict.path)
             .await?
             .map(|i| i.entry)
             .filter(Entry::is_live);
+        names.author(&mut conflict.author);
+        if let Some(current) = &mut conflict.current {
+            names.entry(current);
+        }
     }
     Ok(Json(ConflictList { conflicts: found }))
 }
@@ -403,7 +445,7 @@ async fn resolve(
     headers: HeaderMap,
     Sent(request): Sent<ResolveRequest>,
 ) -> AppResult<StatusCode> {
-    let by = author(&state, user.login_name, &headers).await?;
+    let by = author(&state, user.login_name, &headers).await;
     let sender = device(&headers);
     detached(async move {
         let result = commit::resolve(&state, &id, &conflict, request, by, sender).await;
@@ -449,10 +491,12 @@ async fn versions(
         Some((place, _)) if more => Some(place.to_string()),
         _ => None,
     };
+    let names = Names::load(&state).await;
     let versions = found
         .into_iter()
         .map(|(_, mut version)| {
             version.current = Some(&version.version) == current.as_ref();
+            names.author(&mut version.author);
             version
         })
         .collect();
@@ -466,7 +510,7 @@ async fn restore(
     headers: HeaderMap,
     Sent(request): Sent<RestoreRequest>,
 ) -> AppResult<Json<Entry>> {
-    let by = author(&state, user.login_name, &headers).await?;
+    let by = author(&state, user.login_name, &headers).await;
     let sender = device(&headers);
     detached(async move {
         let result = commit::restore(&state, &id, request, by, sender).await;
@@ -514,7 +558,9 @@ async fn history_list(
         None => i64::MAX,
     };
     let size = state.config.history_page.max(1);
-    let (changes, more) = past::page(&mut conn, &id, before, size).await?;
+    let (mut changes, more) = past::page(&mut conn, &id, before, size).await?;
+    let names = Names::load(&state).await;
+    changes.iter_mut().for_each(|c| names.author(&mut c.author));
     let next = changes.last().filter(|_| more).map(|c| c.id.clone());
     Ok(Json(ChangeList { changes, next }))
 }
@@ -535,7 +581,8 @@ async fn change(
     let record = past::record(&mut conn, &id, &change)
         .await?
         .ok_or_else(error::not_found)?;
-    let change = record.change().ok_or_else(error::not_found)?;
+    let mut change = record.change().ok_or_else(error::not_found)?;
+    Names::load(&state).await.author(&mut change.author);
     let mut files = history::files(&past::items(&mut conn, record.n).await?);
     if let Some(after) = &query.after {
         files.retain(|f| f.path > *after);
@@ -558,7 +605,7 @@ async fn revert(
     headers: HeaderMap,
     Sent(request): Sent<RevertRequest>,
 ) -> AppResult<Json<RevertResponse>> {
-    let by = author(&state, user.login_name, &headers).await?;
+    let by = author(&state, user.login_name, &headers).await;
     let sender = device(&headers);
     detached(async move {
         let result = commit::revert(&state, &id, &change, request, by, sender).await;
@@ -587,13 +634,14 @@ async fn report(
     let _held = usable(&state, &id).await?;
     // the name in pinohub's list of devices, when it is there
     let listed = author(&state, user.login_name.clone(), &headers)
-        .await?
+        .await
         .device;
     if !listed.is_empty() {
         request.name = listed;
     }
+    let aware = headers.contains_key(CONDITIONS_HEADER);
     let mut conn = state.pool.acquire().await?;
-    devices::report(&mut conn, &id, &device, &user.login_name, &request).await?;
+    devices::report(&mut conn, &id, &device, &user.login_name, &request, aware).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

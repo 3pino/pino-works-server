@@ -46,6 +46,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-paths"
+version = "0.1.0"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.20.0#c37c8000ee9b36f4a9757b56efb42e0ee103966f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "atoi"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -261,6 +271,11 @@ name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
+name = "conditions"
+version = "0.1.0"
+source = "git+https://github.com/3pino/tauri-kit?rev=f0c8e8e5a7cbf5b6ad06deed632383f016d87349#f0c8e8e5a7cbf5b6ad06deed632383f016d87349"
 
 [[package]]
 name = "const-oid"
@@ -1787,8 +1802,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.19-beta.2",
- "pinohub-sync-protocol 0.3.19-beta.2",
+ "pinohub-sync-core 0.3.20-beta.7",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "semver",
  "serde",
@@ -1846,13 +1861,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.19-beta.2"
-source = "git+https://github.com/3pino/pinohub?rev=fba429514d6003cb099d375ff6fd107f1c334db6#fba429514d6003cb099d375ff6fd107f1c334db6"
+version = "0.3.20-beta.7"
+source = "git+https://github.com/3pino/pinohub?rev=2a5021702c425773078591f8817e1b6854c308e6#2a5021702c425773078591f8817e1b6854c308e6"
 dependencies = [
+ "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.19-beta.2",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1874,9 +1890,10 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.19-beta.2"
-source = "git+https://github.com/3pino/pinohub?rev=fba429514d6003cb099d375ff6fd107f1c334db6#fba429514d6003cb099d375ff6fd107f1c334db6"
+version = "0.3.20-beta.7"
+source = "git+https://github.com/3pino/pinohub?rev=2a5021702c425773078591f8817e1b6854c308e6#2a5021702c425773078591f8817e1b6854c308e6"
 dependencies = [
+ "conditions",
  "ignore",
  "serde",
  "sha2",
@@ -2833,8 +2850,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.19-beta.2",
- "pinohub-sync-protocol 0.3.19-beta.2",
+ "pinohub-sync-core 0.3.20-beta.7",
+ "pinohub-sync-protocol 0.3.20-beta.7",
  "reqwest",
  "rustix",
  "serde",
@@ -2845,6 +2862,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "ulid",

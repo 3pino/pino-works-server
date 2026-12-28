@@ -12,12 +12,14 @@ use common::{
 };
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
 use pinohub_sync_protocol::api::{
-    Choice, CommitRequest, CreateFolder, Op, OpResult, PendingAction, PendingRequest,
-    ResolveRequest, RestoreRequest, RevertMode, RevertRequest,
+    self, Choice, CommitRequest, CreateFolder, DeviceReport, Op, OpResult, PendingAction,
+    PendingRequest, ResolveRequest, RestoreRequest, RevertMode, RevertRequest, UpdateFolder,
 };
+use pinohub_sync_protocol::exclude::patterns;
 use pinohub_sync_protocol::{
     ChangeKind, ConflictPolicy, EntryKind, FolderSettings, FolderState, Via, hash,
 };
+use reqwest::Method;
 use sync_server::testing::{DevSync, Options};
 
 #[test]
@@ -177,7 +179,7 @@ fn undoing_an_emptied_share_brings_the_files_back() {
 }
 
 /// What a program on a PC which writes over SMB can do to a folder: every file written over, or
-/// replaced by one of another name. Neither waits, both are told, and one press takes it back.
+/// replaced by one of another name. Neither waits, and one press takes it back.
 #[test]
 fn many_files_written_over_on_the_share_are_taken_back() {
     let server = start();
@@ -189,17 +191,16 @@ fn many_files_written_over_on_the_share_are_taken_back() {
         smb_write(&root, &name(i), format!("content {i}").as_bytes());
     }
     server.reconcile(&app.folder);
+    // the newest entry of the history
     let undo = || {
-        let folders = app.remote.folders().expect("folders");
-        let large = &folders[0].large_changes;
-        assert_eq!(large.len(), 1, "{large:?}");
+        let history = app.remote.history(&app.folder, None).expect("history");
         let request = RevertRequest {
             mode: RevertMode::Undo,
             path: None,
             preview: false,
         };
         app.remote
-            .revert_change(&app.folder, &large[0].id, &request)
+            .revert_change(&app.folder, &history.changes[0].id, &request)
             .expect("undo")
     };
 
@@ -474,10 +475,9 @@ fn many_files_replaced_without_their_base_are_applied_and_can_be_taken_back() {
     let response = app.remote.commit(&app.folder, &request).expect("commit");
     assert!(response.refused.is_none(), "{:?}", response.refused);
 
-    let folders = app.remote.folders().expect("folders");
-    let large = &folders[0].large_changes;
-    assert_eq!(large.len(), 1);
-    assert_eq!(large[0].counts.changed, 40);
+    let history = app.remote.history(&app.folder, None).expect("history");
+    let newest = &history.changes[0];
+    assert_eq!(newest.counts.changed, 40);
     let request = RevertRequest {
         mode: RevertMode::Undo,
         path: None,
@@ -485,7 +485,7 @@ fn many_files_replaced_without_their_base_are_applied_and_can_be_taken_back() {
     };
     let done = app
         .remote
-        .revert_change(&app.folder, &large[0].id, &request)
+        .revert_change(&app.folder, &newest.id, &request)
         .expect("undo");
     assert_eq!((done.reverted, done.skipped, done.failed), (40, 0, 0));
     let file = server.folder(&app.folder).join("f07");
@@ -627,4 +627,73 @@ fn the_share_is_watched() {
     wait_for("the deletion", || {
         (app.entry("sub/a.md").kind == EntryKind::Deleted).then_some(())
     });
+}
+
+/// An app of before the conditions would send and receive what is left out on its device: a folder
+/// whose list has them is refused to it, and no other is.
+#[test]
+fn a_list_with_conditions_is_refused_to_an_app_which_does_not_know_them() {
+    let server = start();
+    let app = App::new(&server, "notes");
+    // as an app of before the conditions asks
+    let old = |method: Method, path: &str| {
+        client()
+            .request(method, format!("{}{}{path}", server.url(), api::BASE))
+            .header(api::PROTOCOL_HEADER, api::PROTOCOL_VERSION.to_string())
+            .header(api::DEVICE_HEADER, "old")
+    };
+    let status = |request: reqwest::blocking::RequestBuilder| {
+        request.send().expect("request").status().as_u16()
+    };
+    let changes = format!("/folders/{}/changes?since=0", app.folder);
+    let mine = format!("/folders/{}/devices/me", app.folder);
+    let report = DeviceReport {
+        name: "old".into(),
+        mobile: true,
+        seq: 0,
+        syncing: false,
+        paused: false,
+    };
+    assert_eq!(status(old(Method::GET, &changes)), 200);
+    assert_eq!(status(old(Method::PUT, &mine).json(&report)), 204);
+    app.remote
+        .report_device(&app.folder, &report)
+        .expect("report");
+    let info = app.remote.folders().expect("folders").remove(0);
+    assert!(info.conditions);
+    let outdated: Vec<&str> = info
+        .devices
+        .iter()
+        .filter(|d| d.outdated)
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(outdated, ["old"]);
+
+    let read = patterns(&info.settings);
+    let mut list = read.clone();
+    list.push("android: videos/".into());
+    let update = UpdateFolder {
+        settings: FolderSettings {
+            ignore: Some(list.clone()),
+            ..info.settings
+        },
+        base: Some(read),
+    };
+    let written = app
+        .remote
+        .update_folder(&app.folder, &update)
+        .expect("settings");
+    assert_eq!(patterns(&written.settings), list);
+    // the same once more: the list is not the one which was read any more
+    let again = app.remote.update_folder(&app.folder, &update);
+    assert!(matches!(again, Err(RemoteError::Stale)), "{again:?}");
+
+    assert_eq!(status(old(Method::GET, &changes)), 426);
+    assert_eq!(status(old(Method::PUT, &mine).json(&report)), 426);
+    let patch = format!("/folders/{}", app.folder);
+    assert_eq!(status(old(Method::PATCH, &patch).json(&update)), 426);
+    // it can still list the folders and leave this one
+    assert_eq!(status(old(Method::GET, "/folders")), 200);
+    assert_eq!(status(old(Method::DELETE, &mine)), 204);
+    app.entries();
 }

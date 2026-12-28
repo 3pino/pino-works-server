@@ -4,6 +4,7 @@ use pinohub_sync_protocol::api::DeviceReport;
 use pinohub_sync_protocol::{Device, rules};
 use sqlx::{Row, SqliteConnection};
 
+use crate::naming::Names;
 use crate::{WATCHER_AGE, db};
 
 /// The files changed after `seq` by others than the device.
@@ -31,6 +32,7 @@ pub(crate) async fn report(
     device: &str,
     login: &str,
     report: &DeviceReport,
+    conditions: bool,
 ) -> Result<(), sqlx::Error> {
     let seq = i64::try_from(report.seq).unwrap_or(i64::MAX);
     let done = !report.paused && !report.syncing && pending(conn, folder, device, seq).await? == 0;
@@ -38,11 +40,12 @@ pub(crate) async fn report(
     let name: String = report.name.chars().take(100).collect();
     sqlx::query(
         "INSERT INTO reports
-             (folder, device, login, name, mobile, seq, syncing, paused, at_ms, synced_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (folder, device, login, name, mobile, seq, syncing, paused, at_ms, synced_ms, conditions)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (folder, device) DO UPDATE SET login = excluded.login, name = excluded.name,
              mobile = excluded.mobile, seq = excluded.seq, syncing = excluded.syncing, paused = excluded.paused,
-             at_ms = excluded.at_ms, synced_ms = COALESCE(excluded.synced_ms, reports.synced_ms)",
+             at_ms = excluded.at_ms, synced_ms = COALESCE(excluded.synced_ms, reports.synced_ms),
+             conditions = excluded.conditions",
     )
     .bind(folder)
     .bind(device)
@@ -54,6 +57,7 @@ pub(crate) async fn report(
     .bind(report.paused)
     .bind(now)
     .bind(done.then_some(now))
+    .bind(conditions)
     .execute(conn)
     .await?;
     Ok(())
@@ -63,6 +67,7 @@ pub(crate) async fn report(
 pub(crate) async fn list(
     conn: &mut SqliteConnection,
     folder: &str,
+    names: &Names,
 ) -> Result<Vec<Device>, sqlx::Error> {
     let now = db::now_ms();
     let since = now.saturating_sub(WATCHER_AGE.as_millis() as i64);
@@ -75,8 +80,13 @@ pub(crate) async fn list(
     for row in rows {
         let id: String = row.try_get("device")?;
         let pending = pending(conn, folder, &id, row.try_get("seq")?).await?;
+        let login: String = row.try_get("login")?;
+        let name = match names.of(&id, &login) {
+            Some(name) => name.to_owned(),
+            None => row.try_get("name")?,
+        };
         devices.push(Device {
-            name: row.try_get("name")?,
+            name,
             mobile: row.try_get("mobile")?,
             status: rules::device_status(
                 row.try_get("paused")?,
@@ -86,6 +96,7 @@ pub(crate) async fn list(
             ),
             pending,
             synced_ms: row.try_get("synced_ms")?,
+            outdated: !row.try_get::<bool, _>("conditions")?,
             id,
         });
     }

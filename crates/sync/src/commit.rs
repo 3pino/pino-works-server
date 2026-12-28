@@ -27,10 +27,13 @@ use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder, Indexed};
 use crate::history::{self, Log};
+use crate::naming::Names;
 use crate::share::{self, Disk, Held, Place, Placed, Removal, Taken};
 use crate::{State, blocking, error, objects, scan};
 
 /// The outcome of making a content the file of a path.
+// made once for a write, and taken apart at once
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Written {
     Done(Entry),
     /// The path is not as expected: a folder is there, or a write to the share is not read yet.
@@ -79,7 +82,8 @@ impl<'a> Changing<'a> {
         if held.folder(&folder.path).is_none() {
             return Err(error::folder_missing());
         }
-        let excludes = Excludes::of(&folder.settings)
+        let excludes = state
+            .excludes(&folder.settings)
             .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
         Ok(Self {
             state,
@@ -803,17 +807,11 @@ pub(crate) async fn commit(
     }
     let by = Author {
         device: request.device.clone(),
+        device_id: sender.clone().unwrap_or_default(),
         user: login,
         via: Via::Device,
     };
-    // only a send of so many can lose so many
-    let lossy = request
-        .ops
-        .iter()
-        .filter(|op| matches!(op, Op::Put { .. } | Op::Delete { .. }))
-        .count() as u64;
-    changing.log = Log::new(ChangeKind::Sync, sender.as_deref(), by)
-        .keeping_send(lossy >= rules::LARGE_CHANGE);
+    changing.log = Log::new(ChangeKind::Sync, sender.as_deref(), by);
     let before = db::head(&mut conn, id).await?;
     let mut results = Vec::with_capacity(request.ops.len());
     let mut conflicted = false;
@@ -836,10 +834,6 @@ pub(crate) async fn commit(
                 }
             },
         }
-    }
-    // also after a failure: what was done counts
-    if let Err(e) = changing.log.finish(&mut conn).await {
-        tracing::warn!("sync: the record of a send could not be closed: {e}");
     }
     let head = db::head(&mut conn, id).await?;
     drop(conn);
@@ -868,9 +862,11 @@ pub(crate) async fn resolve(
     let mut changing = Changing::open(state, id).await?;
     let mut conn = state.pool.acquire().await?;
     let share = state.config.share.lock.clone().lock_owned().await;
-    let chosen = db::conflict(&mut conn, id, conflict_id)
+    let mut chosen = db::conflict(&mut conn, id, conflict_id)
         .await?
         .ok_or_else(error::not_found)?;
+    // for the name of a copy
+    Names::load(state).await.author(&mut chosen.author);
     let current = changing.live_entry(&mut conn, &chosen.path).await?;
     if current.as_ref().map(|e| &e.version) != request.current_version.as_ref() {
         return Err(error::stale());
@@ -894,6 +890,10 @@ pub(crate) async fn resolve(
                 return Err(error::name_taken());
             }
             let copy = changing.copy_name(&mut conn, &chosen).await?;
+            // a copy of an app's settings is not one of the files synchronised: no device would get it
+            if state.config.app_settings && changing.excludes.is_excluded(&copy, false) {
+                return Err(error::bad_request("除外されています"));
+            }
             changing
                 .must_write(&mut conn, &copy, &chosen.content)
                 .await?;
@@ -954,10 +954,6 @@ pub(crate) async fn revert(
     let entry = history::record(&mut conn, id, change)
         .await?
         .ok_or_else(error::not_found)?;
-    // a send is only taken back
-    if entry.part_of.is_some() && request.mode != RevertMode::Undo {
-        return Err(error::not_found());
-    }
     if entry.gap_after && request.mode == RevertMode::Point {
         return Err(error::bad_request("この時点には戻せません"));
     }

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use pinohub_sync_protocol::hash::hash_bytes;
 use server_kit::testing::Listening;
 use tokio::runtime::Runtime;
 
@@ -185,6 +186,32 @@ impl DevSync {
         self.dir.join("share")
     }
 
+    /// pinohub's data directory.
+    pub fn data(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+
+    /// Reads what is in a user's 「アプリの設定」 into its index.
+    pub fn reconcile_app_settings(&self, login: &str, folder: &str) {
+        let users = &self.running.server.1;
+        let user = hash_bytes(login.as_bytes());
+        self.block_on(async {
+            for state in users.states().await {
+                if state.config.data_dir.ends_with(&user) {
+                    crate::scan::reconcile(&state, folder)
+                        .await
+                        .map_err(|e| e.message)
+                        .expect("read the app settings");
+                }
+            }
+        });
+    }
+
+    pub fn backup(&self) {
+        self.block_on(self.running.server.backup())
+            .expect("back up");
+    }
+
     /// A sync folder's directory on the share.
     pub fn folder(&self, id: &str) -> PathBuf {
         let path: String = self.block_on(async {
@@ -218,7 +245,8 @@ impl DevSync {
                 "ALTER TABLE entries DROP COLUMN maker",
                 "ALTER TABLE folders DROP COLUMN history_seq",
                 "ALTER TABLE folders DROP COLUMN history_gap",
-                "DELETE FROM _sqlx_migrations WHERE version = 2",
+                // 4 adds a column to `reports`, which 2 makes again
+                "DELETE FROM _sqlx_migrations WHERE version IN (2, 4)",
             ] {
                 sqlx::query(statement)
                     .execute(&self.running.server.0.pool)

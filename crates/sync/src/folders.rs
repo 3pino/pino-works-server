@@ -5,17 +5,18 @@ use std::io;
 
 use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
-use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes};
-use pinohub_sync_protocol::path as names;
+use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes, patterns};
 use pinohub_sync_protocol::{
     ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareEntry, ShareSummary,
 };
+use pinohub_sync_protocol::{app_settings, path as names};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder};
+use crate::naming::Names;
 use crate::share::{self, Disk, Held, Stat};
-use crate::{State, blocking, devices, error, history, lock, objects, scan};
+use crate::{State, blocking, devices, error, lock, objects, scan};
 
 pub(crate) async fn info(
     state: &State,
@@ -48,8 +49,8 @@ pub(crate) async fn info(
         files,
         bytes,
         conflicts,
-        devices: devices::list(conn, &folder.id).await?,
-        large_changes: history::large(conn, &folder.id).await?,
+        devices: devices::list(conn, &folder.id, &Names::load(state).await).await?,
+        conditions: true,
     })
 }
 
@@ -120,7 +121,10 @@ fn check_case(held: &Held, path: &str) -> AppResult<()> {
 
 /// A path of `public/` which can be a sync folder.
 fn check_path(state: &State, path: &str) -> AppResult<()> {
-    if names::check_path(path).is_err() {
+    if names::check_path(path).is_err()
+        // 「アプリの設定」 is one folder for each user
+        || (state.config.app_settings && path != app_settings::PATH)
+    {
         return Err(invalid_path("このパスは使えません"));
     }
     let top = path.split('/').next().unwrap_or_default();
@@ -293,10 +297,12 @@ pub(crate) async fn create(state: &State, request: CreateFolder) -> AppResult<Fo
     info(state, &mut conn, &folder).await
 }
 
+/// `base`: the exclude list as the sender read it; see `UpdateFolder`.
 pub(crate) async fn update(
     state: &State,
     id: &str,
     settings: FolderSettings,
+    base: Option<Vec<String>>,
 ) -> AppResult<FolderInfo> {
     check_settings(&settings)?;
     {
@@ -305,6 +311,10 @@ pub(crate) async fn update(
         let old = db::folder(&mut conn, id)
             .await?
             .ok_or_else(error::folder_not_found)?;
+        // another device changed the list since the sender read it
+        if base.is_some_and(|base| base != patterns(&old.settings)) {
+            return Err(error::stale());
+        }
         let settings = settings_of(Some(&old.settings), settings);
         db::set_settings(&mut conn, id, &settings).await?;
     }
@@ -320,6 +330,10 @@ pub(crate) async fn update(
 
 /// Unregisters a folder. Its files stay on the share.
 pub(crate) async fn remove(state: &State, id: &str) -> AppResult<()> {
+    // it stays, with its earlier versions
+    if state.config.app_settings {
+        return Err(error::bad_request("アプリの設定は解除できません"));
+    }
     let _registry = state.registry.lock().await;
     let _folder = state.lock_folder(id).await;
     let mut conn = state.pool.acquire().await?;

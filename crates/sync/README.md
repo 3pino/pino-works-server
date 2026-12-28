@@ -1,6 +1,6 @@
 # sync-server
 
-最終更新: v0.3.17
+最終更新: v0.3.18
 
 [Pinohub](https://github.com/3pino/pinohub) の Pinohub Sync のサーバー側です。pino-works-server が `/pinohub/api/sync` に載せます。API は [pinohub の development/sync.md](https://github.com/3pino/pinohub/blob/main/development/sync.md) にあります。
 
@@ -18,6 +18,15 @@
 `.disnans-sync/` は、Disnans のバックアップに含まれません。
 
 `sync.db` を開けない場合は、同期の API のみ 503 を返します。ほかのアプリは動きます。
+
+## アプリの設定
+
+`/pinohub/api/sync/private` は、利用者ごとの「アプリの設定」です。API は同じです。
+
+- データは `<PINO_DATA_DIR>/pinohub/private/<ログイン名のハッシュ>/` に置きます（所有者のみ読める権限）。共有、SMB には出ません。
+- 同期フォルダは `apps` の 1 つで、解除できません。
+- 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`disnans/drafts/` の下書きのみです。
+- 自動更新の前に、利用者ごとの `backup/` にも DB の写しを取ります。
 
 ## 共有に直接書いた変更
 
