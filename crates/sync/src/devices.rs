@@ -31,6 +31,7 @@ pub(crate) async fn report(
     device: &str,
     login: &str,
     report: &DeviceReport,
+    conditions: bool,
 ) -> Result<(), sqlx::Error> {
     let seq = i64::try_from(report.seq).unwrap_or(i64::MAX);
     let done = !report.paused && !report.syncing && pending(conn, folder, device, seq).await? == 0;
@@ -38,11 +39,12 @@ pub(crate) async fn report(
     let name: String = report.name.chars().take(100).collect();
     sqlx::query(
         "INSERT INTO reports
-             (folder, device, login, name, mobile, seq, syncing, paused, at_ms, synced_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (folder, device, login, name, mobile, seq, syncing, paused, at_ms, synced_ms, conditions)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (folder, device) DO UPDATE SET login = excluded.login, name = excluded.name,
              mobile = excluded.mobile, seq = excluded.seq, syncing = excluded.syncing, paused = excluded.paused,
-             at_ms = excluded.at_ms, synced_ms = COALESCE(excluded.synced_ms, reports.synced_ms)",
+             at_ms = excluded.at_ms, synced_ms = COALESCE(excluded.synced_ms, reports.synced_ms),
+             conditions = excluded.conditions",
     )
     .bind(folder)
     .bind(device)
@@ -54,6 +56,7 @@ pub(crate) async fn report(
     .bind(report.paused)
     .bind(now)
     .bind(done.then_some(now))
+    .bind(conditions)
     .execute(conn)
     .await?;
     Ok(())
@@ -86,6 +89,7 @@ pub(crate) async fn list(
             ),
             pending,
             synced_ms: row.try_get("synced_ms")?,
+            outdated: !row.try_get::<bool, _>("conditions")?,
             id,
         });
     }

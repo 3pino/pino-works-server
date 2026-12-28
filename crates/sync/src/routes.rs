@@ -1,12 +1,13 @@
 //! The API. The user is known as in pinohub's other API (Tailscale); a device also sends its
 //! pinohub id.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State as AxumState};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -14,12 +15,13 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use pinohub_server::Profile;
 use pinohub_sync_protocol::api::{
-    ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest, CommitResponse,
-    ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList, MAX_COMMIT_BYTES,
-    MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION, PendingRequest,
-    ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries, UpdateFolder,
-    VersionList, code,
+    CONDITIONS_HEADER, ChangeDetail, ChangeList, ChangesQuery, ChangesResponse, CommitRequest,
+    CommitResponse, ConflictList, CreateFolder, DEVICE_HEADER, DeviceReport, FolderList,
+    MAX_COMMIT_BYTES, MissingRequest, MissingResponse, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    PendingRequest, ResolveRequest, RestoreRequest, RevertRequest, RevertResponse, ShareEntries,
+    UpdateFolder, VersionList, code,
 };
+use pinohub_sync_protocol::exclude;
 use pinohub_sync_protocol::history;
 use pinohub_sync_protocol::{Author, Entry, FolderInfo, ShareSummary, Via, hash, path as names};
 use serde::Deserialize;
@@ -62,6 +64,7 @@ pub(crate) fn router(state: Arc<State>) -> Router {
         .route("/folders/{id}/history/{change}", get(change))
         .route("/folders/{id}/history/{change}/revert", post(revert))
         .route("/folders/{id}/devices/me", put(report).delete(leave))
+        .route_layer(middleware::from_fn_with_state(state.clone(), conditions))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_BYTES))
         .layer(middleware::from_fn(protocol))
         .layer(middleware::from_fn_with_state(
@@ -78,13 +81,47 @@ async fn protocol(request: Request, next: Next) -> Response {
     if theirs.is_some_and(|value| value.as_bytes() == ours.as_bytes()) {
         next.run(request).await
     } else {
-        AppError::new(
-            StatusCode::UPGRADE_REQUIRED,
-            code::UPGRADE_REQUIRED,
-            "アプリかサーバーの更新が必要です",
-        )
-        .into_response()
+        upgrade_required()
     }
+}
+
+fn upgrade_required() -> Response {
+    AppError::new(
+        StatusCode::UPGRADE_REQUIRED,
+        code::UPGRADE_REQUIRED,
+        "アプリかサーバーの更新が必要です",
+    )
+    .into_response()
+}
+
+/// A sync folder whose exclude list has lines with a condition is refused to an app which does not
+/// know them: it would send and receive what is left out on its device. Removing and leaving it
+/// still work.
+async fn conditions(
+    AxumState(state): Shared,
+    Path(params): Path<HashMap<String, String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let unaware = !request.headers().contains_key(CONDITIONS_HEADER);
+    if let Some(id) = params.get("id")
+        && unaware
+        && request.method() != Method::DELETE
+    {
+        match has_conditions(&state, id).await {
+            Ok(false) => {}
+            Ok(true) => return upgrade_required(),
+            Err(e) => return e.into_response(),
+        }
+    }
+    next.run(request).await
+}
+
+/// false for an unknown folder: the request is answered by what it asks.
+async fn has_conditions(state: &State, id: &str) -> AppResult<bool> {
+    let mut conn = state.pool.acquire().await?;
+    let folder = db::folder(&mut conn, id).await?;
+    Ok(folder.is_some_and(|folder| exclude::has_conditions(&folder.settings)))
 }
 
 /// A request's JSON. What cannot be read, a value of a later version included, is a bad request.
@@ -193,7 +230,7 @@ async fn update(
     Path(id): Path<String>,
     Sent(request): Sent<UpdateFolder>,
 ) -> AppResult<Json<FolderInfo>> {
-    detached(async move { folders::update(&state, &id, request.settings).await })
+    detached(async move { folders::update(&state, &id, request.settings, request.base).await })
         .await
         .map(Json)
 }
@@ -592,8 +629,9 @@ async fn report(
     if !listed.is_empty() {
         request.name = listed;
     }
+    let aware = headers.contains_key(CONDITIONS_HEADER);
     let mut conn = state.pool.acquire().await?;
-    devices::report(&mut conn, &id, &device, &user.login_name, &request).await?;
+    devices::report(&mut conn, &id, &device, &user.login_name, &request, aware).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

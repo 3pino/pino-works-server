@@ -263,6 +263,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "conditions"
+version = "0.1.0"
+source = "git+https://github.com/3pino/tauri-kit?rev=4081a4d51536ea47d53cf15e402aec797131bae7#4081a4d51536ea47d53cf15e402aec797131bae7"
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1787,8 +1792,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.19",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-core 0.3.20-beta.3",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "semver",
  "serde",
@@ -1846,13 +1851,13 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.19"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.19#b621b44280980e50359c0376a8030a4004b03408"
+version = "0.3.20-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=adc9de1e5a9887d069668237f52f602a8d16d4a9#adc9de1e5a9887d069668237f52f602a8d16d4a9"
 dependencies = [
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1874,9 +1879,10 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.19"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.19#b621b44280980e50359c0376a8030a4004b03408"
+version = "0.3.20-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=adc9de1e5a9887d069668237f52f602a8d16d4a9#adc9de1e5a9887d069668237f52f602a8d16d4a9"
 dependencies = [
+ "conditions",
  "ignore",
  "serde",
  "sha2",
@@ -2832,9 +2838,9 @@ dependencies = [
  "jiff",
  "notify 9.0.1",
  "pinohub-server",
- "pinohub-sync-core 0.3.19",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-core 0.3.20-beta.3",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "rustix",
  "serde",
