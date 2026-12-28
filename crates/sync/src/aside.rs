@@ -21,6 +21,7 @@ const KEEP_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 pub(crate) fn share_author() -> Author {
     Author {
         device: String::new(),
+        device_id: String::new(),
         user: String::new(),
         via: Via::Share,
     }

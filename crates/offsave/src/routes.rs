@@ -35,6 +35,7 @@ pub fn router() -> Router<SharedState> {
         .route("/friends/{id}", delete(remove_friend))
         .route("/devices", post(register_device))
         .route("/devices/{id}", delete(remove_device))
+        .route("/devices/{id}/name", put(rename_device))
         .route("/users/{id}/status", get(user_status))
         .route("/users/{id}/usage", get(user_usage))
         .route("/users/{id}/pages", get(user_pages))
@@ -264,17 +265,22 @@ struct DeviceRegistered {
     token: String,
 }
 
-async fn register_device(
-    State(state): State<SharedState>,
-    CurrentUser(user): CurrentUser<UserRow>,
-    Json(body): Json<DeviceRegistration>,
-) -> AppResult<Json<DeviceRegistered>> {
-    let name = body.name.trim();
+fn device_name(sent: &str) -> AppResult<&str> {
+    let name = sent.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(AppError::bad_request(
             "デバイス名は 1〜60 文字にしてください",
         ));
     }
+    Ok(name)
+}
+
+async fn register_device(
+    State(state): State<SharedState>,
+    CurrentUser(user): CurrentUser<UserRow>,
+    Json(body): Json<DeviceRegistration>,
+) -> AppResult<Json<DeviceRegistered>> {
+    let name = device_name(&body.name)?;
     if !matches!(body.platform.as_str(), "android" | "windows" | "linux") {
         return Err(AppError::bad_request(
             "platform は android / windows / linux のいずれかです",
@@ -293,6 +299,29 @@ async fn register_device(
         device: row.to_info(),
         token,
     }))
+}
+
+#[derive(Deserialize)]
+struct DeviceName {
+    name: String,
+}
+
+/// 本人のデバイスの名前を変える。アプリが、tailnet の名前が変わったときに送る。
+async fn rename_device(
+    State(state): State<SharedState>,
+    CurrentUser(user): CurrentUser<UserRow>,
+    Path(id): Path<String>,
+    Json(body): Json<DeviceName>,
+) -> AppResult<Json<serde_json::Value>> {
+    let name = device_name(&body.name)?;
+    let device = devices::get(&state.pool, &id)
+        .await?
+        .filter(|d| d.removed_at.is_none() && d.user_id == user.id)
+        .ok_or_else(|| AppError::not_found("デバイスがありません"))?;
+    if device.name != name {
+        devices::rename(&state.pool, &device.id, &device.name, name).await?;
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn remove_device(

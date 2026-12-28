@@ -254,6 +254,7 @@ impl Record {
             kind: kind_of(&row.try_get::<String, _>("kind")?),
             author: Author {
                 device: row.try_get("name")?,
+                device_id: row.try_get("device")?,
                 user: row.try_get("login")?,
                 via: if via == "share" {
                     Via::Share
