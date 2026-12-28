@@ -10,15 +10,14 @@ use sync_server::testing::DevSync;
 
 /// What each device's pinohub tells the server.
 fn pinohub_names(server: &DevSync, device: &str, name: &str) {
-    server
-        .block_on(pinohub_server::push::register_device(
-            &server.pinohub().state().pool,
-            device,
-            "dev@local",
-            name,
-            "linux",
-        ))
-        .expect("register the device");
+    let registered = server.block_on(pinohub_server::push::register_device(
+        &server.pinohub().state().pool,
+        device,
+        "dev@local",
+        name,
+        "linux",
+    ));
+    assert!(registered.is_ok());
 }
 
 #[test]
