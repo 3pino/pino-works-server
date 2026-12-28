@@ -571,6 +571,31 @@ pub(crate) async fn keep_version(
     Ok(())
 }
 
+/// The version which has a content which a device sent and keeps, while the file has it merged with another's: made
+/// when there is none.
+pub(crate) async fn sent_version(
+    conn: &mut SqliteConnection,
+    folder: &str,
+    path: &str,
+    content: &Content,
+    by: &Author,
+) -> Result<String, sqlx::Error> {
+    let there: Option<String> = sqlx::query_scalar(
+        "SELECT version FROM versions WHERE folder = ? AND path = ? AND hash = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(folder)
+    .bind(path)
+    .bind(&content.hash)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(version) = there {
+        return Ok(version);
+    }
+    let version = new_id();
+    add_version(conn, folder, path, &version, Some(content), by, false).await?;
+    Ok(version)
+}
+
 /// The version was replaced by a change which was not based on it.
 pub(crate) async fn mark_lost(
     conn: &mut SqliteConnection,

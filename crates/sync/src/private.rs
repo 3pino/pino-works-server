@@ -28,6 +28,10 @@ use tower::ServiceExt;
 
 use crate::{BoxError, Config, PUBLIC, Share, State, routes};
 
+/// What is kept free on the disk of the data directory, which the apps' DBs are on: Kakiume's dictionaries are
+/// hundreds of MB.
+const MIN_FREE_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// One user's server.
 #[derive(Clone)]
 struct Instance {
@@ -101,8 +105,8 @@ impl Users {
             reserved: Vec::new(),
         };
         config.app_settings = true;
-        // a few small files, beside the DBs of the apps, which are written however full the disk is
-        config.min_free_bytes = 0;
+        // the share's own limit is of the share: this one is beside the DBs of the apps
+        config.min_free_bytes = config.min_free_bytes.min(MIN_FREE_BYTES);
         let state = crate::open(config, self.pinohub.clone()).await?;
         let instance = Instance {
             router: routes::router(state.clone()),

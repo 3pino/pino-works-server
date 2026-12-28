@@ -1,6 +1,6 @@
 # sync-server
 
-最終更新: v0.3.18
+最終更新: v0.3.20
 
 [Pinohub](https://github.com/3pino/pinohub) の Pinohub Sync のサーバー側です。pino-works-server が `/pinohub/api/sync` に載せます。API は [pinohub の development/sync.md](https://github.com/3pino/pinohub/blob/main/development/sync.md) にあります。
 
@@ -25,7 +25,10 @@
 
 - データは `<PINO_DATA_DIR>/pinohub/private/<ログイン名のハッシュ>/` に置きます（所有者のみ読める権限）。共有、SMB には出ません。
 - 同期フォルダは `apps` の 1 つで、解除できません。
-- 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`widfull/settings.jsonc`、`disnans/drafts/` の下書きのみです。デバイスは、同期フォルダの `apps` にあるアプリの分のみを送ります。
+- 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`widfull/settings.jsonc`、`disnans/drafts/` の下書き、Kakiume の `settings.jsonc`・`user/`・`app/dictionaries/` と学習履歴のみです。デバイスは、同期フォルダの `apps` にあるアプリの分のみを送ります。
+- Kakiume の学習履歴は `journals/<同期フォルダの ID>/` に置き、行を足すのみです（`GET`・`POST /folders/{id}/journal`）。版・履歴・通知はありません。内容は入力した文章なので、ログに出しません。
+- Kakiume の登録語（`user/user_dictionary.tsv`）は、両方で変えた場合に行の単位で合わせます。削除した行は戻りません。
+- 辞書を受け取るため、データのディスクに 1 GiB（共有の下限が小さい場合はその値）を残せない内容は受け取りません。
 - 自動更新の前に、利用者ごとの `backup/` にも DB の写しを取ります。
 
 ## 共有に直接書いた変更

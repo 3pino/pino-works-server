@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
@@ -22,6 +22,7 @@ use pinohub_sync_protocol::rules::{self, Current, DeleteDecision, MkdirDecision,
 use pinohub_sync_protocol::{
     Author, ChangeKind, Conflict, Content, Entry, EntryKind, Failure, MassCounts, Via,
 };
+use pinohub_sync_protocol::{app_settings, hash, lines};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
@@ -376,7 +377,62 @@ impl<'a> Changing<'a> {
                 db::keep_version(conn, &self.folder.id, path, &content, &self.log.by).await?;
                 OpResult::Superseded { current }
             }
+            (PutDecision::Merge, Some(current)) => {
+                self.merge(conn, path, &content, base, current).await?
+            }
             (_, current) => OpResult::Stale { current },
+        })
+    }
+
+    /// Both sides changed a list of lines: the file gets the lines of both, without those which either removed. What
+    /// was sent stays a version, on which the device's later changes are based.
+    async fn merge(
+        &mut self,
+        conn: &mut SqliteConnection,
+        path: &str,
+        sent: &Content,
+        base: Option<&str>,
+        current: Entry,
+    ) -> AppResult<OpResult> {
+        let before = match base {
+            Some(base) => db::version_content(conn, &self.folder.id, path, base).await?,
+            None => None,
+        };
+        let (Some(before), Some(theirs)) = (before, current.content.clone()) else {
+            return Ok(OpResult::Stale {
+                current: Some(current),
+            });
+        };
+        let sync_dir = self.held.sync_dir();
+        let read = |hash: &str| fs::read(objects::path(&sync_dir, hash)).map_err(error::io);
+        let merged = lines::three_way(
+            &read(&before.hash)?,
+            &read(&theirs.hash)?,
+            &read(&sent.hash)?,
+        );
+        let kept = db::sent_version(conn, &self.folder.id, path, sent, &self.log.by).await?;
+        let found = hash::hash_bytes(&merged);
+        if found == theirs.hash {
+            return Ok(OpResult::Merged { current, kept });
+        }
+        let temporary = objects::temporary(&sync_dir).join(db::new_id());
+        let stored = fs::File::create_new(&temporary)
+            .and_then(|mut to| to.write_all(&merged).and_then(|()| to.sync_all()))
+            .and_then(|()| objects::adopt(&sync_dir, &temporary, &found));
+        if let Err(e) = stored {
+            let _ = fs::remove_file(&temporary);
+            return Err(error::io(e));
+        }
+        let content = Content {
+            hash: found,
+            size: merged.len() as u64,
+            executable: sent.executable,
+            modified_ms: db::now_ms(),
+            edited_ms: theirs.edited_ms.max(sent.edited_ms),
+        };
+        Ok(match self.write_file(conn, path, &content).await? {
+            Written::Done(current) => OpResult::Merged { current, kept },
+            other => self.refused(&other, Some(current)),
         })
     }
 
@@ -400,6 +456,7 @@ impl<'a> Changing<'a> {
             base,
             base_hash: based_on.as_ref().map(|c| c.hash.as_str()),
             edited_ms: content.edited_ms,
+            merge: self.state.config.app_settings && app_settings::is_merged(path),
         };
         Ok(rules::decide_put(
             self.folder.settings.conflict,
@@ -591,7 +648,8 @@ impl<'a> Changing<'a> {
                             Some(&known.entry),
                         )
                         .await?;
-                    changed += u64::from(decision == PutDecision::Write);
+                    changed +=
+                        u64::from(matches!(decision, PutDecision::Write | PutDecision::Merge));
                 }
                 (Op::Put { content, .. }, None) => added.push(content.hash.as_str()),
                 _ => {}

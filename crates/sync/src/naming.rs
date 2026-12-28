@@ -51,6 +51,7 @@ impl Names {
             OpResult::Applied { entry }
             | OpResult::Conflict { current: entry, .. }
             | OpResult::Superseded { current: entry }
+            | OpResult::Merged { current: entry, .. }
             | OpResult::Stale {
                 current: Some(entry),
             } => self.entry(entry),

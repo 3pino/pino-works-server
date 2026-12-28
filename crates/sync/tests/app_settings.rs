@@ -9,7 +9,9 @@ use std::path::PathBuf;
 
 use common::{App, DESK, LAPTOP, register, start};
 use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
-use pinohub_sync_protocol::api::{ChangesQuery, Choice, Op, OpResult, ResolveRequest, code};
+use pinohub_sync_protocol::api::{
+    ChangesQuery, Choice, JournalQuery, Op, OpResult, ResolveRequest, code,
+};
 use pinohub_sync_protocol::hash;
 use sync_server::testing::DevSync;
 
@@ -133,7 +135,11 @@ fn only_the_apps_settings_are_taken() {
         "fixplor/settings.jsonc.before-migration-1",
         "pinohub/settings.jsonc",
         "pinohub/secrets/tailscale.json",
-        "kakiume/settings.jsonc",
+        "kakiume/app/models/zenz.gguf",
+        "kakiume/app/local/migration-state.json",
+        "kakiume/app/old/diag/keys.log",
+        // the learning is not a file of the sync
+        "kakiume/app/learning.tsv",
         "offsave/secrets/token",
         "widfull/local/widgets.json",
         "disnans/drafts/notes.txt",
@@ -181,7 +187,10 @@ fn there_is_one_folder_and_it_stays() {
     let folders = remote.folders().expect("folders");
     assert_eq!(folders.len(), 1);
     // the apps whose files a device may send
-    assert_eq!(folders[0].apps, ["fixplor", "offsave", "disnans", "widfull"]);
+    assert_eq!(
+        folders[0].apps,
+        ["fixplor", "offsave", "disnans", "widfull", "kakiume"]
+    );
 }
 
 #[test]
@@ -210,6 +219,101 @@ fn a_conflict_is_not_kept_under_another_name() {
     let chosen = ann.entry(SETTINGS).content.expect("content");
     assert_eq!(ann.text(&chosen.hash), "{\"version\":1,\"b\":1}");
     assert_eq!(ann.entries().len(), 2, "the folder of the app and its file");
+}
+
+const LEARNING: &str = "kakiume/app/learning.tsv";
+const WORDS: &str = "kakiume/user/user_dictionary.tsv";
+
+fn journal(from: u64, last: &str) -> JournalQuery {
+    JournalQuery {
+        path: LEARNING.into(),
+        from,
+        last: last.into(),
+    }
+}
+
+#[test]
+fn the_learning_of_all_devices_is_joined_line_by_line() {
+    let server = start();
+    let ann = started(&server, ANN);
+    let desk = app_settings(&server, ANN, DESK);
+    let add = |remote: &HttpRemote, from: u64, last: &str, lines: &str| {
+        let query = journal(from, last);
+        let part = remote.append_journal(&ann.folder, &query, lines.as_bytes().to_vec());
+        let part = part.expect("append");
+        (part.from, String::from_utf8(part.bytes).unwrap())
+    };
+    assert_eq!(add(&ann.remote, 0, "", "# h\na\n"), (0, "# h\na\n".into()));
+    // the other device's, and what the two have in common once
+    assert_eq!(add(&desk, 0, "", "# h\nb\n"), (0, "# h\na\nb\n".into()));
+    // read on from where it was left
+    let at = pinohub_sync_protocol::lines::last_line_hash(b"# h\na\n");
+    let part = ann.remote.journal(&ann.folder, &journal(6, &at));
+    assert_eq!(part.expect("journal").bytes, b"b\n");
+    // one which does not have what was read is answered from the start
+    let part = ann.remote.journal(&ann.folder, &journal(6, "other"));
+    assert_eq!(part.expect("journal").from, 0);
+    // only the listed journals, and only of the app settings
+    let other = JournalQuery {
+        path: "kakiume/app/local/x.tsv".into(),
+        from: 0,
+        last: String::new(),
+    };
+    assert!(ann.remote.journal(&ann.folder, &other).is_err());
+    let shared = HttpRemote::new(&server.url(), LAPTOP, client_of(ANN));
+    assert!(shared.journal(&ann.folder, &journal(0, "")).is_err());
+    let bob = app_settings(&server, BOB, DESK);
+    assert!(bob.journal(&ann.folder, &journal(0, "")).is_err());
+    // it is not an entry of the folder, and it is there after a restart
+    assert!(ann.entries().is_empty());
+    let server = server.restart();
+    let remote = app_settings(&server, ANN, LAPTOP);
+    let part = remote.journal(&ann.folder, &journal(0, ""));
+    assert_eq!(part.expect("journal").bytes, b"# h\na\nb\n");
+}
+
+#[test]
+fn a_word_removed_on_one_device_does_not_come_back_with_anothers_change() {
+    let server = start();
+    let ann = started(&server, ANN);
+    let first = ann.applied(WORDS, "x\ny\n", None);
+    ann.applied(WORDS, "y\n", Some(&first));
+    // made from the first too
+    let merged = ann.put(WORDS, "x\ny\nz\n", Some(&first));
+    let OpResult::Merged { current, kept } = merged else {
+        panic!("not merged: {merged:?}");
+    };
+    let hash = current.content.expect("content").hash;
+    assert_eq!(ann.text(&hash), "y\nz\n");
+    assert_eq!(
+        fs::read_to_string(kept_file(&server, WORDS)).unwrap(),
+        "y\nz\n"
+    );
+    // a later change of that device, before it has the merged one: the word it takes out again stays out
+    let sent = ann
+        .remote
+        .versions(&ann.folder, WORDS)
+        .expect("versions")
+        .into_iter()
+        .find(|v| v.version == kept)
+        .expect("the version which was sent");
+    assert_eq!(ann.text(&sent.content.expect("content").hash), "x\ny\nz\n");
+    let again = ann.put(
+        WORDS,
+        "y\n",
+        Some(&pinohub_sync_protocol::Entry {
+            version: kept,
+            ..ann.entry(WORDS)
+        }),
+    );
+    let OpResult::Merged { current, .. } = again else {
+        panic!("not merged: {again:?}");
+    };
+    assert_eq!(ann.text(&current.content.expect("content").hash), "y\n");
+}
+
+fn kept_file(server: &DevSync, path: &str) -> PathBuf {
+    kept(server, ANN).join(path)
 }
 
 #[test]
