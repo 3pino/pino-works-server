@@ -4,6 +4,7 @@ use pinohub_sync_protocol::api::DeviceReport;
 use pinohub_sync_protocol::{Device, rules};
 use sqlx::{Row, SqliteConnection};
 
+use crate::naming::Names;
 use crate::{WATCHER_AGE, db};
 
 /// The files changed after `seq` by others than the device.
@@ -66,6 +67,7 @@ pub(crate) async fn report(
 pub(crate) async fn list(
     conn: &mut SqliteConnection,
     folder: &str,
+    names: &Names,
 ) -> Result<Vec<Device>, sqlx::Error> {
     let now = db::now_ms();
     let since = now.saturating_sub(WATCHER_AGE.as_millis() as i64);
@@ -78,8 +80,13 @@ pub(crate) async fn list(
     for row in rows {
         let id: String = row.try_get("device")?;
         let pending = pending(conn, folder, &id, row.try_get("seq")?).await?;
+        let login: String = row.try_get("login")?;
+        let name = match names.of(&id, &login) {
+            Some(name) => name.to_owned(),
+            None => row.try_get("name")?,
+        };
         devices.push(Device {
-            name: row.try_get("name")?,
+            name,
             mobile: row.try_get("mobile")?,
             status: rules::device_status(
                 row.try_get("paused")?,

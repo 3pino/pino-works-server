@@ -90,6 +90,31 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<DeviceRow>, sqlx:
         .await
 }
 
+/// 名前を変える。記録の文に入っている名前（文の先頭と「デバイス「…」」）も、今の名前にする。
+pub async fn rename(pool: &SqlitePool, id: &str, old: &str, new: &str) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE devices SET name = ? WHERE id = ?")
+        .bind(new)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE events SET message = CASE
+             WHEN substr(message, 1, length(?1) + 1) IN (?1 || ' ', ?1 || ':')
+                 THEN ?2 || substr(message, length(?1) + 1)
+             WHEN substr(message, 1, length(?1) + 6) = 'デバイス「' || ?1 || '」'
+                 THEN 'デバイス「' || ?2 || '」' || substr(message, length(?1) + 7)
+             ELSE message END
+         WHERE device_id = ?3",
+    )
+    .bind(old)
+    .bind(new)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
+}
+
 /// 削除していないデバイス。
 pub async fn list_for_user(pool: &SqlitePool, user_id: &str) -> Result<Vec<DeviceRow>, sqlx::Error> {
     sqlx::query_as("SELECT * FROM devices WHERE user_id = ? AND removed_at IS NULL ORDER BY created_at")

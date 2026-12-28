@@ -15,6 +15,7 @@ mod devices;
 mod error;
 mod folders;
 mod history;
+mod naming;
 mod objects;
 mod routes;
 mod scan;

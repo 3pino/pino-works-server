@@ -472,6 +472,32 @@ async fn resent_unlock_is_notified_only_once() {
 }
 
 #[tokio::test]
+async fn a_renamed_device_has_the_new_name_in_the_list_and_the_records() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (alice_id, _) = make_friends(&alice, &bob).await;
+    let phone = alice.device("phone").await;
+    let path = format!("/devices/{}/name", phone.id);
+
+    // only the owner
+    let (code, v) = bob.put(&path, json!({ "name": "pixel" })).await;
+    assert_eq!(code, 404, "{v}");
+    let (code, v) = alice.put(&path, json!({ "name": "  " })).await;
+    assert_eq!(code, 400, "{v}");
+    let (code, v) = alice.put(&path, json!({ "name": "pixel" })).await;
+    assert_eq!(code, 200, "{v}");
+
+    assert_eq!(bob.status(&alice_id).await.devices[0].name, "pixel");
+    let events: Vec<Event> = serde_json::from_value(bob.get("/events").await.1).unwrap();
+    let added = events
+        .iter()
+        .find(|e| e.kind == EventKind::DeviceAdded)
+        .unwrap();
+    assert_eq!(added.device_name.as_deref(), Some("pixel"));
+    assert_eq!(added.message, "デバイス「pixel」（android）が追加されました");
+}
+
+#[tokio::test]
 async fn client_reports_unsupported_browser_and_clock_skew() {
     let s = DevServer::start().await;
     let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));

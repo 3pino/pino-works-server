@@ -238,6 +238,7 @@ fn author_of(row: &SqliteRow) -> Result<Author, sqlx::Error> {
     let via: String = row.try_get("via")?;
     Ok(Author {
         device: row.try_get("device")?,
+        device_id: row.try_get("device_id")?,
         user: row.try_get("login")?,
         via: if via == "share" {
             Via::Share
@@ -449,8 +450,8 @@ pub(crate) async fn record(
     sqlx::query(
         "INSERT OR REPLACE INTO entries (folder, path, key, kind, hash, size, executable,
              modified_ms, edited_ms, version, seq, at_ms, device, login, via, disk, checked_ms,
-             maker)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             maker, device_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(folder)
     .bind(path)
@@ -470,6 +471,7 @@ pub(crate) async fn record(
     .bind(seen.map(|(stat, _)| stat.signature.as_str()))
     .bind(seen.map(|(_, at)| at).unwrap_or_default())
     .bind(log.maker())
+    .bind(&by.device_id)
     .execute(&mut *conn)
     .await?;
     add_version(conn, folder, path, &new.version, content, by, false).await?;
@@ -525,8 +527,8 @@ async fn add_version(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO versions (folder, path, version, hash, size, executable, modified_ms,
-             edited_ms, at_ms, device, login, via, lost)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             edited_ms, at_ms, device, login, via, lost, device_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(folder)
     .bind(path)
@@ -541,6 +543,7 @@ async fn add_version(
     .bind(&by.user)
     .bind(via_text(by.via))
     .bind(lost)
+    .bind(&by.device_id)
     .execute(conn)
     .await?;
     Ok(())
@@ -695,8 +698,8 @@ pub(crate) async fn add_conflict(
     let id = new_id();
     sqlx::query(
         "INSERT INTO conflicts (id, folder, path, hash, size, executable, modified_ms, edited_ms,
-             at_ms, device, login, via)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             at_ms, device, login, via, device_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(folder)
@@ -710,6 +713,7 @@ pub(crate) async fn add_conflict(
     .bind(&by.device)
     .bind(&by.user)
     .bind(via_text(by.via))
+    .bind(&by.device_id)
     .execute(conn)
     .await?;
     Ok(id)

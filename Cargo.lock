@@ -1792,8 +1792,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.20-beta.3",
- "pinohub-sync-protocol 0.3.20-beta.3",
+ "pinohub-sync-core 0.3.20-beta.5",
+ "pinohub-sync-protocol 0.3.20-beta.5",
  "reqwest",
  "semver",
  "serde",
@@ -1851,13 +1851,13 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.20-beta.3"
-source = "git+https://github.com/3pino/pinohub?rev=adc9de1e5a9887d069668237f52f602a8d16d4a9#adc9de1e5a9887d069668237f52f602a8d16d4a9"
+version = "0.3.20-beta.5"
+source = "git+https://github.com/3pino/pinohub?rev=d3d048ed5061555553c6327bb5e141e824993a0a#d3d048ed5061555553c6327bb5e141e824993a0a"
 dependencies = [
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.20-beta.3",
+ "pinohub-sync-protocol 0.3.20-beta.5",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1879,8 +1879,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.20-beta.3"
-source = "git+https://github.com/3pino/pinohub?rev=adc9de1e5a9887d069668237f52f602a8d16d4a9#adc9de1e5a9887d069668237f52f602a8d16d4a9"
+version = "0.3.20-beta.5"
+source = "git+https://github.com/3pino/pinohub?rev=d3d048ed5061555553c6327bb5e141e824993a0a#d3d048ed5061555553c6327bb5e141e824993a0a"
 dependencies = [
  "conditions",
  "ignore",
@@ -2839,8 +2839,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.20-beta.3",
- "pinohub-sync-protocol 0.3.20-beta.3",
+ "pinohub-sync-core 0.3.20-beta.5",
+ "pinohub-sync-protocol 0.3.20-beta.5",
  "reqwest",
  "rustix",
  "serde",
