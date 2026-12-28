@@ -293,7 +293,37 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
         .unwrap()
         .starts_with("attachment"));
     assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(res.headers()["accept-ranges"], "bytes");
+    assert_eq!(res.headers()["content-length"], "200000");
     assert_eq!(res.bytes().await.unwrap().to_vec(), bytes);
+
+    // A part of it (a video or a PDF is shown without downloading all of it), with the same headers
+    let data = s.url(&format!("/api/clips/{}/data", file["id"].as_str().unwrap()));
+    let part = client()
+        .get(&data)
+        .header("x-dev-user", BOB)
+        .header("range", "bytes=100-199")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], "bytes 100-199/200000");
+    assert_eq!(part.headers()["content-type"], "application/x-test");
+    assert_eq!(part.headers()["x-content-type-options"], "nosniff");
+    assert!(part.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment"));
+    assert_eq!(part.bytes().await.unwrap().to_vec(), bytes[100..200].to_vec());
+    // Past the end: nothing to read
+    let past = client()
+        .get(&data)
+        .header("x-dev-user", BOB)
+        .header("range", "bytes=200000-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(past.status(), 416);
 
     // History: Alice sees both (newest first), Bob only the file
     let list = |user: &'static str| {
@@ -316,10 +346,11 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
     let bobs = list(BOB).await;
     assert_eq!(bobs.len(), 1);
 
-    // Bob cannot read Alice's own clip, nor delete hers
+    // Bob cannot read Alice's own clip (not a part of it either), nor delete hers
     let other = client()
         .get(s.url(&format!("/api/clips/{}/data", clip["id"].as_str().unwrap())))
         .header("x-dev-user", BOB)
+        .header("range", "bytes=0-0")
         .send()
         .await
         .unwrap();
