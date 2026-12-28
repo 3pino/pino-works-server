@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.17
+最終更新: v0.3.18
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -38,7 +38,7 @@
 
 ## Pinohub Sync
 
-`public/` の中のフォルダを、デバイスと同じ内容に保ちます。SMB で変えたファイルもデバイスに反映します。既定は無効です。
+`public/` の中のフォルダを、デバイスと同じ内容に保ちます。SMB で変えたファイルもデバイスに反映します。「アプリの設定」は、利用者ごとに分けて `PINO_DATA_DIR` に保ちます。既定は無効です。
 
 - `DISNANS_SHARED_MODE=external` の環境で、`PINOHUB_SYNC=1` を付けると有効になります。
 - 以前の版と削除したファイルは、Pinohub Sync の履歴に残ります。

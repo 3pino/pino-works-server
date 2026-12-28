@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
+use pinohub_sync_protocol::hash::hash_bytes;
 use server_kit::testing::Listening;
 use tokio::runtime::Runtime;
 
@@ -183,6 +184,32 @@ impl DevSync {
     /// The share's directory.
     pub fn share(&self) -> PathBuf {
         self.dir.join("share")
+    }
+
+    /// pinohub's data directory.
+    pub fn data(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+
+    /// Reads what is in a user's 「アプリの設定」 into its index.
+    pub fn reconcile_app_settings(&self, login: &str, folder: &str) {
+        let users = &self.running.server.1;
+        let user = hash_bytes(login.as_bytes());
+        self.block_on(async {
+            for state in users.states().await {
+                if state.config.data_dir.ends_with(&user) {
+                    crate::scan::reconcile(&state, folder)
+                        .await
+                        .map_err(|e| e.message)
+                        .expect("read the app settings");
+                }
+            }
+        });
+    }
+
+    pub fn backup(&self) {
+        self.block_on(self.running.server.backup())
+            .expect("back up");
     }
 
     /// A sync folder's directory on the share.

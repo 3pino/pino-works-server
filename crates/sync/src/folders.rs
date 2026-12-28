@@ -6,10 +6,10 @@ use std::io;
 use axum::http::StatusCode;
 use pinohub_sync_protocol::api::{CreateFolder, code};
 use pinohub_sync_protocol::exclude::{DEFAULT_EXCLUDES, Excludes};
-use pinohub_sync_protocol::path as names;
 use pinohub_sync_protocol::{
     ConflictPolicy, FolderInfo, FolderSettings, FolderState, ShareEntry, ShareSummary,
 };
+use pinohub_sync_protocol::{app_settings, path as names};
 use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
@@ -119,7 +119,10 @@ fn check_case(held: &Held, path: &str) -> AppResult<()> {
 
 /// A path of `public/` which can be a sync folder.
 fn check_path(state: &State, path: &str) -> AppResult<()> {
-    if names::check_path(path).is_err() {
+    if names::check_path(path).is_err()
+        // 「アプリの設定」 is one folder for each user
+        || (state.config.app_settings && path != app_settings::PATH)
+    {
         return Err(invalid_path("このパスは使えません"));
     }
     let top = path.split('/').next().unwrap_or_default();
@@ -319,6 +322,10 @@ pub(crate) async fn update(
 
 /// Unregisters a folder. Its files stay on the share.
 pub(crate) async fn remove(state: &State, id: &str) -> AppResult<()> {
+    // it stays, with its earlier versions
+    if state.config.app_settings {
+        return Err(error::bad_request("アプリの設定は解除できません"));
+    }
     let _registry = state.registry.lock().await;
     let _folder = state.lock_folder(id).await;
     let mut conn = state.pool.acquire().await?;

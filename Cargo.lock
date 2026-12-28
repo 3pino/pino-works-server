@@ -46,6 +46,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-paths"
+version = "0.1.0"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.18.0#09e13e9ebef3d11160df9ba0f587b2fc7c157272"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "atoi"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1787,8 +1797,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.19",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-core 0.3.20-beta.3",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "semver",
  "serde",
@@ -1846,13 +1856,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.19"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.19#b621b44280980e50359c0376a8030a4004b03408"
+version = "0.3.20-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=246f9e2d314e8e49a3ab7addcb1575e45ce4cd27#246f9e2d314e8e49a3ab7addcb1575e45ce4cd27"
 dependencies = [
+ "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1874,8 +1885,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.19"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.19#b621b44280980e50359c0376a8030a4004b03408"
+version = "0.3.20-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=246f9e2d314e8e49a3ab7addcb1575e45ce4cd27#246f9e2d314e8e49a3ab7addcb1575e45ce4cd27"
 dependencies = [
  "ignore",
  "serde",
@@ -2832,9 +2843,9 @@ dependencies = [
  "jiff",
  "notify 9.0.1",
  "pinohub-server",
- "pinohub-sync-core 0.3.19",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-protocol 0.3.19",
+ "pinohub-sync-core 0.3.20-beta.3",
+ "pinohub-sync-protocol 0.3.20-beta.3",
  "reqwest",
  "rustix",
  "serde",
@@ -2845,6 +2856,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "ulid",

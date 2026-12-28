@@ -7,6 +7,8 @@
 //! The one rule of everything here: a file of the share is replaced or removed only when the server
 //! has what it holds. A change which the server cannot make safely is answered as `stale`, and the
 //! share is read again.
+//!
+//! 「アプリの設定」 is served the same way for each user, apart from the share ([`private`]).
 
 mod aside;
 mod commit;
@@ -16,6 +18,7 @@ mod error;
 mod folders;
 mod history;
 mod objects;
+mod private;
 mod routes;
 mod scan;
 mod share;
@@ -32,8 +35,9 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use pinohub_server::Pinohub;
-use pinohub_sync_protocol::MassCounts;
 use pinohub_sync_protocol::api::{Notice, PUSH_APP, PUSH_TTL_SECONDS};
+use pinohub_sync_protocol::exclude::{ExcludeError, Excludes};
+use pinohub_sync_protocol::{FolderSettings, MassCounts};
 use server_kit::error::{AppError, AppResult};
 use server_kit::origin::OriginCheckMode;
 use sqlx::SqlitePool;
@@ -61,8 +65,9 @@ const WATCHER_AGE: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// How many copies of the DB are kept in the data directory (before an update).
 const KEEP_BACKUPS: usize = 5;
 
+#[derive(Clone)]
 pub struct Config {
-    /// `<PINO_DATA_DIR>/pinohub`: the database `sync.db`.
+    /// `<PINO_DATA_DIR>/pinohub`: the database `sync.db`, and `private/` for 「アプリの設定」.
     pub data_dir: PathBuf,
     pub share: Share,
     pub min_free_bytes: u64,
@@ -75,6 +80,8 @@ pub struct Config {
     pub history_page: usize,
     pub files_page: usize,
     pub origin_check: OriginCheckMode,
+    /// The server of one user's 「アプリの設定」 ([`private`]).
+    app_settings: bool,
 }
 
 impl Config {
@@ -90,6 +97,7 @@ impl Config {
             history_page: HISTORY_PAGE,
             files_page: FILES_PAGE,
             origin_check: OriginCheckMode::Enforce,
+            app_settings: false,
         }
     }
 }
@@ -134,6 +142,16 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl State {
+    /// What a folder does not synchronise: what its list says. 「アプリの設定」 has no list: everything
+    /// but what is fixed for it.
+    pub(crate) fn excludes(&self, settings: &FolderSettings) -> Result<Excludes, ExcludeError> {
+        if self.config.app_settings {
+            Ok(Excludes::app_settings::<&str>(&[]))
+        } else {
+            Excludes::of(settings)
+        }
+    }
+
     pub(crate) async fn lock_folder(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let folder = lock(&self.folder_locks)
             .entry(id.to_owned())
@@ -197,7 +215,7 @@ impl State {
 
 /// What the host keeps.
 #[derive(Clone)]
-pub struct SyncServer(Arc<State>);
+pub struct SyncServer(Arc<State>, Arc<private::Users>);
 
 impl SyncServer {
     /// Reads the changes of a folder's share into the index now.
@@ -216,33 +234,43 @@ impl SyncServer {
             .map_err(|e| e.message)
     }
 
-    /// Copies the DB into `<data>/pinohub/backup/` (before an update).
+    /// Copies the DB into `<data>/pinohub/backup/` (before an update), and each user's of
+    /// 「アプリの設定」 beside it. Returns the copy of the share's.
     pub async fn backup(&self) -> Result<PathBuf, String> {
-        let dir = self.0.config.data_dir.join("backup");
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create the backup directory: {e}"))?;
-        let path = dir.join(format!("sync-{}.db", db::now_ms()));
-        sqlx::query("VACUUM INTO ?")
-            .bind(path.to_string_lossy().into_owned())
-            .execute(&self.0.pool)
-            .await
-            .map_err(|e| format!("cannot copy the DB: {e}"))?;
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("sync-") && n.ends_with(".db"))
-            })
-            .collect();
-        files.sort();
-        while files.len() > KEEP_BACKUPS {
-            let _ = std::fs::remove_file(files.remove(0));
+        for user in self.1.states().await {
+            if let Err(e) = copy_db(&user).await {
+                tracing::warn!("sync: cannot copy the DB of a user's app settings: {e}");
+            }
         }
-        Ok(path)
+        copy_db(&self.0).await
     }
+}
+
+async fn copy_db(state: &State) -> Result<PathBuf, String> {
+    let dir = state.config.data_dir.join("backup");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create the backup directory: {e}"))?;
+    let path = dir.join(format!("sync-{}.db", db::now_ms()));
+    sqlx::query("VACUUM INTO ?")
+        .bind(path.to_string_lossy().into_owned())
+        .execute(&state.pool)
+        .await
+        .map_err(|e| format!("cannot copy the DB: {e}"))?;
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("sync-") && n.ends_with(".db"))
+        })
+        .collect();
+    files.sort();
+    while files.len() > KEEP_BACKUPS {
+        let _ = std::fs::remove_file(files.remove(0));
+    }
+    Ok(path)
 }
 
 /// Reads every folder's share once, without holding up the server's start: each folder stays
@@ -264,9 +292,19 @@ async fn read_at_start(state: &Arc<State>) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Opens the index, finishes what a stop may have left half done, and starts watching the share.
-/// The router is that of `/pinohub/api/sync` (mount it there). The data directory is pinohub's.
+/// Opens the index, finishes what a stop may have left half done, and starts watching the share;
+/// the same for the users who have 「アプリの設定」. The router is that of `/pinohub/api/sync` (mount it
+/// there). The data directory is pinohub's.
 pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServer), BoxError> {
+    let state = open(config, pinohub.clone()).await?;
+    let users = private::Users::new(&state.config, pinohub).await;
+    let router =
+        routes::router(state.clone()).nest_service("/private", private::router(users.clone()));
+    Ok((router, SyncServer(state, users)))
+}
+
+/// The state of one server: the share's, or one user's.
+async fn open(config: Config, pinohub: Pinohub) -> Result<Arc<State>, BoxError> {
     std::fs::create_dir_all(&config.data_dir).map_err(|e| {
         format!(
             "cannot create the data directory ({}): {e}",
@@ -297,5 +335,5 @@ pub async fn build(config: Config, pinohub: Pinohub) -> Result<(Router, SyncServ
     if watch {
         watch::spawn(state.clone());
     }
-    Ok((routes::router(state.clone()), SyncServer(state)))
+    Ok(state)
 }

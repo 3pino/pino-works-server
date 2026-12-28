@@ -576,7 +576,8 @@ async fn read(
     let Some(root) = held.folder(&folder.path) else {
         return Ok(None);
     };
-    let excludes = Excludes::of(&folder.settings)
+    let excludes = state
+        .excludes(&folder.settings)
         .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
     let input = Input {
         root,

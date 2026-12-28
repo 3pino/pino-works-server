@@ -79,7 +79,8 @@ impl<'a> Changing<'a> {
         if held.folder(&folder.path).is_none() {
             return Err(error::folder_missing());
         }
-        let excludes = Excludes::of(&folder.settings)
+        let excludes = state
+            .excludes(&folder.settings)
             .map_err(|_| error::bad_request("除外の書式が正しくありません"))?;
         Ok(Self {
             state,
@@ -883,6 +884,10 @@ pub(crate) async fn resolve(
                 return Err(error::name_taken());
             }
             let copy = changing.copy_name(&mut conn, &chosen).await?;
+            // a copy of an app's settings is not one of the files synchronised: no device would get it
+            if state.config.app_settings && changing.excludes.is_excluded(&copy, false) {
+                return Err(error::bad_request("除外されています"));
+            }
             changing
                 .must_write(&mut conn, &copy, &chosen.content)
                 .await?;
