@@ -5,10 +5,12 @@ mod common;
 
 use std::fs;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::{App, DESK, LAPTOP, register, start};
-use pinohub_sync_core::{HttpRemote, Remote, RemoteError};
+use pinohub_sync_core::{Engine, EngineConfig, HttpRemote, Remote, RemoteError, Status};
 use pinohub_sync_protocol::api::{
     ChangesQuery, Choice, JournalQuery, Op, OpResult, ResolveRequest, code,
 };
@@ -314,6 +316,76 @@ fn a_word_removed_on_one_device_does_not_come_back_with_anothers_change() {
 
 fn kept_file(server: &DevSync, path: &str) -> PathBuf {
     kept(server, ANN).join(path)
+}
+
+/// A PC of Ann's with 「アプリの設定」 started, synchronised by Pinohub's engine. Kakiume has run there in a version
+/// which takes what arrives.
+fn pc(server: &DevSync, folder: &str, dir: &Path, name: &str) -> Engine {
+    let root = dir.join(name);
+    write(
+        &root,
+        "kakiume/app/local/migration-state.json",
+        r#"{"schemaVersion":1,"migratedIds":["sync"]}"#,
+    );
+    let state = dir.join(format!("{name}.db"));
+    let mut config = EngineConfig::new(folder, &root, &state, name);
+    config.app_settings = true;
+    config.quiet = Duration::ZERO;
+    config.reserve_bytes = 0;
+    Engine::add(config, Arc::new(app_settings(server, ANN, name))).expect("add")
+}
+
+fn write(root: &Path, path: &str, text: &str) {
+    let file = root.join(path);
+    fs::create_dir_all(file.parent().expect("a folder")).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+fn sync(engine: &mut Engine) {
+    let report = engine.sync_once().expect("sync");
+    assert_eq!(report.status, Status::UpToDate, "{:?}", report.problems);
+}
+
+fn lines_of(root: &Path, path: &str) -> Vec<String> {
+    let text = fs::read_to_string(root.join(path)).expect("read");
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn two_pcs_keep_what_both_learned_apart_and_not_a_removed_word() {
+    let server = start();
+    let ann = started(&server, ANN);
+    let dir = tempfile::tempdir().expect("temporary folder");
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    let mut on_a = pc(&server, &ann.folder, dir.path(), "a");
+    write(&a, WORDS, "x\ny\n");
+    write(&a, LEARNING, "# h\nR\ta1\n");
+    sync(&mut on_a);
+    let mut on_b = pc(&server, &ann.folder, dir.path(), "b");
+    sync(&mut on_b);
+    assert_eq!(lines_of(&b, WORDS), ["x", "y"]);
+
+    // both type and change the words before either synchronises again
+    write(&a, LEARNING, "# h\nR\ta1\nR\ta2\n");
+    write(&a, WORDS, "y\n");
+    write(&b, LEARNING, "# h\nR\ta1\nR\tb1\n");
+    write(&b, WORDS, "x\ny\nz\n");
+    sync(&mut on_a);
+    sync(&mut on_b);
+    sync(&mut on_a);
+
+    for root in [&a, &b] {
+        assert_eq!(lines_of(root, LEARNING), ["# h", "R\ta1", "R\ta2", "R\tb1"]);
+        assert_eq!(lines_of(root, WORDS), ["y", "z"]);
+    }
+    assert!(
+        ann.remote
+            .conflicts(&ann.folder)
+            .expect("conflicts")
+            .is_empty()
+    );
 }
 
 #[test]
