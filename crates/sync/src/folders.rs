@@ -14,6 +14,7 @@ use server_kit::error::{AppError, AppResult};
 use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder};
+use crate::naming::Names;
 use crate::share::{self, Disk, Held, Stat};
 use crate::{State, blocking, devices, error, lock, objects, scan};
 
@@ -48,7 +49,7 @@ pub(crate) async fn info(
         files,
         bytes,
         conflicts,
-        devices: devices::list(conn, &folder.id).await?,
+        devices: devices::list(conn, &folder.id, &Names::load(state).await).await?,
     })
 }
 
