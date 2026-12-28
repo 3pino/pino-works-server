@@ -25,7 +25,7 @@
 
 - データは `<PINO_DATA_DIR>/pinohub/private/<ログイン名のハッシュ>/` に置きます（所有者のみ読める権限）。共有、SMB には出ません。
 - 同期フォルダは `apps` の 1 つで、解除できません。
-- 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`disnans/drafts/` の下書きのみです。
+- 同期するのは、`fixplor/settings.jsonc`、`offsave/settings.jsonc`、`disnans/settings.jsonc`、`widfull/settings.jsonc`、`disnans/drafts/` の下書きのみです。デバイスは、同期フォルダの `apps` にあるアプリの分のみを送ります。
 - 自動更新の前に、利用者ごとの `backup/` にも DB の写しを取ります。
 
 ## 共有に直接書いた変更

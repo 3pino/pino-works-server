@@ -51,6 +51,12 @@ pub(crate) async fn info(
         conflicts,
         devices: devices::list(conn, &folder.id, &Names::load(state).await).await?,
         conditions: true,
+        // of 「アプリの設定」, a device sends the files of the apps said here only
+        apps: if state.config.app_settings {
+            app_settings::APPS.map(str::to_owned).to_vec()
+        } else {
+            Vec::new()
+        },
     })
 }
 
