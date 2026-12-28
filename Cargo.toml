@@ -11,9 +11,9 @@ version = "0.3.20"
 disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.102" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.21" }
 # A commit until a release of pinohub has Kakiume in 「アプリの設定」 (https://github.com/3pino/pinohub/pull/80)
-pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "d55e6d642aa44c0826989a4671c87e0d6f409880" }
+pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6" }
 # The engine, for the tests of the server only
-pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "d55e6d642aa44c0826989a4671c87e0d6f409880" }
+pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }

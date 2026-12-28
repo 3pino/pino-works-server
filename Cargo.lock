@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "app-paths"
 version = "0.1.0"
-source = "git+https://github.com/3pino/tauri-kit?tag=v0.22.0#aa9ac79b932c971e2dbbcc213fef75cc4dd532b6"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.23.0#3db9f5742c6a9cc0e33229959d22cdf28e42eb26"
 dependencies = [
  "serde",
  "serde_json",
@@ -1802,8 +1802,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.20",
- "pinohub-sync-protocol 0.3.20",
+ "pinohub-sync-core 0.3.21-beta.3",
+ "pinohub-sync-protocol 0.3.21-beta.3",
  "reqwest",
  "semver",
  "serde",
@@ -1861,14 +1861,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.20"
-source = "git+https://github.com/3pino/pinohub?rev=d55e6d642aa44c0826989a4671c87e0d6f409880#d55e6d642aa44c0826989a4671c87e0d6f409880"
+version = "0.3.21-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6#d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6"
 dependencies = [
  "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.20",
+ "pinohub-sync-protocol 0.3.21-beta.3",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1890,8 +1890,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.20"
-source = "git+https://github.com/3pino/pinohub?rev=d55e6d642aa44c0826989a4671c87e0d6f409880#d55e6d642aa44c0826989a4671c87e0d6f409880"
+version = "0.3.21-beta.3"
+source = "git+https://github.com/3pino/pinohub?rev=d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6#d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6"
 dependencies = [
  "conditions",
  "ignore",
@@ -2850,8 +2850,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.20",
- "pinohub-sync-protocol 0.3.20",
+ "pinohub-sync-core 0.3.21-beta.3",
+ "pinohub-sync-protocol 0.3.21-beta.3",
  "reqwest",
  "rustix",
  "serde",
@@ -2895,7 +2895,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -3471,7 +3471,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
