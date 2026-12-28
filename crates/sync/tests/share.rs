@@ -177,7 +177,7 @@ fn undoing_an_emptied_share_brings_the_files_back() {
 }
 
 /// What a program on a PC which writes over SMB can do to a folder: every file written over, or
-/// replaced by one of another name. Neither waits, both are told, and one press takes it back.
+/// replaced by one of another name. Neither waits, and one press takes it back.
 #[test]
 fn many_files_written_over_on_the_share_are_taken_back() {
     let server = start();
@@ -189,17 +189,16 @@ fn many_files_written_over_on_the_share_are_taken_back() {
         smb_write(&root, &name(i), format!("content {i}").as_bytes());
     }
     server.reconcile(&app.folder);
+    // the newest entry of the history
     let undo = || {
-        let folders = app.remote.folders().expect("folders");
-        let large = &folders[0].large_changes;
-        assert_eq!(large.len(), 1, "{large:?}");
+        let history = app.remote.history(&app.folder, None).expect("history");
         let request = RevertRequest {
             mode: RevertMode::Undo,
             path: None,
             preview: false,
         };
         app.remote
-            .revert_change(&app.folder, &large[0].id, &request)
+            .revert_change(&app.folder, &history.changes[0].id, &request)
             .expect("undo")
     };
 
@@ -474,10 +473,9 @@ fn many_files_replaced_without_their_base_are_applied_and_can_be_taken_back() {
     let response = app.remote.commit(&app.folder, &request).expect("commit");
     assert!(response.refused.is_none(), "{:?}", response.refused);
 
-    let folders = app.remote.folders().expect("folders");
-    let large = &folders[0].large_changes;
-    assert_eq!(large.len(), 1);
-    assert_eq!(large[0].counts.changed, 40);
+    let history = app.remote.history(&app.folder, None).expect("history");
+    let newest = &history.changes[0];
+    assert_eq!(newest.counts.changed, 40);
     let request = RevertRequest {
         mode: RevertMode::Undo,
         path: None,
@@ -485,7 +483,7 @@ fn many_files_replaced_without_their_base_are_applied_and_can_be_taken_back() {
     };
     let done = app
         .remote
-        .revert_change(&app.folder, &large[0].id, &request)
+        .revert_change(&app.folder, &newest.id, &request)
         .expect("undo");
     assert_eq!((done.reverted, done.skipped, done.failed), (40, 0, 0));
     let file = server.folder(&app.folder).join("f07");

@@ -15,7 +15,7 @@ use sqlx::SqliteConnection;
 
 use crate::db::{self, Folder};
 use crate::share::{self, Disk, Held, Stat};
-use crate::{State, blocking, devices, error, history, lock, objects, scan};
+use crate::{State, blocking, devices, error, lock, objects, scan};
 
 pub(crate) async fn info(
     state: &State,
@@ -49,7 +49,6 @@ pub(crate) async fn info(
         bytes,
         conflicts,
         devices: devices::list(conn, &folder.id).await?,
-        large_changes: history::large(conn, &folder.id).await?,
     })
 }
 

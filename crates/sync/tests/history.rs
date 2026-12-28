@@ -125,38 +125,6 @@ fn restoring_one_file_says_that_it_goes_and_that_later_changes_do() {
     );
 }
 
-/// How many large changes are told after 40 files are rewritten in `sends` sends, one entry.
-fn told_after_rewriting(sends: usize) -> usize {
-    let server = start();
-    let app = App::new(&server, "notes");
-    let root = server.folder(&app.folder);
-    for i in 0..40 {
-        smb_write(
-            &root,
-            &format!("f{i:02}.md"),
-            format!("content {i}").as_bytes(),
-        );
-    }
-    server.reconcile(&app.folder);
-    let all: Vec<(String, Entry)> = app.entries().into_iter().collect();
-    for chunk in all.chunks(40 / sends) {
-        let ops = chunk
-            .iter()
-            .map(|(path, e)| put(&app, path, &format!("locked {path}"), Some(e)))
-            .collect();
-        commit(&app, ops);
-    }
-    assert_eq!(entries(&app)[0].counts.changed, 40);
-    let folders = app.remote.folders().expect("folders");
-    folders[0].large_changes.len()
-}
-
-#[test]
-fn a_large_rewrite_is_told_however_it_is_sent() {
-    assert_eq!(told_after_rewriting(1), 1);
-    assert_eq!(told_after_rewriting(2), 1);
-}
-
 #[test]
 fn a_point_restore_leaves_what_is_left_out() {
     let server = start();
