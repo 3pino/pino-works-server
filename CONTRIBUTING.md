@@ -1,6 +1,6 @@
 # 開発
 
-最終更新: ver.0.3.17
+最終更新: v0.3.21
 
 ## 構成
 
@@ -17,6 +17,7 @@
 
 - `disnans-shared`（[3pino/disnans](https://github.com/3pino/disnans) の `crates/shared`）
 - `offsave-core`（[3pino/offsave](https://github.com/3pino/offsave) の `crates/core`）
+- `pinohub-sync-protocol`・`pinohub-sync-core`（[3pino/pinohub](https://github.com/3pino/pinohub) の `crates/`）
 
 プロトコルを変えるときは、アプリ側を先にリリースし、ここの固定（`tag`）を上げて `cargo update -p disnans-shared`（または `-p offsave-core`）する。
 

@@ -1,6 +1,6 @@
 # offsave-server
 
-最終更新: v0.3.9
+最終更新: v0.3.21
 
 Offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [Offsave](https://github.com/3pino/offsave)。
 
@@ -9,6 +9,10 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 ## 友達への通知
 
 イベント（一時解除・連絡なし・監視が外れた など）は、接続中のデバイスの WebSocket と、友達のデバイスの Pinohub（push）の両方に送る。push の形は [pinohub の README](../pinohub/README.md#offsave-のメッセージ)。
+
+## デバイスの名前
+
+デバイスの名前は tailnet の名前です。アプリが `PUT /api/devices/{id}/name` で送ります（本人のデバイスのみ）。記録の文の中の名前も変わります。
 
 ## 電源オフ
 

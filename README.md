@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.18
+最終更新: v0.3.21
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [disnans](https://github.com/3pino/disnans) | `/disnans/…`（`/disnans/api/…`・`/disnans/dav/…`） | [crates/disnans](crates/disnans/README.md) |
 | [offsave](https://github.com/3pino/offsave) | `/offsave/…`（`/offsave/api/…`） | [crates/offsave](crates/offsave/README.md) |
-| [pinohub](https://github.com/3pino/pinohub) | `/pinohub/…`（`/pinohub/api/…`） | [crates/pinohub](crates/pinohub/README.md)（通知の配達、クリップボード・ファイルの共有、診断ログの受け取り） |
+| [pinohub](https://github.com/3pino/pinohub) | `/pinohub/…`（`/pinohub/api/…`） | [crates/pinohub](crates/pinohub/README.md)（通知の配達、クリップボード・ファイルの共有、診断ログの受け取り）、[crates/sync](crates/sync/README.md)（Pinohub Sync） |
 
 - 今は、アプリごとに DB・データ・ユーザーが別々。ユーザーの共通化は未実装。
 - サーバー全体の死活: `GET /api/health`（認証なし。版と、各アプリの DB の応答）。
@@ -96,7 +96,7 @@
 - 自分の版より新しい正式版（プレリリース・ビルド情報付きは除く）のときのみ進む。下げない。
 - 資産 `pino-works-server_linux-x64` と `.sha256` を取る。sha256 が合わなければ入れない。
 - 実行ファイルの隣の一時ファイルに書き、`--version` が `pino-works-server <版>` と答えるか確認する。
-- Disnans（`DISNANS_BACKUP=0` のときを除く）と Offsave のバックアップを取ってから（Pinohub は取らない）、今のバイナリを `pino-works-server.prev` に残し、`rename` で置き換える。
+- Disnans（`DISNANS_BACKUP=0` のときを除く）・Offsave・Pinohub・Pinohub Sync のバックアップを取ってから、今のバイナリを `pino-works-server.prev` に残し、`rename` で置き換える。
 - 置き換えたら、WebSocket の接続を閉じ、HTTP の接続を穏やかに止め（5 秒まで待つ）、**終了コード 75** で終わる。
 - **前提**: systemd のユニットが `Restart=on-failure`（`scripts/deploy.sh` の書き方）。`SuccessExitStatus=75` や `RestartPreventExitStatus=75` を入れない。
 - 失敗は警告のログのみで、次の周期に再試行する。同じ版で 3 回失敗したら、その版は再起動まで諦める。
