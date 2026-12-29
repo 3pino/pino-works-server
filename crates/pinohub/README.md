@@ -1,6 +1,6 @@
 # pinohub-server
 
-最終更新: v0.3.14
+最終更新: v0.3.21
 
 [Pinohub](https://github.com/3pino/pinohub) のサーバー側。3 つの役目を持つ。
 
@@ -22,7 +22,7 @@
 | `POST /api/test` | 自分のデバイスに、試しのメッセージを送る |
 | `POST /api/clips?kind=&to=&name=&mime=&device=` | クリップを送る。本文がその中身。`kind` は `text`・`image`・`file`。`to` はログイン名をカンマで区切る（空なら自分のデバイスのみ）。サイズの制限は無い |
 | `GET /api/clips?before=&limit=` | 履歴（自分が送った・受け取ったもの。新しい順） |
-| `GET /api/clips/{id}`・`GET /api/clips/{id}/data` | 1 件の情報・中身 |
+| `GET /api/clips/{id}`・`GET /api/clips/{id}/data` | 1 件の情報・中身（中身は `Range` で一部を読める） |
 | `DELETE /api/clips/{id}` | 全員の履歴から消す（送った人のみ） |
 | `/api/reports` | 診断ログ（下） |
 
