@@ -1826,7 +1826,6 @@ dependencies = [
  "axum",
  "flate2",
  "futures-util",
- "notify 9.0.1",
  "percent-encoding",
  "pinohub-server",
  "reqwest",

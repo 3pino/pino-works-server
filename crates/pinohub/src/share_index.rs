@@ -1,18 +1,19 @@
 //! The names on the share (Pinohub Share), for the Jump search of the devices: `GET /api/share-index`.
 //! A device then does not read the share itself over SMB.
 //!
-//! The list is made when it is asked for, and kept. The folders are watched, so that a change of names
-//! makes it again at the next request. A list as old as [`REMAKE_AFTER`] is made again too, for what a
-//! watch misses (as Pinohub Sync compares its folders).
+//! The list is made when it is asked for, and kept. Adding, removing or renaming writes the folder it
+//! happens in, so the next request looks at when each folder was written, and reads the share again
+//! after a change. A list as old as [`REMAKE_AFTER`] is made again too, for what this does not show
+//! (the hidden attribute). Nothing is watched: the watches of the system are few, and Disnans and
+//! Pinohub Sync need theirs.
 //!
 //! It names what SMB shows under its own name: no dot-names, nothing hidden or linked, no name which
 //! SMB would change.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -20,8 +21,6 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use notify::event::ModifyKind;
-use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
 
 use crate::SharedState;
@@ -41,16 +40,26 @@ struct Listing {
 
 struct Kept {
     listing: Listing,
+    /// When the reading began.
     made: Instant,
-    /// Watches every folder listed. None: not every one is watched, so the next request reads again.
-    watch: Option<notify::RecommendedWatcher>,
+    /// Every folder listed, and when it was last written, taken before it was read.
+    folders: Vec<(PathBuf, SystemTime)>,
+}
+
+impl Kept {
+    /// Whether these are still the names.
+    fn current(&self) -> bool {
+        self.made.elapsed() < REMAKE_AFTER
+            && self
+                .folders
+                .iter()
+                .all(|(folder, then)| written(folder).is_ok_and(|now| now == *then))
+    }
 }
 
 pub(crate) struct ShareIndex {
     root: PathBuf,
     check: MarkerCheck,
-    /// A name changed since the list was made.
-    changed: Arc<AtomicBool>,
     /// Held while the list is made: the share is read once at a time.
     kept: Arc<tokio::sync::Mutex<Option<Kept>>>,
 }
@@ -60,30 +69,29 @@ impl ShareIndex {
         Self {
             root,
             check,
-            changed: Default::default(),
             kept: Default::default(),
         }
     }
 
     async fn listing(&self) -> AppResult<Listing> {
+        let asked = Instant::now();
         let mut kept = self.kept.clone().lock_owned().await;
-        let (root, check, changed) = (self.root.clone(), self.check.clone(), self.changed.clone());
+        let (root, check) = (self.root.clone(), self.check.clone());
         // Reading the share blocks. The lock goes with it, also when the request is given up
         tokio::task::spawn_blocking(move || {
             if !check(&root) {
                 *kept = None;
                 return Err(unavailable());
             }
-            if !changed.swap(false, Ordering::SeqCst)
-                && let Some(k) = kept.as_ref()
-                && k.watch.is_some()
-                && k.made.elapsed() < REMAKE_AFTER
+            // A reading which began after this request arrived answers it, also while names keep
+            // changing
+            if let Some(k) = kept.as_ref()
+                && (k.made >= asked || k.current())
             {
                 return Ok(k.listing.clone());
             }
-            // the old watches go first, so that there are not two of each
             *kept = None;
-            let made = read(&root, &changed)?;
+            let made = read(&root)?;
             // gone while it was read: what was found is not the share's list
             if !check(&root) {
                 return Err(unavailable());
@@ -105,45 +113,51 @@ fn unavailable() -> AppError {
     )
 }
 
-/// Reads the share. Each folder is watched before it is read: what changes while reading is noticed.
-fn read(root: &Path, changed: &Arc<AtomicBool>) -> AppResult<Kept> {
-    let made = Instant::now();
-    let flag = changed.clone();
-    let mut watch = notify::RecommendedWatcher::new(
-        move |event| {
-            if renames(&event) {
-                flag.store(true, Ordering::SeqCst);
-            }
-        },
-        notify::Config::default().with_event_kinds(EventKindMask::CORE),
+/// When the folder was last written.
+fn written(folder: &Path) -> std::io::Result<SystemTime> {
+    std::fs::symlink_metadata(folder)?.modified()
+}
+
+/// What may be left out of the list: removed meanwhile, or not for the server to read. After another
+/// failure there is no list, so that a device does not take a part for the whole.
+fn left_out(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::PermissionDenied
     )
-    .inspect_err(|e| tracing::warn!("pinohub: the share is not watched: {e}"))
-    .ok();
+}
+
+fn broken(e: std::io::Error) -> AppError {
+    tracing::warn!("pinohub: cannot read the share: {e}");
+    unavailable()
+}
+
+/// Reads the share.
+fn read(root: &Path) -> AppResult<Kept> {
+    let made = Instant::now();
+    let mut folders = Vec::new();
     let mut paths = Vec::new();
-    let mut folders = vec![(root.to_path_buf(), String::new())];
-    while let Some((folder, prefix)) = folders.pop() {
-        let watched = watch
-            .as_mut()
-            .map(|w| w.watch(&folder, RecursiveMode::NonRecursive));
-        let entries = match std::fs::read_dir(&folder) {
-            Ok(entries) => entries,
-            Err(e) if prefix.is_empty() => {
-                tracing::warn!("pinohub: cannot read the share: {e}");
-                return Err(unavailable());
-            }
-            // removed meanwhile, or not for the server to read
-            Err(_) => continue,
+    let mut todo = vec![(root.to_path_buf(), String::new())];
+    while let Some((folder, prefix)) = todo.pop() {
+        // the time first: what changes while it is read is seen at the next request
+        let found = written(&folder).and_then(|then| {
+            let entries: std::io::Result<Vec<_>> = std::fs::read_dir(&folder)?.collect();
+            Ok((then, entries?))
+        });
+        let (then, entries) = match found {
+            Ok(found) => found,
+            Err(e) if !prefix.is_empty() && left_out(&e) => continue,
+            Err(e) => return Err(broken(e)),
         };
-        if let Some(Err(e)) = watched {
-            tracing::warn!("pinohub: a folder of the share is not watched: {e}");
-            watch = None;
-        }
-        for entry in entries.flatten() {
+        folders.push((folder, then));
+        for entry in entries {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let Ok(kind) = entry.file_type() else {
-                continue;
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) if left_out(&e) => continue,
+                Err(e) => return Err(broken(e)),
             };
             // a link is neither: SMB does not follow one
             if !listed(&name) || !(kind.is_dir() || kind.is_file()) {
@@ -156,7 +170,7 @@ fn read(root: &Path, changed: &Arc<AtomicBool>) -> AppResult<Kept> {
             if kind.is_dir() {
                 let relative = format!("{prefix}{name}/");
                 paths.push(relative.clone());
-                folders.push((path, relative));
+                todo.push((path, relative));
             } else {
                 paths.push(format!("{prefix}{name}"));
             }
@@ -176,33 +190,13 @@ fn read(root: &Path, changed: &Arc<AtomicBool>) -> AppResult<Kept> {
             gz: gz.finish()?.into(),
         },
         made,
-        watch,
+        folders,
     })
 }
 
 /// Whether SMB shows the name as it is (`.` hides it, or is the server's own).
 fn listed(name: &str) -> bool {
     !name.starts_with('.') && !name.contains(|c: char| c.is_control() || "\\:*?\"<>|".contains(c))
-}
-
-/// Whether the event may change which names are listed (not the contents of a file).
-fn renames(event: &notify::Result<Event>) -> bool {
-    let Ok(event) = event else {
-        return true;
-    };
-    if event.need_rescan() {
-        return true;
-    }
-    // metadata: the hidden attribute
-    matches!(
-        event.kind,
-        EventKind::Create(_)
-            | EventKind::Remove(_)
-            | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Metadata(_))
-    ) && event.paths.iter().any(|path| {
-        path.file_name()
-            .is_none_or(|name| !name.as_encoded_bytes().starts_with(b"."))
-    })
 }
 
 /// Whether SMB keeps it as hidden: Samba stores the DOS attributes in `user.DOSATTRIB`.

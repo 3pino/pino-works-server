@@ -90,8 +90,8 @@ pub struct AppState {
     pub reports_lock: tokio::sync::Mutex<()>,
     /// The slots of the reports being received ([`reports::MAX_UPLOADS`]).
     pub report_uploads: Arc<tokio::sync::Semaphore>,
-    /// Held while a kept index is replaced ([`indexes`]).
-    pub indexes_lock: tokio::sync::Mutex<()>,
+    /// Held while a kept index is replaced or removed ([`indexes`]).
+    indexes_lock: indexes::Removed,
     /// The list of the share's names, when the host has a share ([`Pinohub::serve_share_index`]).
     share_index: OnceLock<ShareIndex>,
 }

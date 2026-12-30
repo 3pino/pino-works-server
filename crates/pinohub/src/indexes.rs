@@ -7,8 +7,10 @@
 //! the place began, and the hash of the body), then the body as the device sent it.
 //!
 //! Of two results the one whose reading began later stays. A device says how long ago it began
-//! (`age_ms`), so that the clocks of the devices do not matter.
+//! (`age_ms`), so that the clocks of the devices do not matter. A removed one does not come back with a
+//! result whose reading began before it was removed, also one which was being received.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -47,6 +49,10 @@ impl Header {
         (now_ms() - self.began).max(0)
     }
 }
+
+/// When each kept index was last removed (ms). Held while one is replaced or removed. Not kept over a
+/// restart: nothing is being received then.
+pub(crate) type Removed = tokio::sync::Mutex<HashMap<PathBuf, i64>>;
 
 /// A file and its header. None: there is none (or it is not one of these files).
 async fn open(path: &Path) -> AppResult<Option<(tokio::fs::File, Header)>> {
@@ -213,8 +219,13 @@ async fn replace(
         .await?;
     file.flush().await?;
     file.sync_all().await?;
-    let _lock = state.indexes_lock.lock().await;
-    if open(path).await?.is_some_and(|(_, old)| old.began > began) {
+    let removed = state.indexes_lock.lock().await;
+    if removed.get(path).is_some_and(|at| *at > began) {
+        return Ok(false);
+    }
+    // one dated later than now is from before the server's clock was set back
+    let later = |old: i64| old > began && old <= now_ms();
+    if open(path).await?.is_some_and(|(_, old)| later(old.began)) {
         return Ok(false);
     }
     tokio::fs::rename(part, path).await?;
@@ -227,6 +238,8 @@ pub(crate) async fn delete(
     UrlPath(key): UrlPath<String>,
 ) -> AppResult<StatusCode> {
     let path = file_of(&state, &me, &key)?;
+    let mut removed = state.indexes_lock.lock().await;
+    removed.insert(path.clone(), now_ms());
     match tokio::fs::remove_file(path).await {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
         _ => Ok(StatusCode::NO_CONTENT),

@@ -4,7 +4,6 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use pinohub_server::testing::DevServer;
@@ -48,20 +47,11 @@ async fn list(s: &DevServer) -> (Vec<String>, String) {
     (text.lines().map(str::to_owned).collect(), etag)
 }
 
-/// Asks until the names are these: what the watch saw arrives a moment later.
-async fn wait_for(s: &DevServer, expected: &[&str]) -> String {
-    let start = Instant::now();
-    loop {
-        let (names, etag) = list(s).await;
-        if names == expected {
-            return etag;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "{names:?} is not {expected:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// Asks once: the names are these. Gives the ETag.
+async fn expect(s: &DevServer, expected: &[&str]) -> String {
+    let (names, etag) = list(s).await;
+    assert_eq!(names, expected);
+    etag
 }
 
 async fn status_with(s: &DevServer, etag: &str) -> u16 {
@@ -109,7 +99,7 @@ async fn the_list_follows_the_names_on_the_share() {
         std::os::unix::fs::symlink(root.join("public/a.txt"), root.join("public/link")).unwrap();
         std::os::unix::fs::symlink(root.join("public/dir"), root.join("public/linked")).unwrap();
     }
-    let etag = wait_for(
+    let etag = expect(
         &server,
         &[
             "disnans-attachments/",
@@ -131,7 +121,7 @@ async fn the_list_follows_the_names_on_the_share() {
     fs::remove_file(root.join("public/a.txt")).unwrap();
     fs::rename(root.join("public/dir"), root.join("public/moved")).unwrap();
     fs::create_dir(root.join("public/new")).unwrap();
-    wait_for(
+    expect(
         &server,
         &[
             "disnans-attachments/",
@@ -145,10 +135,24 @@ async fn the_list_follows_the_names_on_the_share() {
     )
     .await;
 
-    // a folder made after the first reading is watched too
+    // a folder made after the first reading is looked at too
     fs::write(root.join("public/new/deep.txt"), "x").unwrap();
+    expect(
+        &server,
+        &[
+            "disnans-attachments/",
+            "disnans-attachments/写真 1.png",
+            "public/",
+            "public/empty/",
+            "public/moved/",
+            "public/moved/inner.txt",
+            "public/new/",
+            "public/new/deep.txt",
+        ],
+    )
+    .await;
     fs::remove_dir_all(root.join("disnans-attachments")).unwrap();
-    wait_for(
+    expect(
         &server,
         &[
             "public/",
@@ -184,19 +188,25 @@ async fn what_smb_hides_is_not_listed() {
     set_attributes(&root.join("public/shown"), 0x20);
     set_attributes(&root.join("public/kept"), 0x22);
     set_attributes(&root.join("public/secret"), 0x12);
-    wait_for(&server, &["public/", "public/shown"]).await;
+    expect(&server, &["public/", "public/shown"]).await;
 
+    // shown again: seen with the next change of names (or when the list is made again)
     set_attributes(&root.join("public/kept"), 0x20);
-    wait_for(&server, &["public/", "public/kept", "public/shown"]).await;
+    fs::write(root.join("public/added"), "x").unwrap();
+    expect(
+        &server,
+        &["public/", "public/added", "public/kept", "public/shown"],
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn no_list_while_the_share_is_away() {
     let (server, share) = start().await;
     fs::create_dir(share.path().join("public")).unwrap();
-    wait_for(&server, &["public/"]).await;
+    expect(&server, &["public/"]).await;
     fs::remove_file(share.path().join(MARKER)).unwrap();
     assert_eq!(get(&server).await.status(), 503);
     fs::write(share.path().join(MARKER), "id").unwrap();
-    wait_for(&server, &["public/"]).await;
+    expect(&server, &["public/"]).await;
 }

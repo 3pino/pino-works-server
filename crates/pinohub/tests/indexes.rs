@@ -133,6 +133,12 @@ async fn a_removed_result_is_gone() {
     assert_eq!(get(&s, ALICE).await.status(), 404);
     assert_eq!(list(&s, ALICE).await, Vec::<Value>::new());
     assert_eq!(delete(&s, ALICE).await, 204);
+
+    // what was read before it was removed does not bring it back
+    assert!(!put(&s, ALICE, 60_000, b"from before").await);
+    assert_eq!(get(&s, ALICE).await.status(), 404);
+    assert!(put(&s, ALICE, 0, b"read again").await);
+    assert_eq!(body(&s, ALICE).await, b"read again");
 }
 
 #[tokio::test]
