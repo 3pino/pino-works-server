@@ -2,13 +2,14 @@
 
 最終更新: v0.3.21
 
-[Pinohub](https://github.com/3pino/pinohub) のサーバー側。3 つの役目を持つ。
+[Pinohub](https://github.com/3pino/pinohub) のサーバー側。4 つの役目を持つ。
 
 - **通知の配達（push）**: 各デバイスの Pinohub が WebSocket を 1 本つなぐ。他のアプリ（Disnans など）は、同じプロセスの中から `Pinohub::send` でメッセージを渡す。Pinohub がデバイスで宛先のアプリに渡す（Google の FCM の代わり）
 - **クリップボードとファイルの共有**: サーバーの利用者どうしで、テキスト・画像・ファイルを送る。履歴はどのデバイスでも同じ。30 日で消す
 - **診断ログの受け取り**: アプリが送るレポートを保存する。見られるのは送った本人のみ。30 日で削除する（下の「診断ログ（レポート）」）
+- **ジャンプのインデックス**: ネットワークの場所の名前の一覧を、アプリの検索に渡す（下の「ジャンプのインデックス」）
 
-ライブラリのみ。pino-works-server が `/pinohub` の下に載せる。データは `<データ>/pinohub/`（`pinohub.db`・`clips/`・`reports/`）。
+ライブラリのみ。pino-works-server が `/pinohub` の下に載せる。データは `<データ>/pinohub/`（`pinohub.db`・`clips/`・`reports/`・`indexes/`）。
 
 ## API
 
@@ -25,6 +26,7 @@
 | `GET /api/clips/{id}`・`GET /api/clips/{id}/data` | 1 件の情報・中身（中身は `Range` で一部を読める） |
 | `DELETE /api/clips/{id}` | 全員の履歴から消す（送った人のみ） |
 | `/api/reports` | 診断ログ（下） |
+| `/api/share-index`・`/api/indexes` | ジャンプのインデックス（下） |
 
 ## 診断ログ（レポート）
 
@@ -94,6 +96,28 @@
 | `500` | `internal` | 保存や読み出しの失敗。レポートは保存されない |
 
 前の版のサーバーに戻すときは、[サーバーの README の「前の版に戻す」](../../README.md#前の版に戻す) に従う。
+
+## ジャンプのインデックス
+
+一覧の本文は、相対パスを 1 行に 1 つ並べた UTF-8 を gzip にしたもの（`application/gzip`）。フォルダは末尾が `/`。
+
+### Pinohub Share
+
+`GET /api/share-index` は、共有の中の名前を返す。`ETag` があり、`If-None-Match` が同じなら `304`。共有が無いサーバーは `404`、共有に接続できない間は `503`。
+
+- 出さないもの: `.` で始まる名前、隠し属性の項目、リンク、SMB で別の名前になる文字（`\ : * ? " < > |` と制御文字）を含む名前、UTF-8 でない名前
+- 要求されたときに作成して保持する。名前の変化を監視し、次の要求で作成し直す。作成から 5 分たった一覧も、作成し直す
+
+### 他の場所
+
+デバイスが作成した一覧を、利用者ごとに保管する。サーバーは中を見ない。`{key}` は、デバイスが接続先から作る SHA-256（英小文字の 16 進数 64 文字）。大きさの制限は無い。バックアップしない。
+
+| パス | 内容 |
+| --- | --- |
+| `GET /api/indexes` | 自分の一覧（`{"key","etag","age_ms"}` の配列） |
+| `PUT /api/indexes/{key}?age_ms=` | 保存する。`age_ms` は、一覧の作成を始めてからの時間。後から作成を始めたものがある場合は保存せず、`{"stored":false}` |
+| `GET /api/indexes/{key}` | 本文。`ETag` と、作成を始めてからの時間（`pinohub-index-age-ms`）。`If-None-Match` が同じなら `304` |
+| `DELETE /api/indexes/{key}` | 削除する（`204`） |
 
 ## やり取り（WebSocket）
 

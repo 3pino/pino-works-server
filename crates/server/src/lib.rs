@@ -113,6 +113,15 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         }),
     );
 
+    // The names on the share, for the apps' Jump search (`/pinohub/api/share-index`)
+    if let Some(storage) = disnans.config.writable_share() {
+        let storage = storage.clone();
+        pinohub.serve_share_index(
+            storage.dir().to_owned(),
+            Arc::new(move |dir| storage.check_marker(dir)),
+        );
+    }
+
     let mut sync = None;
     let mut sync_failed = false;
     if config.sync {

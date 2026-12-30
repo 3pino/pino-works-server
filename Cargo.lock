@@ -1824,13 +1824,17 @@ name = "pinohub-server"
 version = "0.3.21"
 dependencies = [
  "axum",
+ "flate2",
  "futures-util",
+ "notify 9.0.1",
  "percent-encoding",
  "pinohub-server",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "server-kit",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",

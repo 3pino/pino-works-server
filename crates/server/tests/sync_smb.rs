@@ -223,6 +223,7 @@ fn the_other_apps_start_when_the_sync_db_cannot_be_opened() {
     assert_eq!(status("/api/health"), 200);
     assert_eq!(status("/disnans/api/me"), 200);
     assert_eq!(status("/pinohub/api/me"), 200);
+    assert_eq!(status("/pinohub/api/share-index"), 200);
     assert_eq!(status("/pinohub/api/sync/folders"), 503);
 }
 
