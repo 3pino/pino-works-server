@@ -145,6 +145,9 @@ fn only_the_apps_settings_are_taken() {
         "offsave/secrets/token",
         "widfull/local/widgets.json",
         "disnans/drafts/notes.txt",
+        "shared/settings.lock",
+        "shared/themes/a.txt",
+        "shared/themes/old/a.css",
         "notes.md",
     ] {
         let refused = ann.put(path, "not a setting", None);
@@ -171,6 +174,8 @@ fn only_the_apps_settings_are_taken() {
         "offsave/settings.jsonc",
         "disnans/settings.jsonc",
         "widfull/settings.jsonc",
+        "shared/settings.jsonc",
+        "shared/themes/さくら.css",
         &draft,
     ] {
         ann.applied(path, "{}", None);
@@ -191,7 +196,7 @@ fn there_is_one_folder_and_it_stays() {
     // the apps whose files a device may send
     assert_eq!(
         folders[0].apps,
-        ["fixplor", "offsave", "disnans", "widfull", "kakiume"]
+        ["fixplor", "offsave", "disnans", "widfull", "kakiume", "shared"]
     );
 }
 
