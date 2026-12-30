@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "app-paths"
 version = "0.1.0"
-source = "git+https://github.com/3pino/tauri-kit?tag=v0.23.0#3db9f5742c6a9cc0e33229959d22cdf28e42eb26"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.24.1#39aabd3153b45bfb800d997769bebf2b2eb409aa"
 dependencies = [
  "serde",
  "serde_json",
@@ -1802,8 +1802,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.21-beta.3",
- "pinohub-sync-protocol 0.3.21-beta.3",
+ "pinohub-sync-core 0.3.22",
+ "pinohub-sync-protocol 0.3.22",
  "reqwest",
  "semver",
  "serde",
@@ -1864,14 +1864,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.21-beta.3"
-source = "git+https://github.com/3pino/pinohub?rev=d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6#d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6"
+version = "0.3.22"
+source = "git+https://github.com/3pino/pinohub?rev=fc574ad9fd7da66724298a2511851e1896de6df5#fc574ad9fd7da66724298a2511851e1896de6df5"
 dependencies = [
  "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.21-beta.3",
+ "pinohub-sync-protocol 0.3.22",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1893,8 +1893,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.21-beta.3"
-source = "git+https://github.com/3pino/pinohub?rev=d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6#d321eb0c7a5fc6010aa54b3542cf7156bc3bfff6"
+version = "0.3.22"
+source = "git+https://github.com/3pino/pinohub?rev=fc574ad9fd7da66724298a2511851e1896de6df5#fc574ad9fd7da66724298a2511851e1896de6df5"
 dependencies = [
  "conditions",
  "ignore",
@@ -2853,8 +2853,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.21-beta.3",
- "pinohub-sync-protocol 0.3.21-beta.3",
+ "pinohub-sync-core 0.3.22",
+ "pinohub-sync-protocol 0.3.22",
  "reqwest",
  "rustix",
  "serde",
