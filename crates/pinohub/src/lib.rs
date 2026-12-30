@@ -6,6 +6,9 @@
 //! - **clips**: the shared clipboard and files of the server's users (`/api/clips`), kept 30 days.
 //! - **reports**: the apps' diagnostic reports (`/api/reports`), kept 30 days, seen by their
 //!   sender only.
+//! - **share index**, **indexes**: the names of places, for the apps' Jump search. Of the share they
+//!   are read here (`/api/share-index`); of other places a user's devices keep what they read
+//!   (`/api/indexes`).
 //!
 //! Users are known by their Tailscale login name, like in the other apps. The host decides who
 //! sent a request ([`Identify`]); in dev mode `X-Dev-User` / `?dev_user=` does.
@@ -16,8 +19,10 @@ pub mod clips;
 pub mod db;
 pub mod error;
 pub mod hub;
+pub mod indexes;
 pub mod push;
 pub mod reports;
+pub mod share_index;
 pub mod up;
 pub mod ws;
 
@@ -25,7 +30,7 @@ pub mod ws;
 pub mod testing;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -35,13 +40,14 @@ use axum::routing::{get, post};
 use sqlx::SqlitePool;
 
 use crate::hub::Hub;
+use crate::share_index::{MarkerCheck, ShareIndex};
 use crate::up::{UpHandler, UpHandlers};
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// `<PINO_DATA_DIR>/pinohub`: `pinohub.db`, `clips/` and `reports/`.
+    /// `<PINO_DATA_DIR>/pinohub`: `pinohub.db`, `clips/`, `reports/` and `indexes/`.
     pub data_dir: PathBuf,
     /// The host's dev mode: the user comes from `X-Dev-User` / `?dev_user=`.
     pub dev: bool,
@@ -58,6 +64,10 @@ impl Config {
 
     pub fn reports_dir(&self) -> PathBuf {
         self.data_dir.join("reports")
+    }
+
+    pub fn indexes_dir(&self) -> PathBuf {
+        self.data_dir.join("indexes")
     }
 }
 
@@ -80,6 +90,10 @@ pub struct AppState {
     pub reports_lock: tokio::sync::Mutex<()>,
     /// The slots of the reports being received ([`reports::MAX_UPLOADS`]).
     pub report_uploads: Arc<tokio::sync::Semaphore>,
+    /// Held while a kept index is replaced or removed ([`indexes`]).
+    indexes_lock: indexes::Removed,
+    /// The list of the share's names, when the host has a share ([`Pinohub::serve_share_index`]).
+    share_index: OnceLock<ShareIndex>,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -127,6 +141,12 @@ impl Pinohub {
         push::has_device(&self.0.pool, login_name).await
     }
 
+    /// Serves the names under `root` (the share) at `/api/share-index`, while `check` finds the share
+    /// there. Only the first call counts.
+    pub fn serve_share_index(&self, root: PathBuf, check: MarkerCheck) {
+        let _ = self.0.share_index.set(ShareIndex::new(root, check));
+    }
+
     pub fn state(&self) -> &SharedState {
         &self.0
     }
@@ -157,7 +177,13 @@ pub fn app_with_origin_check(
         .route("/clips", get(clips::list).post(clips::create))
         .route("/clips/{id}", get(clips::get_one).delete(clips::delete))
         .route("/clips/{id}/data", get(clips::data))
-        // Files have no size limit (the user's decision); they are streamed to disk
+        .route("/share-index", get(share_index::get))
+        .route("/indexes", get(indexes::list))
+        .route(
+            "/indexes/{key}",
+            get(indexes::get).put(indexes::put).delete(indexes::delete),
+        )
+        // Files and indexes have no size limit (the user's decision); they are streamed to disk
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -189,7 +215,11 @@ pub async fn build(
     config: Config,
     identify: Option<Identify>,
 ) -> Result<(Router, Pinohub), BoxError> {
-    for dir in [config.clips_dir(), config.reports_dir()] {
+    for dir in [
+        config.clips_dir(),
+        config.reports_dir(),
+        config.indexes_dir(),
+    ] {
         std::fs::create_dir_all(&dir).map_err(|e| {
             format!(
                 "cannot create the pinohub data directory ({}): {e}",
@@ -197,6 +227,7 @@ pub async fn build(
             )
         })?;
     }
+    indexes::remove_unfinished(&config.indexes_dir());
     let pool = db::connect(&config.db_path()).await?;
     let auth = server_kit::auth::Auth::new(config.dev, identify);
     let state: SharedState = Arc::new(AppState {
@@ -207,6 +238,8 @@ pub async fn build(
         up: UpHandlers::default(),
         reports_lock: Default::default(),
         report_uploads: Arc::new(tokio::sync::Semaphore::new(reports::MAX_UPLOADS)),
+        indexes_lock: Default::default(),
+        share_index: OnceLock::new(),
     });
     push::spawn_cleanup(state.clone());
     Ok((app(state.clone()), Pinohub(state)))
