@@ -117,11 +117,10 @@ fn mount_relative(segs: &[String]) -> Option<&[String]> {
     }
 }
 
-/// 有効な仮想のゴミ箱の中のパスか（実際の `.trash` は普通の項目なので対象外）。
-async fn in_active_trash(state: &SharedState, rel: &[String]) -> bool {
+/// 仮想のゴミ箱（`.trash`）の中のパスか。
+fn in_trash(rel: &[String]) -> bool {
     rel.first()
         .is_some_and(|f| f.eq_ignore_ascii_case(trash::NAMESPACE))
-        && trash::namespace_active(state).await
 }
 
 /// ゴミ箱（仮想の `.trash`）に関わる要求の扱い。
@@ -135,8 +134,8 @@ enum TrashRequest {
 }
 
 /// DELETE の扱い（ゴミ箱の中のもののみ）。`rel` は `/dav` の後ろ。
-async fn trash_delete(state: &SharedState, rel: &[String]) -> TrashRequest {
-    if !in_active_trash(state, rel).await {
+fn trash_delete(rel: &[String]) -> TrashRequest {
+    if !in_trash(rel) {
         return TrashRequest::Normal;
     }
     match rel {
@@ -157,14 +156,6 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             if let Err(err) = crate::shared_storage::require_ready(&state.config).await {
                 return err.into_response();
             }
-            if state.config.shared_read_only()
-                && !matches!(
-                    req.method().as_str(),
-                    "OPTIONS" | "PROPFIND" | "GET" | "HEAD"
-                )
-            {
-                return StatusCode::METHOD_NOT_ALLOWED.into_response();
-            }
             // フォルダの DELETE は、dav-server が中身を先に一つずつ消す。共有フォルダの直下と
             // `attachments/` は、中身ごと消させない（403）
             if deletes_a_reserved_folder(&req) {
@@ -173,7 +164,7 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             let segs = canonical_segments(req.uri().path());
             if let Some(rel) = mount_relative(&segs) {
                 match req.method().as_str() {
-                    "DELETE" => match trash_delete(&state, rel).await {
+                    "DELETE" => match trash_delete(rel) {
                         TrashRequest::Forbidden => return forbidden_response(),
                         TrashRequest::Purge(alias) => {
                             // ゴミ箱の項目を完全に消す（dav-server の再帰は通さない）
@@ -189,31 +180,18 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                     "MOVE" | "COPY" => {
                         // dav-server は Overwrite: T のとき、宛先を先に消してから動かす（中身ごと）。
                         // ゴミ箱の中が元でも先でも、その先消しを許さない: Overwrite を F にして、
-                        // 同名があれば 412 で止める（宛先の中身は消えない）。実際の `.trash` は普通の項目
+                        // 同名があれば 412 で止める（宛先の中身は消えない）
                         let dest = req
                             .headers()
                             .get("destination")
                             .and_then(|v| v.to_str().ok())
                             .map(|v| canonical_segments(destination_path(v)))
                             .unwrap_or_default();
-                        let mut touches = false;
-                        if let Some(r) = mount_relative(&segs) {
-                            touches = in_active_trash(&state, r).await;
-                        }
-                        if !touches && let Some(r) = mount_relative(&dest) {
-                            touches = in_active_trash(&state, r).await;
-                        }
-                        // ルート直下の既存のファイルへの Overwrite: T も同じく先消しになる（新しく作るのと同じ扱いの
-                        // 拒否が後から掛かると、中身が消えたまま失敗する）。Overwrite: F にして、同名は 412 で止める
-                        let root_file_over = mount_relative(&dest).is_some_and(|rel| {
-                            !state.config.external_share()
-                                && rel.len() == 1
-                                && std::fs::symlink_metadata(
-                                    state.config.shared_dir().join(&rel[0]),
-                                )
-                                .is_ok_and(|m| !m.is_dir())
-                        });
-                        if touches || root_file_over {
+                        if [mount_relative(&segs), mount_relative(&dest)]
+                            .into_iter()
+                            .flatten()
+                            .any(in_trash)
+                        {
                             req.headers_mut()
                                 .insert("overwrite", axum::http::HeaderValue::from_static("F"));
                         }

@@ -411,8 +411,8 @@ mod watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, SharedMode};
-    use crate::shared_storage::SharedStorage;
+    use crate::config::Config;
+    use crate::shared_storage::{MARKER, SharedStorage};
 
     #[test]
     fn samba_copy_names_and_announcements() {
@@ -434,29 +434,19 @@ mod tests {
         let share = temp.path().join("share");
         fs::create_dir(&data).unwrap();
         fs::create_dir(&share).unwrap();
-        let storage = SharedStorage::from_vars(
-            Some(share.to_str().unwrap().into()),
-            Some("disk-smb".into()),
-        )
-        .unwrap();
-        let legacy = Config {
-            data_dir: data.clone(),
+        fs::write(share.join(MARKER), "disk-smb").unwrap();
+        let config = Config {
+            data_dir: data,
             dev: true,
             image_max_edge: crate::image_proc::DEFAULT_MAX_EDGE,
-            shared_storage: storage.clone(),
-            shared_mode: SharedMode::Legacy,
+            shared_storage: SharedStorage::from_vars(
+                Some(share.to_str().unwrap().into()),
+                Some("disk-smb".into()),
+            )
+            .unwrap(),
             smb_group: None,
         };
-        let (_, state) = crate::build(legacy.clone(), None).await.unwrap();
-        state.pool.close().await;
-        crate::cutover::run(&data, &temp.path().join("rollback"), &storage.unwrap())
-            .await
-            .unwrap();
-        let external = Config {
-            shared_mode: SharedMode::External,
-            ..legacy
-        };
-        let (_, state) = crate::build(external, None).await.unwrap();
+        let (_, state) = crate::build(config, None).await.unwrap();
 
         // What Samba leaves after deleting `public/docs/sub/a.txt` twice and then the folders.
         fs::create_dir(share.join("public/docs")).unwrap();

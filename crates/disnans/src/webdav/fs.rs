@@ -9,7 +9,7 @@
 //! - パスは区切りごとに [`valid_name`] を通す（`..`・区切り文字・Windows で使えない名前は拒否）。
 //! - シンボリックリンクは辿らない（途中のどの要素もリンクなら拒否）。一覧にも出さない。
 //! - 共有フォルダへの書き込みは必ず一時ファイルに書いてから rename する。上書きでも既存の実体の中身は
-//!   書き換えない（バックアップはハードリンクなので、中身を書き換えるとバックアップも変わるため）。
+//!   書き換えない（途中までの内容が読まれないように）。
 //! - 変更は `files.changed` で通知する（WebDAV でも REST でも）。
 //!
 //! 公開の関数は、パスを「区切りの列」で受け取る（WebDAV の DavPath も REST のパスも、ここで区切りにする）。
@@ -34,7 +34,7 @@ use crate::state::SharedState;
 use crate::store::files as store_files;
 use crate::trash;
 use crate::webdav::names::{
-    TMP_PREFIX, is_internal, reserved_root, root_creation_refusal, valid_name,
+    TMP_PREFIX, is_internal, reserved_root, valid_name,
 };
 use crate::webdav::tree::{self, ATTACHMENTS_DIR, Entry, Item};
 
@@ -186,6 +186,9 @@ fn area(segs: &[String]) -> Area {
     match segs.first() {
         None => Area::Root,
         Some(first) if first == ATTACHMENTS_DIR => Area::Attachments(segs.to_vec()),
+        Some(first) if first.eq_ignore_ascii_case(trash::NAMESPACE) => {
+            Area::Trash(segs[1..].to_vec())
+        }
         Some(_) => Area::Shared(segs.to_vec()),
     }
 }
@@ -248,19 +251,6 @@ pub fn guess_mime(name: &str) -> String {
 }
 
 impl SharedFs {
-    /// パスの区域。`.trash` は、仮想のゴミ箱が使えるときだけゴミ箱になる（使えなければ実際の項目）。
-    async fn area_of(&self, segs: &[String]) -> Area {
-        match segs.first() {
-            Some(first)
-                if first.eq_ignore_ascii_case(trash::NAMESPACE)
-                    && trash::namespace_active(&self.state).await =>
-            {
-                Area::Trash(segs[1..].to_vec())
-            }
-            _ => area(segs),
-        }
-    }
-
     pub fn new(state: &SharedState, user_id: &str) -> Self {
         SharedFs {
             state: state.clone(),
@@ -288,10 +278,10 @@ impl SharedFs {
         } else {
             FsError::NotFound
         };
-        if self.state.config.external_share()
-            && segs
-                .first()
-                .is_some_and(|s| s.eq_ignore_ascii_case(trash::NAMESPACE))
+        // The real trash folder: only its virtual listing is shown.
+        if segs
+            .first()
+            .is_some_and(|s| s.eq_ignore_ascii_case(trash::NAMESPACE))
         {
             return Err(refuse);
         }
@@ -378,22 +368,19 @@ impl SharedFs {
 
     /// 項目の一覧（フォルダの中身）。フォルダでなければ NotFound。
     pub async fn list(&self, segs: &[String]) -> FsResult<Vec<Listed>> {
-        match self.area_of(segs).await {
+        match area(segs) {
             Area::Trash(rest) => self.list_trash(&rest).await,
             Area::Root => {
-                let mut out = vec![Listed::dir(ATTACHMENTS_DIR)];
-                if trash::namespace_active(&self.state).await {
-                    out.push(Listed {
+                let mut out = vec![
+                    Listed::dir(ATTACHMENTS_DIR),
+                    Listed {
                         trash: Some(SharedTrashNode::Root),
                         ..Listed::dir(trash::NAMESPACE)
-                    });
-                }
-                // 直下の実際の名前のうち、予約の `attachments` は見せない
+                    },
+                ];
+                // 直下の実際の名前のうち、予約の `attachments` と `.trash` は見せない
                 for e in self.shared_entries(&self.state.config.shared_dir())? {
-                    if e.name == ATTACHMENTS_DIR
-                        || (self.state.config.external_share()
-                            && e.name.eq_ignore_ascii_case(trash::NAMESPACE))
-                    {
+                    if e.name == ATTACHMENTS_DIR || e.name.eq_ignore_ascii_case(trash::NAMESPACE) {
                         continue;
                     }
                     out.push(e);
@@ -445,7 +432,7 @@ impl SharedFs {
                 .await
                 .map_err(trash::vfs_err)?
                 .iter()
-                .filter_map(|r| trash::top_listing(&self.state, r, true))
+                .filter_map(|r| trash::top_listing(&self.state, r))
                 .collect()),
             Some((alias, inner)) => {
                 let row = trash::by_alias(&self.state, alias)
@@ -474,14 +461,14 @@ impl SharedFs {
     /// 1 つの項目の情報。区切りが空なら共有フォルダそのもの。
     pub async fn stat(&self, segs: &[String]) -> FsResult<Listed> {
         // ゴミ箱の直下の一つだけは、名前から直接引く（全部の一覧を読まない）
-        if let Area::Trash(rest) = self.area_of(segs).await
+        if let Area::Trash(rest) = area(segs)
             && let [alias] = rest.as_slice()
         {
             let row = trash::by_alias(&self.state, alias)
                 .await
                 .map_err(trash::vfs_err)?
                 .ok_or(FsError::NotFound)?;
-            return trash::top_listing(&self.state, &row, true).ok_or(FsError::NotFound);
+            return trash::top_listing(&self.state, &row).ok_or(FsError::NotFound);
         }
         let Some((name, parent)) = segs.split_last() else {
             return Ok(Listed::dir(""));
@@ -496,7 +483,7 @@ impl SharedFs {
 
     /// ファイルの中身の場所（フォルダや無いものは NotFound・Forbidden）。
     pub async fn read_target(&self, segs: &[String]) -> FsResult<ReadTarget> {
-        match self.area_of(segs).await {
+        match area(segs) {
             Area::Trash(rest) if rest.is_empty() => Err(FsError::Forbidden),
             Area::Trash(rest) => {
                 let (alias, inner) = rest.split_first().ok_or(FsError::Forbidden)?;
@@ -541,7 +528,7 @@ impl SharedFs {
 
     /// フォルダを作る（既にあれば Exists）。`attachments` の中には作れない。
     pub async fn make_dir(&self, segs: &[String]) -> FsResult<()> {
-        match self.area_of(segs).await {
+        match area(segs) {
             Area::Root | Area::Attachments(_) | Area::Trash(_) => Err(FsError::Forbidden),
             Area::Shared(segs) => {
                 if segs.len() == 1 && reserved_root(&segs[0]) {
@@ -563,7 +550,7 @@ impl SharedFs {
         segs: &[String],
         options: OpenOptions,
     ) -> FsResult<Box<dyn DavFile>> {
-        match self.area_of(segs).await {
+        match area(segs) {
             Area::Trash(_) => Err(FsError::Forbidden),
             Area::Shared(segs) => self.write_shared(&segs, options).await,
             Area::Attachments(segs) => {
@@ -629,9 +616,8 @@ impl SharedFs {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(io_err(&e)),
         };
-        // ルート直下には、新しいファイルも予約名も作れない（既存のファイルの上書きは許す）
-        let files_allowed = self.state.config.external_share();
-        if root_creation_refusal(segs, false, exists, files_allowed).is_some() {
+        // ルート直下には、予約名は作れない
+        if segs.len() == 1 && reserved_root(&segs[0]) {
             return Err(FsError::Forbidden);
         }
         if options.create_new && exists {
@@ -674,7 +660,7 @@ impl SharedFs {
     /// 削除。フォルダは `recursive` のときだけ中身ごと消す（そうでなければ空のときだけ）。
     /// `attachments/<名前>` は添付を消す（投稿されていれば「削除された」になる）。
     pub async fn remove(&self, segs: &[String], recursive: bool) -> FsResult<()> {
-        match self.area_of(segs).await {
+        match area(segs) {
             Area::Root => Err(FsError::Forbidden),
             // ゴミ箱の項目（直下だけ）を完全に消す。中のものは消せない
             Area::Trash(rest) => {
@@ -719,10 +705,10 @@ impl SharedFs {
     /// `overwrite` が false で同名のものがあれば `Exists`。
     pub async fn rename(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
         // ゴミ箱の項目は、元の場所へだけ戻せる（他の場所への移動は拒否）
-        if let Area::Trash(rest) = self.area_of(from).await {
+        if let Area::Trash(rest) = area(from) {
             return self.restore_from_trash(&rest, to).await;
         }
-        match (self.area_of(from).await, self.area_of(to).await) {
+        match (area(from), area(to)) {
             (Area::Attachments(from), Area::Attachments(to)) => {
                 let from_name = attachment_name(&from).ok_or(FsError::Forbidden)?;
                 let to_name = attachment_name(&to).ok_or(FsError::Forbidden)?;
@@ -749,14 +735,6 @@ impl SharedFs {
                     // 同じ名前のフォルダは、ファイルでも置き換えない（409）
                     if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.is_dir()) {
                         return Err(FsError::Exists);
-                    }
-                    // 中のファイルを、ルート直下に新しく置くことはしない（名前を変えるだけのルート直下のファイルは別）
-                    if !self.state.config.external_share()
-                        && to.len() == 1
-                        && from.len() != 1
-                        && std::fs::symlink_metadata(&dst).is_err()
-                    {
-                        return Err(FsError::Forbidden);
                     }
                     dst
                 };
@@ -824,13 +802,13 @@ impl SharedFs {
     /// コピー。元は共有フォルダのファイル、または添付。先は共有フォルダ、または `attachments/` の中（新しい添付）。
     /// `overwrite` の扱いは `rename` と同じ（添付の中身を差し替える形になる）。
     pub async fn copy(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
-        match self.area_of(to).await {
+        match area(to) {
             Area::Shared(to) => {
                 if to.len() == 1 && reserved_root(&to[0]) {
                     return Err(FsError::Forbidden);
                 }
                 // 元がフォルダなら、中身ごと（共有フォルダの中、またはゴミ箱の中のフォルダ）
-                let src_dir = match self.area_of(from).await {
+                let src_dir = match area(from) {
                     Area::Shared(from_segs) => {
                         let src = self.real_path(&from_segs, false)?;
                         let src_meta = std::fs::symlink_metadata(&src).map_err(|e| io_err(&e))?;
@@ -855,13 +833,6 @@ impl SharedFs {
                 // 同じ名前のフォルダは、ファイルでも置き換えない（409）
                 if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.is_dir()) {
                     return Err(FsError::Exists);
-                }
-                // ルート直下に、ファイルを新しく作ることはしない（上書きは許す）
-                if !self.state.config.external_share()
-                    && to.len() == 1
-                    && std::fs::symlink_metadata(&dst).is_err()
-                {
-                    return Err(FsError::Forbidden);
                 }
                 let tmp = parent.join(format!("{TMP_PREFIX}{}", ulid::Ulid::new()));
                 if let Err(e) = tokio::fs::copy(&src, &tmp).await {
@@ -1063,7 +1034,7 @@ impl DavFile for WriteFile {
             self.file.sync_all().await.map_err(|e| io_err(&e))?;
             match &self.dest {
                 Dest::Shared { target, path } => {
-                    // 上書きでも、古い実体は触らず名前だけを差し替える（バックアップのハードリンクを守る）
+                    // An overwrite replaces the name and never rewrites the old file in place
                     std::fs::rename(&self.tmp, target).map_err(|e| io_err(&e))?;
                     self.committed = true;
                     self.state
@@ -1157,7 +1128,7 @@ impl DavFileSystem for SharedFs {
     fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
             let segs = segments(path).ok_or(FsError::Forbidden)?;
-            if let Area::Shared(s) = self.area_of(&segs).await {
+            if let Area::Shared(s) = area(&segs) {
                 let p = self.real_path(&s, true)?;
                 if std::fs::symlink_metadata(&p)
                     .map_err(|e| io_err(&e))?

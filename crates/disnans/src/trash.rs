@@ -1,6 +1,6 @@
-//! 共有フォルダのゴミ箱（`data/trash/<ID>/`）。共有フォルダの項目と添付を、消さずに入れておける。
+//! 共有フォルダのゴミ箱（共有の直下の `.trash/<ID>/`）。共有フォルダの項目と添付を、消さずに入れておける。
 //!
-//! 置き場所は共有フォルダの外なので、一覧・WebDAV・共有の HTTP からは読めない。
+//! `public/` の外で、SMB からは見えない。実体のパスは、一覧・WebDAV・共有の HTTP からは読めない。
 //! 1 件は `shared_trash` の行と、その中の実体:
 //! - 共有フォルダの項目（ファイル・フォルダ）: `item`（移した実体そのもの）
 //! - 添付: `blob`（本体）と `thumb`（サムネイル）。行の `payload` に files 行の全部を入れる。files 行は
@@ -22,7 +22,6 @@
 //! 添付の復元で元の投稿が消えていたら、投稿は作り直さず、ライブラリの添付として同じ ID で戻す。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use dav_server::fs::{FsError, FsResult};
 
@@ -123,15 +122,19 @@ fn kind_of(row: &Row) -> SharedKind {
     }
 }
 
-/// ゴミ箱の一覧の 1 件。`active` は、要求で一度だけ調べた結果（行ごとに調べ直さない）。
-fn entry_of(active: bool, row: &Row) -> SharedTrashEntry {
+/// ゴミ箱の一覧の 1 件。
+fn entry_of(row: &Row) -> SharedTrashEntry {
     SharedTrashEntry {
         id: row.id.clone(),
         original_path: row.original_path.clone(),
         kind: kind_of(row),
         size: row.size.max(0) as u64,
         deleted_at: row.deleted_at,
-        trash_path: trash_path_for(active, row),
+        // Its path in the virtual `.trash`
+        trash_path: Some(format!(
+            "{NAMESPACE}/{}",
+            alias_of(&row.id, &row.original_path)
+        )),
     }
 }
 
@@ -192,10 +195,6 @@ async fn has_unfinished(pool: &SqlitePool) -> sqlx::Result<bool> {
 
 /// 途中の行があれば、ロックの中で一度だけ回復する（途中の操作とは競わない。DB が戻っていれば再起動なしで ready になる）。
 async fn settle(state: &SharedState) -> AppResult<()> {
-    // Rehearsal checks a staged snapshot. GET must not replay writes against the share.
-    if state.config.shared_read_only() {
-        return Ok(());
-    }
     if has_unfinished(&state.pool).await? {
         let _guard = state.write_lock().await;
         // ロックを待つ間に、別の操作が終わっているかもしれないので、改めて確認する
@@ -208,13 +207,7 @@ async fn settle(state: &SharedState) -> AppResult<()> {
 
 /// 一覧（完了したものだけ）。途中のものと broken は出さない。
 pub async fn list(state: &SharedState) -> AppResult<Vec<SharedTrashEntry>> {
-    // 要求の中で一度だけ調べる（行ごとに、共有フォルダの一覧を読み直さない）
-    let active = namespace_active(state).await;
-    Ok(ready_rows(state)
-        .await?
-        .iter()
-        .map(|r| entry_of(active, r))
-        .collect())
+    Ok(ready_rows(state).await?.iter().map(entry_of).collect())
 }
 
 /// 完了した行（ready）だけ。読む前に途中の行を回復する。
@@ -260,7 +253,7 @@ pub async fn trash_shared(
         return Err(AppError::forbidden("この場所はゴミ箱へ移動できません"));
     }
     // 仮想の `.trash` は、ゴミ箱そのもの（入れられない）
-    if segs[0].eq_ignore_ascii_case(NAMESPACE) && namespace_active(state).await {
+    if segs[0].eq_ignore_ascii_case(NAMESPACE) {
         return Err(AppError::forbidden("この場所はゴミ箱へ移動できません"));
     }
     let fs = SharedFs::new(state, user_id);
@@ -302,17 +295,13 @@ pub async fn trash_shared(
         delete_row(&state.pool, &row.id).await?;
         return Err(io_app(e));
     }
-    flush_external_move(state, &src, &item).await?;
+    flush_move(state, &src, &item).await?;
     set_state(&state.pool, &row.id, READY).await?;
     announce(state, notify_path(&row));
-    let active = namespace_active(state).await;
-    Ok(entry_of(
-        active,
-        &Row {
-            state: READY.to_owned(),
-            ..row
-        },
-    ))
+    Ok(entry_of(&Row {
+        state: READY.to_owned(),
+        ..row
+    }))
 }
 
 /// A file which Samba moved aside instead of deleting it. `segs` is where it was. The caller
@@ -342,7 +331,7 @@ pub(crate) async fn adopt(
         delete_row(&state.pool, &row.id).await?;
         return Err(io_app(e));
     }
-    flush_external_move(state, source, &item).await?;
+    flush_move(state, source, &item).await?;
     set_state(&state.pool, &row.id, READY).await?;
     Ok(())
 }
@@ -350,26 +339,22 @@ pub(crate) async fn adopt(
 // ---- 添付をゴミ箱へ ----
 
 /// 添付をゴミ箱へ入れる。`attachments/<名前>` の添付（投稿済み・ライブラリのもの）。
-/// blob と thumb を動かし、files 行は `deleted_at` で隠す（remove_row は呼ばない）。
+/// 本体を動かし、files 行は `deleted_at` で隠す（remove_row は呼ばない）。
 pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<SharedTrashEntry> {
     let _guard = state.write_lock().await;
-    if state.config.external_share() {
-        crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
-    }
-    let row = store::get(&state.pool, file_id)
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
+    let mut row = store::get(&state.pool, file_id)
         .await?
         .filter(|r| r.deleted_at.is_none() && (r.message_id.is_some() || r.library))
         .ok_or_else(|| AppError::not_found("添付が見つかりません"))?;
-    let mut row = row;
-    let mapped = crate::files::mapped_body(state, file_id).await?;
-    if state.config.external_share() {
-        row.file_name = mapped
-            .as_ref()
-            .and_then(|body| body.file_name())
-            .and_then(|name| name.to_str())
-            .ok_or_else(crate::shared_storage::unavailable)?
-            .to_owned();
-    }
+    let body = crate::files::mapped_body(state, file_id)
+        .await?
+        .ok_or_else(crate::shared_storage::unavailable)?;
+    row.file_name = body
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(crate::shared_storage::unavailable)?
+        .to_owned();
     let payload = serde_json::to_string(&row).map_err(AppError::internal)?;
     let trash_row = Row {
         id: db::new_id(),
@@ -384,58 +369,36 @@ pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<S
     insert_pending(&state.pool, &trash_row).await?;
     let dir = entry_dir(state, &trash_row.id);
     let blob = dir.join("blob");
-    let thumb = dir.join("thumb");
-    let external = mapped.is_some();
-    let files_blob = mapped.unwrap_or_else(|| crate::files::file_path(&state.config, &row.id));
-    let files_thumb = crate::files::thumb_path(&state.config, &row.id);
-    let moved = (|| -> std::io::Result<()> {
-        std::fs::create_dir(&dir)?;
-        rename_no_replace(&files_blob, &blob)?;
-        if !external
-            && exists_at(&files_thumb)
-            && let Err(e) = rename_no_replace(&files_thumb, &thumb)
-        {
-            // thumb が動かせなければ blob を戻す
-            rename_no_replace(&blob, &files_blob)?;
-            return Err(e);
-        }
-        Ok(())
-    })();
+    let moved = std::fs::create_dir(&dir).and_then(|_| rename_no_replace(&body, &blob));
     if let Err(e) = moved {
-        // 全部戻せたら、行と作りかけのフォルダを消す。戻せなかった（blob だけ trash にある）ときは
-        // pending のまま残し、起動時の recover が完了させる（実体を失わない）
-        if exists_at(&files_blob) && !exists_at(&blob) {
+        // 本体が動いていなければ、行と作りかけのフォルダを消す。そうでなければ pending のまま残し、
+        // 起動時の recover に任せる（実体を失わない）
+        if exists_at(&body) && !exists_at(&blob) {
             let _ = std::fs::remove_dir_all(&dir);
             delete_row(&state.pool, &trash_row.id).await?;
         }
         return Err(io_app(e));
     }
-    flush_external_move(state, &files_blob, &blob).await?;
+    flush_move(state, &body, &blob).await?;
     finish_attachment_trash(state, &trash_row, &row.id).await?;
     announce(state, trash_row.original_path.clone());
-    let active = namespace_active(state).await;
-    Ok(entry_of(
-        active,
-        &Row {
-            state: READY.to_owned(),
-            ..trash_row
-        },
-    ))
+    Ok(entry_of(&Row {
+        state: READY.to_owned(),
+        ..trash_row
+    }))
 }
 
-// Before publishing DB metadata for an external rename, make the directory entries durable.
-async fn flush_external_move(state: &SharedState, from: &Path, to: &Path) -> AppResult<()> {
-    if state.config.external_share() {
-        crate::shared_storage::require_ready(&state.config).await?;
-        let trash = state.config.trash_dir();
-        for path in [from.parent(), to.parent(), Some(trash.as_path())]
-            .into_iter()
-            .flatten()
-        {
-            crate::attachment_stage::sync_dir(path).map_err(AppError::internal)?;
-        }
-        crate::shared_storage::require_ready(&state.config).await?;
+// Before publishing DB metadata for a rename on the share, make the directory entries durable.
+async fn flush_move(state: &SharedState, from: &Path, to: &Path) -> AppResult<()> {
+    crate::shared_storage::require_ready(&state.config).await?;
+    let trash = state.config.trash_dir();
+    for path in [from.parent(), to.parent(), Some(trash.as_path())]
+        .into_iter()
+        .flatten()
+    {
+        crate::safe_fs::sync_dir(path).map_err(AppError::internal)?;
     }
+    crate::shared_storage::require_ready(&state.config).await?;
     Ok(())
 }
 
@@ -463,22 +426,13 @@ async fn finish_attachment_trash(
 /// 同名があれば 409 `exists`（移動が失敗するので、先に見ない。消さずに残す）。
 pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
     let _guard = state.write_lock().await;
-    if state.config.external_share() {
-        crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
-    }
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     crate::shared_storage::require_ready(&state.config).await?;
     let row = ready_row(state, id).await?;
     if row.kind == KIND_ATTACHMENT {
         return restore_attachment(state, row).await;
     }
     let segs = segments(&row.original_path);
-    // ルート直下のファイルへは戻さない（ルートにはフォルダだけ）。項目はゴミ箱に残る（fs_rules.rs）。
-    // Pinohub Share の `public/` は直下にもファイルを置ける
-    if !state.config.external_share() && row.kind == KIND_FILE && segs.len() == 1 {
-        return Err(AppError::forbidden(
-            "ルート直下のファイルは復元できません。フォルダの中へ復元するか、名前を変更してください",
-        ));
-    }
     // 予約の名前（ルートの attachments）へは戻さない（実際のフォルダができてしまうため）
     if segs.first().is_some_and(|s| s == ATTACHMENTS_DIR) {
         return Err(conflict("exists", "この名前は添付の場所のため復元できません"));
@@ -513,7 +467,7 @@ pub async fn restore(state: &SharedState, id: &str) -> AppResult<String> {
             _ => io_app(e),
         });
     }
-    flush_external_move(state, &item, &target).await?;
+    flush_move(state, &item, &target).await?;
     delete_row(&state.pool, &row.id).await?;
     let _ = std::fs::remove_dir(&dir);
     announce(state, notify_path(&row));
@@ -524,12 +478,8 @@ async fn restore_attachment(state: &SharedState, row: Row) -> AppResult<String> 
     let payload: FileRow = serde_json::from_str(row.payload.as_deref().unwrap_or("null"))
         .map_err(AppError::internal)?;
     let fid = payload.id.clone();
-    let mapped_name = state
-        .config
-        .external_share()
-        .then(|| crate::attachment_names::portable(&payload.file_name));
-    let name = mapped_name.as_deref().unwrap_or(&payload.file_name);
-    if store::live_by_key(&state.pool, &key(name))
+    let name = crate::attachment_names::portable(&payload.file_name);
+    if store::live_by_key(&state.pool, &key(&name))
         .await?
         .is_some_and(|other| other.id != fid)
     {
@@ -541,56 +491,25 @@ async fn restore_attachment(state: &SharedState, row: Row) -> AppResult<String> 
     {
         return Err(conflict("exists", "同じ添付が、もう見えています"));
     }
-    let dir = entry_dir(state, &row.id);
-    let blob = dir.join("blob");
-    let thumb = dir.join("thumb");
-    if let Some(name) = mapped_name {
-        crate::shared_storage::require_ready(&state.config).await?;
-        let relative = crate::attachments::path_of(&name);
-        let target = state.config.attachments_dir().join(&name);
-        if !crate::attachment_stage::regular(&blob).is_ok_and(|meta| meta.len() == row.size as u64)
-        {
-            return Err(conflict(
-                "trash_broken",
-                "内容が一致しないため、ここからは操作できません",
-            ));
-        }
-        set_state(&state.pool, &row.id, RESTORING).await?;
-        if let Err(err) = rename_no_replace(&blob, &target) {
-            set_state(&state.pool, &row.id, READY).await?;
-            return Err(io_app(err));
-        }
-        flush_external_move(state, &blob, &target).await?;
-        finish_attachment_restore(state, &row, &payload, Some(&name)).await?;
-        announce(state, relative.clone());
-        return Ok(relative);
+    let blob = entry_dir(state, &row.id).join("blob");
+    crate::shared_storage::require_ready(&state.config).await?;
+    let relative = crate::attachments::path_of(&name);
+    let target = state.config.attachments_dir().join(&name);
+    if !crate::safe_fs::regular(&blob).is_ok_and(|meta| meta.len() == row.size as u64) {
+        return Err(conflict(
+            "trash_broken",
+            "内容が一致しないため、ここからは操作できません",
+        ));
     }
-    let files_blob = crate::files::file_path(&state.config, &fid);
-    let files_thumb = crate::files::thumb_path(&state.config, &fid);
     set_state(&state.pool, &row.id, RESTORING).await?;
-    // 先に thumb、最後に blob（blob が戻った時点を「戻した」とみなす）。どちらも上書きしない
-    let placed = (|| -> std::io::Result<()> {
-        if exists_at(&thumb) {
-            rename_no_replace(&thumb, &files_thumb)?;
-        }
-        if let Err(e) = rename_no_replace(&blob, &files_blob) {
-            if exists_at(&files_thumb) && !exists_at(&thumb) {
-                rename_no_replace(&files_thumb, &thumb)?;
-            }
-            return Err(e);
-        }
-        Ok(())
-    })();
-    if let Err(e) = placed {
-        // 戻せなかった（thumb の戻しも失敗したら RESTORING のまま、起動時の recover に任せる）
-        if !exists_at(&blob) || !exists_at(&files_thumb) {
-            set_state(&state.pool, &row.id, READY).await?;
-        }
-        return Err(io_app(e));
+    if let Err(err) = rename_no_replace(&blob, &target) {
+        set_state(&state.pool, &row.id, READY).await?;
+        return Err(io_app(err));
     }
-    finish_attachment_restore(state, &row, &payload, None).await?;
-    announce(state, row.original_path.clone());
-    Ok(row.original_path)
+    flush_move(state, &blob, &target).await?;
+    finish_attachment_restore(state, &row, &payload, &name).await?;
+    announce(state, relative.clone());
+    Ok(relative)
 }
 
 /// 添付の行を戻す（同じ ID）。行が残っていれば見える状態にし、無ければ投稿は作らずライブラリの添付として入れる。
@@ -598,15 +517,12 @@ async fn finish_attachment_restore(
     state: &SharedState,
     row: &Row,
     payload: &FileRow,
-    mapped_name: Option<&str>,
+    name: &str,
 ) -> AppResult<()> {
-    if mapped_name.is_some() {
-        // An imported legacy thumbnail is a cache. Regenerate it from the restored body.
-        crate::shared_storage::require_ready(&state.config).await?;
-        remove_if_exists(&entry_dir(state, &row.id).join("thumb"))?;
-    }
-    let relative = mapped_name.map(crate::attachments::path_of);
-    let name = mapped_name.unwrap_or(&payload.file_name);
+    // A thumbnail in the trash was imported from the original layout. It is only a cache.
+    crate::shared_storage::require_ready(&state.config).await?;
+    remove_if_exists(&entry_dir(state, &row.id).join("thumb"))?;
+    let relative = crate::attachments::path_of(name);
     let mut tx = state.pool.begin().await?;
     let present: Option<String> = sqlx::query_scalar("SELECT id FROM files WHERE id = ?")
         .bind(&payload.id)
@@ -614,15 +530,14 @@ async fn finish_attachment_restore(
         .await?;
     if present.is_some() {
         sqlx::query(
-            "UPDATE files SET deleted_at = NULL, has_thumb = ?, path = ?,
-                              file_name = COALESCE(?, file_name), alias_key = COALESCE(?, alias_key),
+            "UPDATE files SET deleted_at = NULL, has_thumb = ?, path = ?, file_name = ?, alias_key = ?,
                               library = CASE WHEN message_id IS NULL THEN 1 ELSE library END
              WHERE id = ?",
         )
         .bind(payload.has_thumb)
-        .bind(relative.as_deref())
-        .bind(mapped_name)
-        .bind(mapped_name.map(key))
+        .bind(&relative)
+        .bind(name)
+        .bind(key(name))
         .bind(&payload.id)
         .execute(&mut *tx)
         .await?;
@@ -643,7 +558,7 @@ async fn finish_attachment_restore(
         .bind(payload.has_thumb)
         .bind(payload.first_posted_at)
         .bind(payload.created_at)
-        .bind(relative.as_deref())
+        .bind(&relative)
         .execute(&mut *tx)
         .await?;
     }
@@ -715,11 +630,9 @@ async fn finish_purge(state: &SharedState, row: &Row) -> AppResult<()> {
 }
 
 async fn flush_purged(state: &SharedState, dir: &Path) -> AppResult<()> {
-    if state.config.external_share() {
-        crate::shared_storage::require_ready(&state.config).await?;
-        if dir.is_dir() {
-            crate::attachment_stage::sync_dir(dir).map_err(AppError::internal)?;
-        }
+    crate::shared_storage::require_ready(&state.config).await?;
+    if dir.is_dir() {
+        crate::safe_fs::sync_dir(dir).map_err(AppError::internal)?;
     }
     Ok(())
 }
@@ -756,9 +669,7 @@ async fn reconcile(state: &SharedState) -> sqlx::Result<()> {
             continue;
         }
         check_recovery_storage(state).await?;
-        let result = if row.kind == KIND_ATTACHMENT && state.config.external_share() {
-            recover_mapped_attachment(state, &row).await
-        } else if row.kind == KIND_ATTACHMENT {
+        let result = if row.kind == KIND_ATTACHMENT {
             recover_attachment(state, &row).await
         } else {
             recover_shared(state, &row).await
@@ -864,83 +775,6 @@ async fn recover_shared(state: &SharedState, row: &Row) -> Result<(), RecoverErr
 }
 
 async fn recover_attachment(state: &SharedState, row: &Row) -> Result<(), RecoverError> {
-    let dir = entry_dir(state, &row.id);
-    let blob = dir.join("blob");
-    let thumb = dir.join("thumb");
-    let payload: Option<FileRow> = row
-        .payload
-        .as_deref()
-        .and_then(|p| serde_json::from_str(p).ok());
-    let fid = row
-        .file_id
-        .clone()
-        .or(payload.as_ref().map(|p| p.id.clone()))
-        .ok_or_else(|| RecoverError::Stuck("添付の ID が無い".into()))?;
-    let files_blob = crate::files::file_path(&state.config, &fid);
-    let files_thumb = crate::files::thumb_path(&state.config, &fid);
-    let (in_trash_blob, in_files_blob) = (exists_at(&blob), exists_at(&files_blob));
-    let (in_trash_thumb, in_files_thumb) = (exists_at(&thumb), exists_at(&files_thumb));
-    if row.state == PENDING || row.state == RESTORING {
-        // 本体（blob）が両方にある、またはサムネイルが両方にある: どちらを残すか決められない
-        if (in_trash_blob && in_files_blob) || (in_trash_thumb && in_files_thumb) {
-            return Err(RecoverError::Stuck(
-                "添付の本体かサムネイルが、ゴミ箱と files の両方にある".into(),
-            ));
-        }
-    }
-    let Some(payload) = payload else {
-        return Err(RecoverError::Stuck("添付の情報が読めない".into()));
-    };
-    match row.state.as_str() {
-        PENDING => {
-            if in_trash_blob {
-                // blob は動かし終えている。サムネイルがあるなら、残りを動かして行を隠す
-                if payload.has_thumb && !in_trash_thumb && !in_files_thumb {
-                    return Err(RecoverError::Stuck("サムネイルが見つからない".into()));
-                }
-                if in_files_thumb && !in_trash_thumb {
-                    rename_no_replace(&files_thumb, &thumb)?;
-                }
-                finish_attachment_trash(state, row, &fid).await?;
-                tracing::info!(trash = %row.id, "添付をゴミ箱へ移す途中だったので、完了しました");
-            } else if in_files_blob {
-                delete_row(&state.pool, &row.id).await?;
-                let _ = std::fs::remove_dir(&dir);
-                tracing::info!(trash = %row.id, "添付をゴミ箱へ移す前だったので、元のまま残しました");
-            } else {
-                return Err(RecoverError::Stuck("添付の本体が見つからない".into()));
-            }
-        }
-        RESTORING => {
-            if in_trash_blob {
-                // blob がまだ戻っていない: サムネイルが戻っていれば、ゴミ箱へ戻してから ready にする
-                if in_files_thumb && !in_trash_thumb {
-                    rename_no_replace(&files_thumb, &thumb)?;
-                }
-                if payload.has_thumb && !exists_at(&thumb) {
-                    return Err(RecoverError::Stuck("サムネイルが見つからない".into()));
-                }
-                set_state(&state.pool, &row.id, READY).await?;
-                tracing::info!(trash = %row.id, "添付の復元の途中だったので、ゴミ箱に残しました");
-            } else if in_files_blob {
-                finish_attachment_restore(state, row, &payload, None).await?;
-                tracing::info!(trash = %row.id, "添付の復元の途中を完了しました");
-            } else {
-                return Err(RecoverError::Stuck("添付の本体が見つからない".into()));
-            }
-        }
-        PURGING => finish_purge(state, row).await?,
-        _ => {
-            return Err(RecoverError::Stuck(format!(
-                "状態 {} を扱えない",
-                row.state
-            )));
-        }
-    }
-    Ok(())
-}
-
-async fn recover_mapped_attachment(state: &SharedState, row: &Row) -> Result<(), RecoverError> {
     if row.state == PURGING {
         finish_purge(state, row).await?;
         return Ok(());
@@ -956,7 +790,7 @@ async fn recover_mapped_attachment(state: &SharedState, row: &Row) -> Result<(),
     let blob = dir.join("blob");
     let name = crate::attachment_names::portable(&payload.file_name);
     let original = state.config.attachments_dir().join(&name);
-    let body_here = |path: &Path| match crate::attachment_stage::regular(path) {
+    let body_here = |path: &Path| match crate::safe_fs::regular(path) {
         Ok(meta) if meta.len() == row.size as u64 => Ok(true),
         Ok(_) => Err(RecoverError::Stuck(
             "Attachment body size does not match".into(),
@@ -968,7 +802,7 @@ async fn recover_mapped_attachment(state: &SharedState, row: &Row) -> Result<(),
     check_recovery_storage(state).await?;
     match locations {
         (PENDING, true, false) => {
-            flush_external_move(state, &original, &blob).await?;
+            flush_move(state, &original, &blob).await?;
             finish_attachment_trash(state, row, &payload.id).await?;
         }
         (PENDING, false, true) => {
@@ -977,8 +811,8 @@ async fn recover_mapped_attachment(state: &SharedState, row: &Row) -> Result<(),
         }
         (RESTORING, true, false) => set_state(&state.pool, &row.id, READY).await?,
         (RESTORING, false, true) => {
-            flush_external_move(state, &blob, &original).await?;
-            finish_attachment_restore(state, row, &payload, Some(&name)).await?;
+            flush_move(state, &blob, &original).await?;
+            finish_attachment_restore(state, row, &payload, &name).await?;
         }
         _ => {
             return Err(RecoverError::Stuck(
@@ -1001,44 +835,6 @@ const ID_LEN: usize = 26;
 const SEP: &str = "--";
 const MAX_NAME: usize = 255;
 const MAX_EXT: usize = 16;
-
-static CONFLICT_WARNED: AtomicBool = AtomicBool::new(false);
-
-/// 仮想の `.trash` が使えるか（要求ごとに一度だけ調べる。ブロックする読み取りは blocking の thread で行う）。
-/// 実際のルート直下に同じ名前（ASCII の大文字小文字を区別せず。ファイル・リンクも含む）があれば使えない。
-/// その場合は実際の項目をそのまま見せ、何も隠さず・動かさず・消さない。
-/// 読めない項目が一つでもあれば、安全側（使えない）にする。警告は状態が変わったときだけ出す。
-pub async fn namespace_active(state: &SharedState) -> bool {
-    if state.config.external_share() {
-        // The staged real directory is reserved. Never serve its raw ID directories.
-        return true;
-    }
-    let dir = state.config.shared_dir();
-    let conflict = tokio::task::spawn_blocking(move || {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            return true;
-        };
-        rd.into_iter().any(|entry| match entry {
-            Err(_) => true,
-            Ok(e) => e
-                .file_name()
-                .to_str()
-                .is_none_or(|n| n.eq_ignore_ascii_case(NAMESPACE)),
-        })
-    })
-    .await
-    .unwrap_or(true);
-    if conflict {
-        if !CONFLICT_WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!(
-                "共有フォルダに実際の `.trash` があるため、仮想のゴミ箱の名前は使いません（内容は変更しません）"
-            );
-        }
-    } else {
-        CONFLICT_WARNED.store(false, Ordering::Relaxed);
-    }
-    !conflict
-}
 
 /// 元の名前（区切りの最後）。
 fn leaf(original_path: &str) -> &str {
@@ -1085,11 +881,6 @@ pub fn attachment_mime(row: &Row) -> Option<String> {
     }
     let payload: FileRow = serde_json::from_str(row.payload.as_deref()?).ok()?;
     Some(payload.mime)
-}
-
-/// 仮想のゴミ箱の中の正規の path（`.trash/<名前>`）。`active` は、要求の最初に調べた結果。
-pub fn trash_path_for(active: bool, row: &Row) -> Option<String> {
-    active.then(|| format!("{NAMESPACE}/{}", alias_of(&row.id, &row.original_path)))
 }
 
 /// 仮想の名前から、完了した行を引く。先頭の ID（26 文字、UTF-8 の境界で取る）で行を探し、
@@ -1178,17 +969,13 @@ pub fn vfs_err(e: AppError) -> FsError {
     }
 }
 
-/// ゴミ箱の直下の項目（完了したもの）を一覧の形にする。`active` は、要求で調べた結果（ゴミ箱の中では真）。
+/// ゴミ箱の直下の項目（完了したもの）を一覧の形にする。
 /// 添付の ID（files 行）は出さない（削除された添付を、ID で読ませないため）。MIME は payload から。
 /// 実体が無い・リンクのときは None（一覧から隠す）。
-pub fn top_listing(
-    state: &SharedState,
-    row: &Row,
-    active: bool,
-) -> Option<crate::webdav::fs::Listed> {
+pub fn top_listing(state: &SharedState, row: &Row) -> Option<crate::webdav::fs::Listed> {
     let real = real_of(state, row, &[]).ok()?;
     let m = std::fs::symlink_metadata(&real).ok()?;
-    let entry = entry_of(active, row);
+    let entry = entry_of(row);
     Some(crate::webdav::fs::Listed::for_trash(
         alias_of(&row.id, &row.original_path),
         crate::webdav::fs::Meta::of_std(&m),

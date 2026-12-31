@@ -286,7 +286,6 @@ async fn attachments_can_be_listed_read_written_renamed_and_copied() {
     );
 
     // 添付から共有フォルダへはコピーできる
-    // 直下へは新しいファイルにならないので、フォルダの中へコピーする（fs_rules.rs）
     op(&server, json!({"op": "mkdir", "path": "d"})).await;
     let res = op(
         &server,
@@ -329,7 +328,6 @@ async fn names_and_paths_are_checked() {
 async fn changes_are_announced_on_the_websocket() {
     let server = TestServer::start().await;
     let mut ws = server.ws(ALICE).await;
-    // 直下のファイルは PUT で作れない（fs_rules.rs）。フォルダの中で、変更の知らせを確かめる
     op(&server, json!({"op": "mkdir", "path": "docs"})).await;
     put(&server, "/api/shared/docs/hello.txt", "hi").await;
     let ev = ws

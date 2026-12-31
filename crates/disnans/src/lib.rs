@@ -6,7 +6,6 @@ pub mod attachment_change;
 pub mod attachment_names;
 pub mod attachment_publication;
 mod attachment_removal;
-pub mod attachment_stage;
 pub mod attachments;
 pub mod auth;
 pub mod avatars;
@@ -14,7 +13,6 @@ pub mod backup;
 pub mod calls;
 pub mod chat;
 pub mod config;
-pub mod cutover;
 pub mod db;
 pub mod diag;
 pub mod error;
@@ -29,8 +27,8 @@ pub mod pdf_thumb;
 pub mod plugins;
 pub mod presence;
 pub mod routes;
+mod safe_fs;
 pub mod sessions;
-pub mod share_stage;
 pub mod shared_storage;
 mod smb;
 pub mod state;
@@ -100,15 +98,11 @@ pub async fn build_with_push(
 ) -> Result<(Router, SharedState), Box<dyn std::error::Error + Send + Sync>> {
     use shared_storage::StorageStatus;
 
-    let storage_status = config.shared_storage_status().await;
-    // After the cutover a missing disk only takes the share away: the server still starts.
-    if config.rehearsal() && (!config.dev || storage_status != StorageStatus::Ready) {
-        return Err("The shared storage rehearsal requires dev mode and a verified marker".into());
-    }
-    match storage_status {
+    // A missing disk only takes the share away: the server still starts.
+    match config.shared_storage_status().await {
         StorageStatus::Ready => tracing::info!("Disnans shared storage marker verified"),
         StorageStatus::Unavailable => tracing::warn!("Disnans shared storage marker not verified"),
-        StorageStatus::NotConfigured => {}
+        StorageStatus::NotConfigured => config.storage().create_local()?,
     }
     std::fs::create_dir_all(config.files_dir())?;
     std::fs::create_dir_all(config.plugins_dir())?;
@@ -118,37 +112,8 @@ pub async fn build_with_push(
     let _ = std::fs::remove_dir_all(config.tmp_dir());
     std::fs::create_dir_all(config.tmp_dir())?;
 
-    let pool = if let Some(storage) = config
-        .shared_storage
-        .as_ref()
-        .filter(|_| config.external_share())
-    {
-        let pool = db::connect_mapped(&config.db_path()).await?;
-        let bound: Option<String> =
-            sqlx::query_scalar("SELECT shared_id FROM shared_layout WHERE slot = 1")
-                .fetch_optional(&pool)
-                .await?;
-        if bound.as_deref().is_some_and(|id| id != storage.id()) {
-            return Err("This database belongs to a different shared folder".into());
-        }
-        if bound.is_none() && !config.rehearsal() {
-            return Err("Run cutover-disnans-share before DISNANS_SHARED_MODE=external".into());
-        }
-        // Once writes are allowed the staged manifest and trash are history. Before that, check.
-        if bound.is_none() || config.shared_read_only() {
-            share_stage::verify_staged_trash(&pool, config.trash_dir()).await?;
-            attachment_stage::bind_manifest(
-                &pool,
-                &config.data_dir,
-                &config.share_root(),
-                storage.id(),
-            )
-            .await?;
-        }
-        pool
-    } else {
-        db::connect(&config.db_path()).await?
-    };
+    let pool = db::connect(&config.db_path()).await?;
+    shared_storage::bind(&pool, &config).await?;
     let hub = Arc::new(Hub::new());
     let mut notifier = WsNotifier::new(hub.clone());
     if let Some(sink) = push {
@@ -157,16 +122,7 @@ pub async fn build_with_push(
     let notifier = Arc::new(notifier);
     let state: SharedState = Arc::new(AppState::new(config, pool, hub, notifier, identify));
 
-    if state.config.shared_read_only() {
-        return Ok((routes::router(state.clone()), state));
-    }
-    if state.config.external_share() {
-        // Never create the share: an unmounted disk must stay unavailable.
-        recover_attachments(&state).await;
-    } else {
-        std::fs::create_dir_all(state.config.shared_dir())?;
-        std::fs::create_dir_all(state.config.trash_dir())?;
-    }
+    recover_attachments(&state).await;
     // 途中で止まったゴミ箱の操作を先に回復する（終わるまで、ルートも周期の処理も始めない）
     // Without the disk, pending entries are recovered when the trash is next used.
     if shared_storage::require_ready(&state.config).await.is_ok() {
@@ -174,13 +130,9 @@ pub async fn build_with_push(
     }
     files::spawn_cleanup_task(state.clone());
     calls::spawn_sweep_task(state.clone());
-    if state.config.external_share() {
-        spawn_attachment_retry(state.clone());
-        if let Some(group) = state.config.smb_group.clone() {
-            smb::spawn(state.clone(), group);
-        }
-    } else {
-        files::spawn_pdf_thumb_backfill(state.clone());
+    spawn_attachment_retry(state.clone());
+    if let Some(group) = state.config.smb_group.clone() {
+        smb::spawn(state.clone(), group);
     }
     // 内蔵のバックアップ（既定で有効。DISNANS_BACKUP=0 で止める）
     if backup::enabled() {

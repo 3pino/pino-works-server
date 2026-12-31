@@ -13,9 +13,8 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 |---|---|---|
 | `DISNANS_IMAGE_MAX_EDGE` | `800` | 保存する静止画の長辺の最大ピクセル数（これより大きい画像は縮小する） |
 | `DISNANS_BACKUP` | なし | `0` で内蔵のバックアップ（`<データ>/disnans/backup/`）を止める |
-| `DISNANS_SHARED_DIR` | なし | [Pinohub Share](../../README.md#pinohub-share) の絶対パス |
-| `DISNANS_SHARED_ID` | なし | その直下の `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字 |
-| `DISNANS_SHARED_MODE` | なし | `external` で共有フォルダに保存する（[切り替え](../../CONTRIBUTING.md#共有に切り替える)の後に設定する）。`rehearsal`・`write-rehearsal` は[移行の予行](../../CONTRIBUTING.md#disnans-の添付移行を試す) |
+| `DISNANS_SHARED_DIR` | `<データ>/disnans/share/` | [Pinohub Share](../../README.md#pinohub-share) の絶対パス |
+| `DISNANS_SHARED_ID` | なし | その直下の `.pino-shared-id` の値。英数字・`-`・`_` で最大128文字。`DISNANS_SHARED_DIR` と合わせて設定する |
 | `DISNANS_SMB_GROUP` | なし | Samba が書き込む Unix グループ。`public/` をこのグループに書き込み可にする（Linux のみ） |
 
 `DISNANS_SMB_GROUP` を設定すると、SMB の変更をアプリに知らせ、SMB で削除したファイルをゴミ箱に入れます。次のものはゴミ箱に入りません。
@@ -23,13 +22,15 @@ Disnans のサーバー（axum + SQLite）。API は Disnans の [API](https://g
 - 上書きされる前の内容（削除してから書き直すアプリでは入ります）
 - `~$*`・`*.tmp`・`*.part` の名前のファイル
 
-`DISNANS_SHARED_DIR` と `DISNANS_SHARED_ID` のみを設定すると、保存先を変えずに共有フォルダを確認します。`GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に `ready`・`unavailable`・`not_configured` のいずれかが出ます。
+ファイル・投稿済みの添付・ゴミ箱は、共有フォルダに置きます。共有のディスクが無い間もサーバーは起動し、共有フォルダのみが使えません。状態は `GET /disnans/api/health` の `shared_storage` と、`GET /api/health` の `storage.disnans_shared` に、`ready`・`unavailable`・`not_configured` で出ます。
+
+v0.3.22 以前の置き場所のままのデータでは起動しません。先に v0.3.22 の `cutover-disnans-share` で移してください。
 
 ## PDF のサムネイル
 
 PDF の 1 ページ目を、長辺 480px の WebP にする。poppler-utils（`pdftoppm`）が必要（無いと作らない。警告を 1 回出す）。PDF かどうかは拡張子や種類ではなく、中身（先頭 1KB の `%PDF-`）で決める。外のプログラムなので、一回 20 秒で打ち切る。作れなかったときはサムネイル無し（画面が従来の方法に戻る）。
 
-- **添付**: アップロードのときに作り、画像と同じ置き場（`files/<ID>.thumb`・`has_thumb`）へ。`GET /api/files/{id}/thumb`。この機能より前にアップロードされたものは、起動のあとに 1 件ずつ作る。本体の種類・名前は変えない。
+- **添付**: アップロードのときに作り、画像と同じ置き場（`files/<ID>.thumb`・`has_thumb`）へ。`GET /api/files/{id}/thumb`。本体の種類・名前は変えない。
 - **共有フォルダ**: `GET /api/shared/{パス}?thumb=1` で頼まれたときに作り、`<データ>/thumbs/` に置く。置き場の名前は、場所と更新日時・大きさで決まる（ファイルが変わると名前も変わり、古い版は消す）。180 日を超えたものは捨てる（要るものは作り直す）。PDF でない・作れないなら 404。同時に作るのは 2 つまで。
 
 ## 開発
@@ -73,7 +74,7 @@ cargo test -p disnans-server
 - `PINO_DEV=1` は絶対に付けないこと（誰でも任意のユーザーになれてしまう）
 - Tailscale の IP 以外（`0.0.0.0` など）で待ち受けないこと。whois で特定できない接続は `401` になるが、
   インターネットに公開する想定はない
-- バックアップは `<データ>/disnans` を丸ごと取り、`external` では共有フォルダも取ります（サーバーを止めて取るのが確実です）
+- バックアップは `<データ>/disnans` と共有フォルダを丸ごと取ります（サーバーを止めて取るのが確実です）
 
 ## 障害の切り分け（ログ・診断）
 
@@ -124,27 +125,17 @@ cargo test -p disnans-server
   - Linux: `davs://<ホストのTailscale名>:8445/dav`
   - Windows WebClient には OS 側の転送サイズ制限などがあり、大きなファイルやプレビューの動作はファイラーに依存する。CLI の `disnans files` も使える。Basic 認証を新設したり、レジストリを自動変更したりはしない。
 
-## 添付の別名の移行
+## 添付の名前と DB の移行
 
-- 適用済みの migration は変更しない。`0015_attachment_names.sql` で `alias_key`・`library`・`deleted_at` と一意インデックスを追加する。
-- `0016_first_posted.sql` で `first_posted_at`（初回の投稿の時刻）を追加する。起動時の移行（`links::plan_backfill`）で、投稿済みの添付を本文の埋め込みにし、時刻を入れる（冪等。変更がある起動の前に `data/backup/` に残す）。
-- 既存の別名は起動時に Rust で割り当てる。Unicode の `to_lowercase()` を比較キーに使うため、SQL の `lower()` のみでは処理しない。
-- `alias_key IS NULL` の行を 1 トランザクションで処理する。投稿の古い順（同時刻は ID 順）、その後に投稿前の行を処理し、同名には ` (2)` 以降を付ける。再起動しても付け直さない。失敗したら起動を止める。
-- 禁止文字 `[` `]` `|` を含む既存名の補正も、必要なときのみ実行する。DB の移行・名前の補正前に `data/backup/pre-migrate-*.db` を残す。
-- 未投稿アップロードの別名も予約される。`library = 0` の未投稿分は 24 時間で片付けるが、共有フォルダから直接作った `library = 1` は対象外。
+- 未投稿のアップロードの名前も予約される。`library = 0` の未投稿分は 24 時間で片付けるが、共有フォルダから直接作った `library = 1` は対象外。
+- 適用済みの migration は変更しない。適用する前に `data/backup/pre-migrate-*.db` を残す。
 
 ## バックアップ
 
-`<データ>/disnans/backup/` に、DB と共有フォルダ・添付の実体などを組で残す（既定で有効。`DISNANS_BACKUP=0` で止める）。
+`<データ>/disnans/backup/generations/<時刻>/` の `data/` と `share/` に、DB とファイルの全体をコピーする（既定で有効。`DISNANS_BACKUP=0` で止める）。
 
-- 組の名前は時刻（UTC、`YYYYMMDD-HHMMSS-mmm`）: `disnans-<時刻>.db`（DB を VACUUM INTO で複製）、`shared-<時刻>/`（共有フォルダ）、`files-<時刻>/`（添付の実体）、`avatars-<時刻>/`、`plugins-<時刻>/`、`trash-<時刻>/`（ゴミ箱の項目）。
-- 各フォルダはハードリンクで写す（失敗した場合はコピーする）。ファイルの中身は書き換えないので、上書き・削除をしてもバックアップの中身は古いまま残る。
 - 取る時: ホストの自動更新で入れ替える直前、と、前回から 24 時間たったとき（起動の数分後から 10 分ごとに確認）。
-- 残す数: 20 組。古い組の DB とフォルダは消す。
-- 含まないもの: 一時ファイル（`.disnans-tmp-*`）。アバターとプラグインも含む（どちらも書き換えず、一時ファイルから差し替える）。
-- 注意: 外から（エディタなどで）直接ファイルの中身を書き換えると、バックアップも変わる。Disnans の経路で書けば安全。
-
-`DISNANS_SHARED_MODE=external` では、`backup/generations/<時刻>/` の `data/` と `share/` に全体をコピーします。残すのは7世代です。空きが必要な量の2倍より少ないときは作りません。
+- 残す数: 7 世代。空きが必要な量の 2 倍より少ないときは作らない。
 
 ## 自動更新
 

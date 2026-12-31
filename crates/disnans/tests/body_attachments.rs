@@ -319,8 +319,7 @@ async fn a_deleted_attachment_stays_as_a_mark_until_the_link_is_removed() {
 async fn a_bare_name_is_the_attachment_even_when_a_shared_file_has_the_same_name() {
     let server = TestServer::start().await;
     put_library(&server, "same.txt").await;
-    std::fs::create_dir_all(server.dir.path().join("shared")).unwrap();
-    std::fs::write(server.dir.path().join("shared").join("same.txt"), b"shared").unwrap();
+    std::fs::write(server.state.config.shared_dir().join("same.txt"), b"shared").unwrap();
 
     // 同じ名前の共有ファイルがあっても、添付（ここでは既定の書き方）が勝つ
     let m = send(&server, "[[same.txt]]", &[]).await;

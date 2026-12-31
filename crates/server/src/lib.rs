@@ -51,20 +51,6 @@ pub struct Apps {
 pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     let disnans_config =
         disnans_server::config::Config::from_env(config.disnans_dir(), config.dev)?;
-    if disnans_config.rehearsal()
-        && (config.auto_update
-            || !config.bind.ip().is_loopback()
-            || config
-                .local_bind
-                .is_some_and(|addr| !addr.ip().is_loopback())
-            || config
-                .legacy_disnans
-                .iter()
-                .chain(&config.legacy_offsave)
-                .any(|addr| !addr.ip().is_loopback()))
-    {
-        return Err("The Disnans rehearsal requires loopback listeners and no auto-update".into());
-    }
     // pinohub first: the other apps hand their notifications to it
     let pinohub_config = pinohub_server::Config {
         data_dir: config.pinohub_dir(),
@@ -114,7 +100,7 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
     );
 
     // The names on the share, for the apps' Jump search (`/pinohub/api/share-index`)
-    if let Some(storage) = disnans.config.writable_share() {
+    if let Some(storage) = &disnans.config.shared_storage {
         let storage = storage.clone();
         pinohub.serve_share_index(
             storage.dir().to_owned(),
@@ -174,9 +160,9 @@ fn sync_share(
 ) -> Result<sync_server::Share, BoxError> {
     let storage = disnans
         .config
-        .writable_share()
-        .ok_or("PINOHUB_SYNC=1 needs DISNANS_SHARED_MODE=external")?
-        .clone();
+        .shared_storage
+        .clone()
+        .ok_or("PINOHUB_SYNC=1 needs DISNANS_SHARED_DIR and DISNANS_SHARED_ID")?;
     Ok(sync_server::Share {
         root: storage.dir().to_owned(),
         check: Arc::new(move |dir| storage.check_marker(dir)),

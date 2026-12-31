@@ -11,20 +11,13 @@ pub const PUBLIC_DIR: &str = "public";
 pub const ATTACHMENTS_STORE: &str = "disnans-attachments";
 /// The only place inside the share where the host's data (`PINO_DATA_DIR`) may be. SMB hides it.
 pub const APP_DATA_DIR: &str = ".pino-data";
+/// Without a configured share, the files are kept in this folder of the data directory.
+pub(crate) const LOCAL_SHARE: &str = "share";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SharedMode {
-    Legacy,
-    ReadRehearsal,
-    WriteRehearsal,
-    /// The library was moved to the share by `cutover-disnans-share`.
-    External,
-}
-
-fn smb_group(value: Option<String>, mode: SharedMode) -> Result<Option<String>, String> {
+fn smb_group(value: Option<String>, share: bool) -> Result<Option<String>, String> {
     let Some(group) = value else { return Ok(None) };
-    if mode == SharedMode::Legacy {
-        return Err("DISNANS_SMB_GROUP needs DISNANS_SHARED_MODE".into());
+    if !share {
+        return Err("DISNANS_SMB_GROUP needs DISNANS_SHARED_DIR".into());
     }
     // It becomes part of a `setfacl` argument.
     if !group
@@ -44,10 +37,8 @@ pub struct Config {
     pub dev: bool,
     /// 保存する画像の長辺の最大（`DISNANS_IMAGE_MAX_EDGE`、既定 800px）。
     pub image_max_edge: u32,
-    /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`.
+    /// `DISNANS_SHARED_DIR` and `DISNANS_SHARED_ID`: Pinohub Share.
     pub shared_storage: Option<SharedStorage>,
-    /// The original layout, the share after the cutover, or a disposable rehearsal of it.
-    pub shared_mode: SharedMode,
     /// `DISNANS_SMB_GROUP`: the Unix group through which Samba writes to the share.
     pub smb_group: Option<String>,
 }
@@ -60,25 +51,12 @@ impl Config {
 
         let shared_storage =
             SharedStorage::from_vars(var("DISNANS_SHARED_DIR"), var("DISNANS_SHARED_ID"))?;
-        let shared_mode = match var("DISNANS_SHARED_MODE").as_deref() {
-            None => SharedMode::Legacy,
-            Some("rehearsal") if dev && shared_storage.is_some() => SharedMode::ReadRehearsal,
-            Some("write-rehearsal") if dev && shared_storage.is_some() => {
-                SharedMode::WriteRehearsal
-            }
-            Some("external") if shared_storage.is_some() => SharedMode::External,
-            Some("rehearsal" | "write-rehearsal" | "external") => {
-                return Err("DISNANS_SHARED_MODE needs a configured storage marker; rehearsals also need PINO_DEV=1".into());
-            }
-            Some(_) => return Err("Invalid DISNANS_SHARED_MODE".into()),
-        };
 
         Ok(Self {
             data_dir,
             dev,
+            smb_group: smb_group(var("DISNANS_SMB_GROUP"), shared_storage.is_some())?,
             shared_storage,
-            shared_mode,
-            smb_group: smb_group(var("DISNANS_SMB_GROUP"), shared_mode)?,
             image_max_edge: match var("DISNANS_IMAGE_MAX_EDGE") {
                 Some(v) => v
                     .parse::<u32>()
@@ -90,44 +68,16 @@ impl Config {
         })
     }
 
-    pub fn external_share(&self) -> bool {
-        self.shared_mode != SharedMode::Legacy
-    }
-
-    /// The share, for another writer of its `public/` (Pinohub Sync). None: there is no share
-    /// which can be written.
-    pub fn writable_share(&self) -> Option<&SharedStorage> {
+    /// The share which holds the files: Pinohub Share, or the local one in the data directory.
+    pub(crate) fn storage(&self) -> SharedStorage {
         self.shared_storage
-            .as_ref()
-            .filter(|_| self.external_share() && !self.shared_read_only())
+            .clone()
+            .unwrap_or_else(|| SharedStorage::local(self.data_dir.join(LOCAL_SHARE)))
     }
 
-    pub(crate) fn shared_read_only(&self) -> bool {
-        self.shared_mode == SharedMode::ReadRehearsal
-    }
-
-    /// Disposable copies only: dev mode, loopback listeners and no automatic update.
-    pub fn rehearsal(&self) -> bool {
-        matches!(
-            self.shared_mode,
-            SharedMode::ReadRehearsal | SharedMode::WriteRehearsal
-        )
-    }
-
+    /// The state of Pinohub Share, for the health check.
     pub async fn shared_storage_status(&self) -> StorageStatus {
-        let status = SharedStorage::status(self.shared_storage.as_ref()).await;
-        if status == StorageStatus::Ready && self.external_share() {
-            let root = self.share_root();
-            for folder in [PUBLIC_DIR, ATTACHMENTS_STORE, crate::trash::NAMESPACE] {
-                if !tokio::fs::symlink_metadata(root.join(folder))
-                    .await
-                    .is_ok_and(|m| m.is_dir())
-                {
-                    return StorageStatus::Unavailable;
-                }
-            }
-        }
-        status
+        SharedStorage::status(self.shared_storage.as_ref()).await
     }
 
     pub fn db_path(&self) -> PathBuf {
@@ -154,24 +104,14 @@ impl Config {
         self.data_dir.join("avatars")
     }
 
-    /// ディスク上の共有の直下。外部モードでは Pinohub Share で、直下には何も作らせない。
+    /// ディスク上の共有の直下。直下には何も作らせない。
     pub fn share_root(&self) -> PathBuf {
-        if self.external_share()
-            && let Some(storage) = &self.shared_storage
-        {
-            return storage.dir().to_owned();
-        }
-        self.data_dir.join("shared")
+        self.storage().dir().to_owned()
     }
 
     /// Disnans の「ファイル」のルート（WebDAV の `/dav/`、REST の `/api/shared`）。
-    /// Pinohub Share では `public/`。
     pub fn shared_dir(&self) -> PathBuf {
-        if self.external_share() {
-            self.share_root().join(PUBLIC_DIR)
-        } else {
-            self.share_root()
-        }
+        self.share_root().join(PUBLIC_DIR)
     }
 
     /// Pinohub Share の添付の本体。画面と API では `attachments/`。
@@ -186,11 +126,7 @@ impl Config {
 
     /// ゴミ箱の実体。HTTP 上の名前とアクセスは DB で管理する。
     pub fn trash_dir(&self) -> PathBuf {
-        if self.external_share() {
-            self.share_root().join(crate::trash::NAMESPACE)
-        } else {
-            self.data_dir.join("trash")
-        }
+        self.share_root().join(crate::trash::NAMESPACE)
     }
 
     /// アップロード中の一時ファイル。

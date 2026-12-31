@@ -1,10 +1,20 @@
-//! Read-only check of the future share. Never creates the directory or its marker.
+//! The shared folder which holds the files. A configured share is identified by its marker and is
+//! never created here: an unmounted disk must stay unavailable.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use sqlx::SqlitePool;
+
+use crate::config::{APP_DATA_DIR, ATTACHMENTS_STORE, Config, LOCAL_SHARE, PUBLIC_DIR};
+use crate::trash::NAMESPACE;
+
 pub(crate) const MARKER: &str = ".pino-shared-id";
 const MAX_ID_LEN: usize = 128;
+/// The marker of the local share in the data directory.
+const LOCAL_ID: &str = "local";
+/// What a share holds. SMB shows the first two.
+const FOLDERS: [&str; 3] = [PUBLIC_DIR, ATTACHMENTS_STORE, NAMESPACE];
 
 #[derive(Debug, Clone)]
 pub struct SharedStorage {
@@ -25,8 +35,41 @@ impl SharedStorage {
         &self.dir
     }
 
-    pub(crate) fn id(&self) -> &str {
-        &self.id
+    /// The share inside the data directory, for a server without a configured one.
+    pub(crate) fn local(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            id: LOCAL_ID.into(),
+        }
+    }
+
+    /// Creates the local share.
+    pub(crate) fn create_local(&self) -> io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let marker = self.dir.join(MARKER);
+        if std::fs::symlink_metadata(&marker).is_err() {
+            std::fs::write(marker, &self.id)?;
+        }
+        self.create_folders()
+    }
+
+    /// Creates the missing folders of a share. Only the server reads the trash.
+    fn create_folders(&self) -> io::Result<()> {
+        for folder in FOLDERS {
+            let path = self.dir.join(folder);
+            match std::fs::create_dir(&path) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    if folder == NAMESPACE {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn from_vars(
@@ -92,7 +135,7 @@ impl SharedStorage {
         if !self.check_marker(root.path()) {
             return Err(unavailable());
         }
-        let bodies = PinnedDirectory::open(&root.path().join(crate::config::ATTACHMENTS_STORE))
+        let bodies = PinnedDirectory::open(&root.path().join(ATTACHMENTS_STORE))
             .map_err(|_| unavailable())?;
         Ok((root, bodies))
     }
@@ -101,7 +144,13 @@ impl SharedStorage {
         let Some(storage) = storage.cloned() else {
             return StorageStatus::NotConfigured;
         };
-        match tokio::task::spawn_blocking(move || storage.check()).await {
+        let ready = move || {
+            storage.check()
+                && FOLDERS.iter().all(|folder| {
+                    std::fs::symlink_metadata(storage.dir.join(folder)).is_ok_and(|m| m.is_dir())
+                })
+        };
+        match tokio::task::spawn_blocking(ready).await {
             Ok(true) => StorageStatus::Ready,
             _ => StorageStatus::Unavailable,
         }
@@ -135,7 +184,7 @@ impl PinnedDirectory {
         }
         #[cfg(not(target_os = "linux"))]
         Ok(Self {
-            path: crate::attachment_stage::checked_dir(path)?,
+            path: crate::safe_fs::checked_dir(path)?,
         })
     }
 
@@ -144,11 +193,94 @@ impl PinnedDirectory {
     }
 }
 
-pub(crate) async fn require_ready(config: &crate::config::Config) -> crate::error::AppResult<()> {
-    if config.external_share() && config.shared_storage_status().await != StorageStatus::Ready {
+pub(crate) async fn require_ready(config: &Config) -> crate::error::AppResult<()> {
+    if SharedStorage::status(Some(&config.storage())).await != StorageStatus::Ready {
         return Err(unavailable());
     }
     Ok(())
+}
+
+/// Refuses a database which belongs to another shared folder, or which still has the layout of
+/// v0.3.22 and earlier. Remembers the configured share, and creates its folders the first time.
+pub(crate) async fn bind(
+    pool: &SqlitePool,
+    config: &Config,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let bound: Option<String> =
+        sqlx::query_scalar("SELECT shared_id FROM shared_layout WHERE slot = 1")
+            .fetch_optional(pool)
+            .await?;
+    let configured = config.shared_storage.as_ref();
+    if let Some(bound) = bound {
+        return match configured {
+            Some(storage) if storage.id == bound => Ok(()),
+            Some(_) => Err("This database belongs to a different shared folder".into()),
+            None => Err("This database belongs to a shared folder: set DISNANS_SHARED_DIR and DISNANS_SHARED_ID".into()),
+        };
+    }
+    if has_old_layout(pool, &config.data_dir).await? {
+        return Err("The data has the layout of v0.3.22 and earlier. Move it with cutover-disnans-share of v0.3.22 (see its CONTRIBUTING.md), then start this version".into());
+    }
+    let Some(storage) = configured else {
+        return Ok(());
+    };
+    // Files which were kept in the data directory would be missing on the share.
+    let local = config.data_dir.join(LOCAL_SHARE);
+    for folder in FOLDERS {
+        if has_entries(&local.join(folder))? {
+            return Err(format!(
+                "Move the contents of public/, disnans-attachments/ and .trash/ in {} to the shared folder first",
+                local.display()
+            )
+            .into());
+        }
+    }
+    // An absent disk is bound at a later start.
+    if !storage.check() {
+        return Ok(());
+    }
+    let data = std::fs::canonicalize(&config.data_dir)?;
+    let root = std::fs::canonicalize(&storage.dir)?;
+    if root.starts_with(&data) || (data.starts_with(&root) && !data.starts_with(root.join(APP_DATA_DIR))) {
+        return Err("The data folder and the shared folder must be apart (or the data in .pino-data)".into());
+    }
+    storage.create_folders()?;
+    sqlx::query("INSERT INTO shared_layout (slot, shared_id) VALUES (1, ?)")
+        .bind(&storage.id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Files of v0.3.22 and earlier which were never moved to a share: `shared/`, `trash/`, or
+/// posted attachments in `files/`. Only that layout made `shared/`.
+async fn has_old_layout(
+    pool: &SqlitePool,
+    data: &Path,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let shared = data.join("shared");
+    if !shared.is_dir() {
+        return Ok(false);
+    }
+    if has_entries(&shared)? || has_entries(&data.join("trash"))? {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM files f
+           WHERE f.deleted_at IS NULL AND f.path IS NULL
+             AND (f.message_id IS NOT NULL OR f.library = 1)
+             AND NOT EXISTS(SELECT 1 FROM attachment_publication j WHERE j.file_id = f.id))",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+fn has_entries(dir: &Path) -> io::Result<bool> {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => Ok(entries.next().is_some()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 pub(crate) fn unavailable() -> crate::error::AppError {
@@ -156,14 +288,6 @@ pub(crate) fn unavailable() -> crate::error::AppError {
         axum::http::StatusCode::SERVICE_UNAVAILABLE,
         "shared_storage_unavailable",
         "共有フォルダに接続できません",
-    )
-}
-
-pub(crate) fn read_only() -> crate::error::AppError {
-    crate::error::AppError::new(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        "shared_storage_read_only",
-        "共有フォルダは読み取り専用です",
     )
 }
 
@@ -207,6 +331,8 @@ mod tests {
         std::fs::write(&marker, "disk-456\n").unwrap();
         assert_eq!(status().await, StorageStatus::Unavailable);
         std::fs::write(&marker, "disk-123\n").unwrap();
+        assert_eq!(status().await, StorageStatus::Unavailable);
+        storage.as_ref().unwrap().create_folders().unwrap();
         assert_eq!(status().await, StorageStatus::Ready);
         std::fs::remove_file(marker).unwrap();
         assert_eq!(status().await, StorageStatus::Unavailable);

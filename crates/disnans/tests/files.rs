@@ -300,7 +300,7 @@ async fn attachments_follow_their_message() {
     alice
         .recv_until(|e| matches!(e, ServerEvent::MessageDeleted { .. }))
         .await;
-    for id in [&a.id, &b.id] {
+    for (id, name) in [(&a.id, "a.txt"), (&b.id, "b.txt")] {
         let res = server
             .get(ALICE, &format!("/api/files/{id}"))
             .send()
@@ -308,6 +308,7 @@ async fn attachments_follow_their_message() {
             .unwrap();
         assert_eq!(res.status(), 404);
         assert!(!files::file_path(&server.state.config, id).exists());
+        assert!(!server.state.config.attachments_dir().join(name).exists());
     }
     bob.send(ClientEvent::MessageDelete {
         message_id: reply.id.clone(),
@@ -327,6 +328,7 @@ async fn attachments_follow_their_message() {
             .unwrap();
         assert_eq!(res.status(), 404);
         assert!(!files::file_path(&server.state.config, id).exists());
+        assert!(!server.state.config.attachments_dir().join("c.txt").exists());
     }
 }
 
