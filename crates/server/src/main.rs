@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::serve::ListenerExt;
-use pino_works_server::config::Config;
+use pino_works_server::config::{Config, command_data_dir};
 use pino_works_server::legacy;
 use pino_works_server::update::{self, RESTART_EXIT_CODE, Restart};
 use pino_works_server::{BoxError, VERSION};
+use pinohub_server::versions;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -23,6 +24,29 @@ async fn main() -> Result<(), BoxError> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--version" | "-V") => {
             println!("{}", update::version_line(VERSION));
+            return Ok(());
+        }
+        // The versions each device's pinohub sent: for the server's owner
+        Some("devices") => {
+            let json = match args.next() {
+                None => false,
+                Some(arg) if arg.to_str() == Some("--json") && args.next().is_none() => true,
+                Some(_) => return Err("Usage: pino-works-server devices [--json]".into()),
+            };
+            let data = command_data_dir(
+                std::env::var_os("PINO_DATA_DIR").map(Into::into),
+                std::env::current_exe().ok().as_deref(),
+            );
+            let db = data.join("pinohub").join("pinohub.db");
+            if !db.is_file() {
+                return Err(format!("No database at {} (set PINO_DATA_DIR)", db.display()).into());
+            }
+            let devices = versions::list(&db).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&devices)?);
+            } else {
+                print!("{}", versions::table(&devices));
+            }
             return Ok(());
         }
         Some("stage-disnans-attachments") => {

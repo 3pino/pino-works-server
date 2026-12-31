@@ -2,7 +2,7 @@
 //! `OFFSAVE_DEFAULT_TZ`, ...) are read by each app crate.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use server_kit::origin::OriginCheckMode;
 
@@ -111,6 +111,19 @@ impl Config {
     pub fn pinohub_dir(&self) -> PathBuf {
         self.data_dir.join("pinohub")
     }
+}
+
+/// The data directory for a command run by hand, in a shell without the service's `PINO_DATA_DIR`:
+/// the variable, else `data` beside the binary's folder (as `scripts/deploy.sh` puts them), else
+/// the default.
+pub fn command_data_dir(var: Option<PathBuf>, exe: Option<&Path>) -> PathBuf {
+    var.filter(|v| !v.as_os_str().is_empty())
+        .or_else(|| {
+            exe.and_then(|exe| exe.parent()?.parent())
+                .map(|dir| dir.join("data"))
+                .filter(|data| data.join("pinohub").is_dir())
+        })
+        .unwrap_or_else(|| "./data".into())
 }
 
 fn parse_addr(name: &str, value: &str) -> Result<SocketAddr, String> {
@@ -227,6 +240,19 @@ mod tests {
                 .is_some()
         );
         assert!(config(&[("PINO_LOCAL_BIND", "0.0.0.0:8100")]).is_err());
+    }
+
+    #[test]
+    fn a_command_finds_the_data_beside_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("bin/pino-works-server");
+        assert_eq!(command_data_dir(None, Some(&exe)), PathBuf::from("./data"));
+        std::fs::create_dir_all(dir.path().join("data/pinohub")).unwrap();
+        assert_eq!(command_data_dir(None, Some(&exe)), dir.path().join("data"));
+        assert_eq!(
+            command_data_dir(Some("/srv/pino".into()), Some(&exe)),
+            PathBuf::from("/srv/pino")
+        );
     }
 
     #[test]
