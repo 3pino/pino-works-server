@@ -1,12 +1,8 @@
 //! 内蔵のバックアップ（DB・共有フォルダ・添付の実体）。
 //!
-//! 置き場所は `<データ>/backup/`。1 回のバックアップは同じ時刻（`YYYYMMDD-HHMMSS-mmm`、UTC）の組:
-//! - `disnans-<時刻>.db`（DB を VACUUM INTO で複製）
-//! - `shared-<時刻>/`（共有フォルダ）、`files-<時刻>/`（添付の実体）、`avatars-<時刻>/`、`plugins-<時刻>/`、`trash-<時刻>/`（ゴミ箱の項目。DB の行と組で戻せる）。どれも**ハードリンク**で作る
-//!
-//! ハードリンクなので、中身はコピーされず、同じ実体を指す。ファイルの中身は書き換えない
-//! （書き込みは必ず一時ファイルを rename する）ので、上書きや削除をしてもバックアップの中身は古いまま残る。
-//! 組は [`KEEP`] 世代まで残し、古いものは消す。
+//! 置き場所は `<データ>/backup/generations/<時刻>/`（時刻は `YYYYMMDD-HHMMSS-mmm`、UTC）。`data/` と `share/` の
+//! 全体をコピーする（共有は別のディスクにあり、SMB はその場で書き換えるので、ハードリンクは使わない）。
+//! [`KEEP_GENERATIONS`] 世代まで残し、古いものは消す。
 //!
 //! 実行: 自動更新で入れ替える直前、と、前回から [`INTERVAL`] たったとき（起動の数分後から、10 分ごとに確認）。
 //! `DISNANS_BACKUP=0` で両方とも止める。
@@ -16,12 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::state::SharedState;
-use crate::webdav::names::is_internal;
 
 /// 残す世代の数。
-pub const KEEP: usize = 20;
-/// 組に入るフォルダの種類（データ `data/` の下の場所と同じ名前）。
-const FOLDER_KINDS: [&str; 5] = ["shared", "files", "avatars", "plugins", "trash"];
+pub const KEEP_GENERATIONS: usize = 7;
 /// 定期のバックアップの間隔。
 pub const INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(120);
@@ -34,67 +27,14 @@ pub fn enabled() -> bool {
         .unwrap_or(true)
 }
 
-/// 1 組のバックアップを作る。戻り値は時刻（組の名前）。
-pub async fn run(state: &SharedState) -> Result<String, String> {
-    if state.config.shared_read_only() {
-        return Err("The shared storage rehearsal does not run backups".into());
-    }
-    // The bodies are on another disk and SMB may rewrite them in place: hard links cannot keep a
-    // generation, so copy everything.
-    if state.config.external_share() {
-        return run_external(state).await;
-    }
-    let dir = state.config.backup_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("バックアップの場所を作れません: {e}"))?;
-    // 同じ時刻の組があれば、一つ先の時刻にする（組の名前は一意にする）
-    let mut ts = stamp(now_ms());
-    while dir.join(format!("disnans-{ts}.db")).exists() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-        ts = stamp(now_ms());
-    }
-
-    // DB は一貫した複製（VACUUM INTO）。引数の ' は二つに直す
-    let db = dir.join(format!("disnans-{ts}.db"));
-    let literal = db.to_string_lossy().replace('\'', "''");
-    sqlx::query(&format!("VACUUM INTO '{literal}'"))
-        .execute(&state.pool)
-        .await
-        .map_err(|e| format!("DB を複製できません: {e}"))?;
-
-    // フォルダは、ハードリンクで組にする（中身は書き換えない作り方なので、リンクで十分）
-    let sources = [
-        state.config.shared_dir(),
-        state.config.files_dir(),
-        state.config.avatars_dir(),
-        state.config.plugins_dir(),
-        state.config.trash_dir(),
-    ];
-    let set_dir = dir.clone();
-    let set_ts = ts.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        for (kind, src) in FOLDER_KINDS.iter().zip(sources.iter()) {
-            snapshot_tree(src, &set_dir.join(format!("{kind}-{set_ts}")))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("バックアップが止まりました: {e}"))??;
-
-    prune(&dir, KEEP).map_err(|e| format!("古いバックアップを削除できません: {e}"))?;
-    tracing::info!(backup = %ts, "バックアップを作りました（DB・共有フォルダ・添付・アバター・プラグイン）");
-    Ok(ts)
-}
-
-/// How many full copies to keep of a library on the external share.
-pub const KEEP_GENERATIONS: usize = 7;
-
 fn generations_dir(config: &Config) -> PathBuf {
     config.backup_dir().join("generations")
 }
 
 /// One complete `data/` + `share/` copy under `backup/generations/<time>`. The write lock stops
 /// Disnans' own writers; a file changed by another writer makes the copy fail and be retried.
-async fn run_external(state: &SharedState) -> Result<String, String> {
+/// Returns the time (the name of the generation).
+pub async fn run(state: &SharedState) -> Result<String, String> {
     crate::smb::import_before_backup(state).await;
     let _guard = state.write_lock().await;
     let root = generations_dir(&state.config);
@@ -119,7 +59,7 @@ async fn run_external(state: &SharedState) -> Result<String, String> {
     crate::offline_backup::create_generation(
         &state.config.data_dir,
         &root.join(&ts),
-        state.config.shared_storage.clone(),
+        state.config.storage(),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -196,12 +136,7 @@ pub fn spawn_daily_task(state: SharedState) {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
         loop {
-            let newest = if state.config.external_share() {
-                newest_generation_time(&generations_dir(&state.config))
-            } else {
-                newest_db_time(&state.config.backup_dir())
-            };
-            let due = match newest {
+            let due = match newest_generation_time(&generations_dir(&state.config)) {
                 None => true,
                 Some(t) => SystemTime::now()
                     .duration_since(t)
@@ -216,16 +151,6 @@ pub fn spawn_daily_task(state: SharedState) {
     });
 }
 
-/// 最新の組（`disnans-*.db`）の作られた時刻。
-fn newest_db_time(dir: &Path) -> Option<SystemTime> {
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| set_stamp(&e.file_name().to_string_lossy()).is_some())
-        .filter_map(|e| e.metadata().ok()?.modified().ok())
-        .max()
-}
-
 fn newest_generation_time(root: &Path) -> Option<SystemTime> {
     std::fs::read_dir(root)
         .ok()?
@@ -233,12 +158,6 @@ fn newest_generation_time(root: &Path) -> Option<SystemTime> {
         .filter(|e| e.file_name().to_str().is_some_and(is_stamp))
         .filter_map(|e| e.metadata().ok()?.modified().ok())
         .max()
-}
-
-/// `disnans-<時刻>.db` の時刻の部分。
-fn set_stamp(file_name: &str) -> Option<&str> {
-    let stamp = file_name.strip_prefix("disnans-")?.strip_suffix(".db")?;
-    is_stamp(stamp).then_some(stamp)
 }
 
 /// YYYYMMDD-HHMMSS-mmm（19 文字。- は 8 と 15 の位置）
@@ -251,66 +170,6 @@ fn is_stamp(stamp: &str) -> bool {
                 b.is_ascii_digit()
             }
         })
-}
-
-/// `dir` の組のうち、新しい `keep` 組を残して、残りの DB とフォルダを消す。
-pub fn prune(dir: &Path, keep: usize) -> std::io::Result<()> {
-    let mut stamps: Vec<String> = std::fs::read_dir(dir)?
-        .filter_map(Result::ok)
-        .filter_map(|e| set_stamp(&e.file_name().to_string_lossy()).map(str::to_owned))
-        .collect();
-    stamps.sort();
-    stamps.dedup();
-    // 時刻は桁のそろった文字列なので、文字列の順が時間の順
-    let old = stamps.len().saturating_sub(keep);
-    for ts in &stamps[..old] {
-        std::fs::remove_file(dir.join(format!("disnans-{ts}.db")))?;
-        for kind in FOLDER_KINDS {
-            let folder = dir.join(format!("{kind}-{ts}"));
-            if folder.exists() {
-                std::fs::remove_dir_all(folder)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// `src` の木を `dst` に、ファイルはハードリンクで写す（できなければコピー）。
-/// 一時ファイル・シンボリックリンクは写さない。`src` がなければ空の `dst` だけ作る。
-pub fn snapshot_tree(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("{} を作れません: {e}", dst.display()))?;
-    let Ok(entries) = std::fs::read_dir(src) else {
-        return Ok(());
-    };
-    for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if is_internal(&name_text) {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if kind.is_symlink() {
-            continue;
-        } else if kind.is_dir() {
-            snapshot_tree(&from, &to)?;
-        } else if kind.is_file() {
-            link_or_copy(&from, &to)?;
-        }
-    }
-    Ok(())
-}
-
-fn link_or_copy(from: &Path, to: &Path) -> Result<(), String> {
-    if std::fs::hard_link(from, to).is_ok() {
-        return Ok(());
-    }
-    // 別の場所（ファイルシステムが違う等）ならコピーする
-    std::fs::copy(from, to)
-        .map(|_| ())
-        .map_err(|e| format!("{} を写せません: {e}", from.display()))
 }
 
 fn now_ms() -> i64 {
@@ -365,80 +224,21 @@ mod tests {
     }
 
     #[test]
-    fn set_stamps_are_recognised_by_name() {
-        assert_eq!(
-            set_stamp("disnans-20240101-000000-000.db"),
-            Some("20240101-000000-000")
-        );
-        assert_eq!(set_stamp("pre-migrate-1700000000000.db"), None);
-        assert_eq!(set_stamp("disnans-xxxx.db"), None);
-        assert_eq!(set_stamp("disnans-20240101-000000-000.db.tmp"), None);
-    }
-
-    fn touch(p: &Path) {
-        std::fs::write(p, b"x").unwrap();
-    }
-
-    #[test]
-    fn prune_keeps_the_newest_sets_and_their_folders() {
+    fn prune_keeps_the_newest_generations_and_leaves_other_entries() {
         let dir = tempfile::tempdir().unwrap();
-        let base = dir.path();
-        // 22 組（新しい順の判定は名前の時刻）
-        for i in 0..22 {
-            let ts = stamp(1_704_067_200_000 + i * 1000);
-            touch(&base.join(format!("disnans-{ts}.db")));
-            std::fs::create_dir_all(base.join(format!("shared-{ts}"))).unwrap();
-            std::fs::create_dir_all(base.join(format!("files-{ts}"))).unwrap();
+        let root = dir.path();
+        let ts = |i: i64| stamp(1_704_067_200_000 + i * 1000);
+        for i in 0..KEEP_GENERATIONS as i64 + 2 {
+            std::fs::create_dir(root.join(ts(i))).unwrap();
         }
-        // 組でない物は消さない
-        touch(&base.join("pre-migrate-1.db"));
-        prune(base, KEEP).unwrap();
+        std::fs::create_dir(root.join("kept by hand")).unwrap();
+        prune_generations(root, KEEP_GENERATIONS).unwrap();
 
-        let oldest = stamp(1_704_067_200_000 + 1000);
-        let newest_kept = stamp(1_704_067_200_000 + 2000);
-        assert!(!base.join(format!("disnans-{oldest}.db")).exists());
-        assert!(!base.join(format!("shared-{oldest}")).exists());
-        assert!(base.join(format!("disnans-{newest_kept}.db")).exists());
-        assert!(base.join(format!("shared-{newest_kept}")).exists());
-        let kept = std::fs::read_dir(base)
-            .unwrap()
-            .filter(|e| set_stamp(&e.as_ref().unwrap().file_name().to_string_lossy()).is_some())
-            .count();
-        assert_eq!(kept, KEEP);
-        assert!(base.join("pre-migrate-1.db").exists());
-    }
-
-    #[test]
-    fn snapshot_links_files_and_skips_temporary_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("shared");
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("a.txt"), b"old").unwrap();
-        std::fs::write(src.join("sub/b.txt"), b"b").unwrap();
-        std::fs::write(src.join(".disnans-tmp-1"), b"partial").unwrap();
-        let dst = dir.path().join("snap");
-        snapshot_tree(&src, &dst).unwrap();
-
-        assert!(!dst.join(".disnans-tmp-1").exists());
-        assert_eq!(std::fs::read(dst.join("sub/b.txt")).unwrap(), b"b");
-        // テスト内で直接書き換え、両方に反映されることで同じ実体（ハードリンク）と確認する。
-        std::fs::write(src.join("a.txt"), b"linked").unwrap();
-        assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"linked");
-        std::fs::write(src.join("a.txt"), b"old").unwrap();
-
-        // 上書きは一時ファイルを rename するので、バックアップの中身は古いまま
-        let tmp = src.join(".disnans-tmp-2");
-        std::fs::write(&tmp, b"new").unwrap();
-        std::fs::rename(&tmp, src.join("a.txt")).unwrap();
-        assert_eq!(std::fs::read(src.join("a.txt")).unwrap(), b"new");
-        assert_eq!(std::fs::read(dst.join("a.txt")).unwrap(), b"old");
-    }
-
-    #[test]
-    fn snapshot_of_a_missing_source_is_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let dst = dir.path().join("snap");
-        snapshot_tree(&dir.path().join("nope"), &dst).unwrap();
-        assert!(dst.is_dir());
+        assert!(!root.join(ts(0)).exists() && !root.join(ts(1)).exists());
+        assert!(root.join(ts(2)).is_dir() && root.join("kept by hand").is_dir());
+        assert_eq!(
+            std::fs::read_dir(root).unwrap().count(),
+            KEEP_GENERATIONS + 1
+        );
     }
 }

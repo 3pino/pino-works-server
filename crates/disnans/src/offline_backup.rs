@@ -7,14 +7,14 @@ use std::path::Path;
 use sqlx::Connection;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
-use crate::attachment_stage::{MANIFEST, checked_dir, regular, same_file, sync_dir};
 use crate::config::{APP_DATA_DIR, ATTACHMENTS_STORE, PUBLIC_DIR};
 use crate::noreplace::rename_no_replace;
+use crate::safe_fs::{checked_dir, regular, same_file, sync_dir};
 use crate::shared_storage::SharedStorage;
 use crate::webdav::names::{is_internal, valid_name};
 
 type BackupError = Box<dyn std::error::Error + Send + Sync>;
-const FOLDERS: [&str; 5] = ["files", "trash", "avatars", "plugins", "thumbs"];
+const FOLDERS: [&str; 4] = ["files", "avatars", "plugins", "thumbs"];
 
 /// `output` must not exist. Its parent must be private and outside both source trees.
 /// No automatic pruning or publication to the share is performed.
@@ -24,35 +24,27 @@ pub async fn create(data: &Path, output: &Path) -> Result<(), BackupError> {
         std::env::var("DISNANS_SHARED_ID").ok(),
     )?
     .ok_or("Set DISNANS_SHARED_DIR and DISNANS_SHARED_ID")?;
-    create_generation(data, output, Some(storage)).await
-}
-
-/// Take an independent pre-cutover snapshot of the internal layout, including the latest WAL
-/// commits. The server must already be stopped. The result can be passed to `stage-disnans-share`.
-pub async fn create_legacy(data: &Path, output: &Path) -> Result<(), BackupError> {
-    create_generation(data, output, None).await
+    create_generation(data, output, storage).await
 }
 
 pub(crate) async fn create_generation(
     data: &Path,
     output: &Path,
-    storage: Option<SharedStorage>,
+    storage: SharedStorage,
 ) -> Result<(), BackupError> {
     let data = checked_dir(data)?;
-    let external = storage.is_some();
-    let share = match &storage {
-        Some(storage) => checked_dir(storage.dir())?,
-        None => checked_dir(&data.join("shared"))?,
-    };
+    let share = checked_dir(storage.dir())?;
     let name = output.file_name().ok_or("Missing backup directory name")?;
     let parent = output.parent().filter(|p| !p.as_os_str().is_empty());
     let parent = checked_dir(parent.unwrap_or(Path::new(".")))?;
     let output = parent.join(name);
     // The server keeps its own generations inside `data/backup/`, which no generation copies.
     let inside_backup = output.starts_with(data.join("backup"));
-    // The data may live in the share's own folder for it, which no generation copies as share.
-    let in_share = external && data.starts_with(share.join(APP_DATA_DIR));
-    if (external && overlaps(&data, &share) && !in_share)
+    // The data may live in the share's own folder for it, which no generation copies as share. A
+    // local share is inside the data, which is copied folder by folder.
+    let in_share = data.starts_with(share.join(APP_DATA_DIR));
+    let local = share == data.join(crate::config::LOCAL_SHARE);
+    if (overlaps(&data, &share) && !in_share && !local)
         || (overlaps(&output, &data) && !inside_backup)
         || (overlaps(&output, &share) && !(in_share && inside_backup))
     {
@@ -63,84 +55,47 @@ pub(crate) async fn create_generation(
         Err(e) => return Err(e.into()),
         Ok(_) => return Err("Backup output already exists".into()),
     }
-    check_storage(storage.as_ref())?;
+    check_storage(&storage)?;
     checked_dir(&data.join("files"))?;
-    let external_trash = if external {
-        checked_dir(&share.join(ATTACHMENTS_STORE))?;
-        checked_dir(&share.join(PUBLIC_DIR))?;
-        let trash = share.join(crate::trash::NAMESPACE);
-        match fs::symlink_metadata(&trash) {
-            Ok(_) => {
-                checked_dir(&trash)?;
-                true
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
-        }
-    } else {
-        false
-    };
-    if !external_trash {
-        checked_dir(&data.join("trash"))?;
+    for folder in [ATTACHMENTS_STORE, PUBLIC_DIR, crate::trash::NAMESPACE] {
+        checked_dir(&share.join(folder))?;
     }
     let source_db = data.join("disnans.db");
     regular(&source_db)?;
     let scratch = parent.join(format!(".disnans-backup-{}", crate::db::new_id()));
     create_private_dir(&scratch)?;
     let result = async {
-        let (data_copy, share_copy) = if external {
-            let data_copy = scratch.join("data");
-            fs::create_dir(&data_copy)?;
-            (data_copy, scratch.join("share"))
-        } else {
-            (scratch.clone(), scratch.join("shared"))
-        };
+        let data_copy = scratch.join("data");
+        fs::create_dir(&data_copy)?;
+        let share_copy = scratch.join("share");
         let db_copy = data_copy.join("disnans.db");
         copy_database(&source_db, &db_copy).await?;
-        verify_db(&db_copy, &data, external.then_some(share.as_path())).await?;
+        verify_db(&db_copy, &data, &share).await?;
         let verify_data = data_copy.clone();
         let verify_share = share_copy.clone();
         let disk_check = storage.clone();
         tokio::task::spawn_blocking(move || -> Result<(), BackupError> {
             for folder in FOLDERS {
-                if external_trash && folder == "trash" {
-                    continue;
-                }
                 let source = data.join(folder);
                 let dest = data_copy.join(folder);
                 match fs::symlink_metadata(&source) {
                     Ok(_) => copy_tree(&source, &dest, false, None)?,
-                    Err(e)
-                        if e.kind() == io::ErrorKind::NotFound
-                            && !matches!(folder, "files" | "trash") =>
-                    {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound && folder != "files" => {
                         fs::create_dir(&dest)?;
                         sync_dir(&dest)?;
                     }
                     Err(e) => return Err(e.into()),
                 }
             }
-            // Needed when restoring a read-only rehearsal. Production need not retain it.
-            let manifest = data.join(MANIFEST);
-            match fs::symlink_metadata(&manifest) {
-                Ok(_) => copy_file(&manifest, &data_copy.join(MANIFEST))?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            check_storage(disk_check.as_ref())?;
-            let app_data = external.then(|| share.join(APP_DATA_DIR));
-            copy_tree(&share, &share_copy, external, app_data.as_deref())?;
+            check_storage(&disk_check)?;
+            let app_data = share.join(APP_DATA_DIR);
+            copy_tree(&share, &share_copy, true, Some(&app_data))?;
             sync_dir(&data_copy)?;
             Ok(())
         })
         .await??;
-        verify_db(
-            &db_copy,
-            &verify_data,
-            external.then_some(verify_share.as_path()),
-        )
-        .await?;
-        check_storage(storage.as_ref())?;
+        verify_db(&db_copy, &verify_data, &verify_share).await?;
+        check_storage(&storage)?;
         sync_dir(&scratch)?;
         rename_no_replace(&scratch, &output)?;
         sync_dir(&parent)?;
@@ -154,8 +109,8 @@ pub(crate) async fn create_generation(
     result
 }
 
-fn check_storage(storage: Option<&SharedStorage>) -> Result<(), BackupError> {
-    if storage.is_some_and(|storage| !storage.check()) {
+fn check_storage(storage: &SharedStorage) -> Result<(), BackupError> {
+    if !storage.check() {
         return Err("Shared storage marker is unavailable".into());
     }
     Ok(())
@@ -189,7 +144,7 @@ async fn copy_database(src: &Path, dest: &Path) -> Result<(), BackupError> {
     Ok(())
 }
 
-async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), BackupError> {
+async fn verify_db(db: &Path, data: &Path, share: &Path) -> Result<(), BackupError> {
     let mut conn = SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(db)
@@ -227,23 +182,13 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
             .await
             .map_err(|_| "Finish pending attachment edits before creating this backup")?;
     }
-    let has_path: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('files') WHERE name = 'path')",
-    )
-    .fetch_one(&mut conn)
-    .await?;
-    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as(if has_path {
-        "SELECT id, path, size FROM files WHERE deleted_at IS NULL"
-    } else {
-        "SELECT id, NULL, size FROM files WHERE deleted_at IS NULL"
-    })
-    .fetch_all(&mut conn)
-    .await?;
+    let rows: Vec<(String, Option<String>, i64)> =
+        sqlx::query_as("SELECT id, path, size FROM files WHERE deleted_at IS NULL")
+            .fetch_all(&mut conn)
+            .await?;
     conn.close().await?;
     let private = checked_dir(&data.join("files"))?;
-    let bodies = share
-        .map(|root| checked_dir(&root.join(ATTACHMENTS_STORE)))
-        .transpose()?;
+    let bodies = checked_dir(&share.join(ATTACHMENTS_STORE))?;
     for (id, path, size) in rows {
         if ulid::Ulid::from_string(&id).is_err() {
             return Err("Invalid attachment ID in backup database".into());
@@ -255,10 +200,7 @@ async fn verify_db(db: &Path, data: &Path, share: Option<&Path>) -> Result<(), B
                     .strip_prefix("attachments/")
                     .filter(|name| valid_name(name))
                     .ok_or("Invalid attachment path in backup database")?;
-                bodies
-                    .as_ref()
-                    .ok_or("Mapped attachment in legacy snapshot")?
-                    .join(name)
+                bodies.join(name)
             }
         };
         if regular(&path)?.len() != u64::try_from(size)? {
@@ -329,21 +271,13 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn copies_legacy_layout_with_committed_wal_and_no_attachment_path_column() {
+    async fn copies_commits_still_in_the_wal_and_refuses_a_missing_body() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
-        for folder in ["files", "shared", "trash"] {
-            fs::create_dir_all(data.join(folder)).unwrap();
-        }
+        fs::create_dir_all(data.join("files")).unwrap();
+        let share = SharedStorage::local(data.join(crate::config::LOCAL_SHARE));
+        share.create_local().unwrap();
         let db = crate::db::connect(&data.join("disnans.db")).await.unwrap();
-        sqlx::query("DROP INDEX files_storage_path")
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::query("ALTER TABLE files DROP COLUMN path")
-            .execute(&db)
-            .await
-            .unwrap();
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
             .execute(&db)
             .await
@@ -352,29 +286,42 @@ mod tests {
         sqlx::query("INSERT INTO users (id, login_name, display_name, created_at) VALUES (?, 'test', 'Test', 1)")
             .bind(&user).execute(&db).await.unwrap();
         let id = crate::db::new_id();
-        sqlx::query("INSERT INTO files (id, uploader_id, file_name, mime, size, created_at, library, alias_key) VALUES (?, ?, 'a.txt', 'text/plain', 3, 1, 1, 'a.txt')")
+        sqlx::query("INSERT INTO files (id, uploader_id, file_name, mime, size, created_at, library, alias_key) VALUES (?, ?, 'a.txt', 'text/plain', 3, 1, 0, 'a.txt')")
             .bind(&id).bind(&user).execute(&db).await.unwrap();
         fs::write(data.join("files").join(&id), b"abc").unwrap();
-        fs::write(data.join("shared/note.txt"), b"old").unwrap();
+        fs::write(share.dir().join("public/note.txt"), b"old").unwrap();
         assert!(fs::metadata(data.join("disnans.db-wal")).unwrap().len() > 0);
 
+        // The local share is inside the data folder.
         let dest = temp.path().join("snapshot");
-        create_legacy(&data, &dest).await.unwrap();
-        db.close().await;
-        fs::write(data.join("shared/note.txt"), b"new").unwrap();
-        assert_eq!(fs::read(dest.join("shared/note.txt")).unwrap(), b"old");
-        assert!(!dest.join("disnans.db-wal").exists());
-        let stage = temp.path().join("stage");
-        fs::create_dir(&stage).unwrap();
-        assert_eq!(crate::share_stage::stage(&dest, &stage).await.unwrap(), 1);
+        create_generation(&data, &dest, share.clone())
+            .await
+            .unwrap();
+        fs::write(share.dir().join("public/note.txt"), b"new").unwrap();
         assert_eq!(
-            fs::read(stage.join("disnans-attachments/a.txt")).unwrap(),
-            b"abc"
+            fs::read(dest.join("share/public/note.txt")).unwrap(),
+            b"old"
         );
-        assert!(create_legacy(&data, &dest).await.is_err());
+        assert!(!dest.join("data/share").exists());
+        assert!(!dest.join("data/disnans.db-wal").exists());
+        let copy = crate::db::connect(&dest.join("data/disnans.db"))
+            .await
+            .unwrap();
+        let users: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&copy)
+            .await
+            .unwrap();
+        assert_eq!(users, 1);
+        copy.close().await;
+        db.close().await;
+
         fs::remove_file(data.join("files").join(&id)).unwrap();
         let missing_body = temp.path().join("missing-body");
-        assert!(create_legacy(&data, &missing_body).await.is_err());
+        assert!(
+            create_generation(&data, &missing_body, share)
+                .await
+                .is_err()
+        );
         assert!(!missing_body.exists());
     }
 
@@ -404,7 +351,7 @@ mod tests {
         .unwrap()
         .unwrap();
         let dest = data.join("backup/generations/one");
-        create_generation(&data, &dest, Some(st.clone()))
+        create_generation(&data, &dest, st.clone())
             .await
             .unwrap();
         assert!(dest.join("data/disnans.db").is_file());
@@ -419,13 +366,14 @@ mod tests {
         // Elsewhere in the share the data would be copied as share content.
         let misplaced = share.join("public/disnans");
         fs::create_dir_all(misplaced.join("files")).unwrap();
+
         let db = crate::db::connect(&misplaced.join("disnans.db"))
             .await
             .unwrap();
         db.close().await;
         let outside = temp.path().join("generation");
         assert!(
-            create_generation(&misplaced, &outside, Some(st))
+            create_generation(&misplaced, &outside, st)
                 .await
                 .is_err()
         );
@@ -439,7 +387,7 @@ mod tests {
         let share = temp.path().join("share");
         for dir in [
             data.join("files"),
-            data.join("trash"),
+            share.join(crate::trash::NAMESPACE),
             share.join(ATTACHMENTS_STORE),
             share.join(PUBLIC_DIR),
         ] {
@@ -457,11 +405,11 @@ mod tests {
         .unwrap()
         .unwrap();
         let dest = temp.path().join("generation");
-        create_generation(&data, &dest, Some(st.clone()))
+        create_generation(&data, &dest, st.clone())
             .await
             .unwrap();
         assert!(dest.join("data/disnans.db").is_file());
-        assert!(dest.join("data/trash").is_dir());
+        assert!(dest.join("share/.trash").is_dir());
         assert!(!dest.join("share/.pino-shared-id").exists());
         fs::write(&ordinary, b"new").unwrap();
         assert_eq!(
@@ -469,14 +417,14 @@ mod tests {
             b"old"
         );
         assert!(
-            create_generation(&data, &dest, Some(st.clone()))
+            create_generation(&data, &dest, st.clone())
                 .await
                 .is_err()
         );
         fs::remove_file(share.join(".pino-shared-id")).unwrap();
         let unavailable = temp.path().join("not-published");
         assert!(
-            create_generation(&data, &unavailable, Some(st))
+            create_generation(&data, &unavailable, st)
                 .await
                 .is_err()
         );

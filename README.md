@@ -40,7 +40,7 @@
 
 `public/` の中のフォルダを、デバイスと同じ内容に保ちます。SMB で変えたファイルもデバイスに反映します。「アプリの設定」は、利用者ごとに分けて `PINO_DATA_DIR` に保ちます。既定は無効です。
 
-- `DISNANS_SHARED_MODE=external` の環境で、`PINOHUB_SYNC=1` を付けると有効になります。
+- Pinohub Share（`DISNANS_SHARED_DIR`）を設定した環境で、`PINOHUB_SYNC=1` を付けると有効になります。
 - 以前の版と削除したファイルは、Pinohub Sync の履歴に残ります。
 - デバイスから同期で削除したファイルは、ゴミ箱に入りません。
 - 共有の空きが 20 GB 未満のときは、新しい内容を受け取りません。

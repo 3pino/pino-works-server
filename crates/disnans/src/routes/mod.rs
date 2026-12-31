@@ -14,7 +14,7 @@ mod users;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{Method, header};
+use axum::http::Method;
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
@@ -27,20 +27,6 @@ const DEV_ORIGIN: &str = "http://localhost:5173";
 use crate::error::AppError;
 use crate::state::SharedState;
 use crate::{auth, ws};
-
-async fn guard_rehearsal(
-    State(state): State<SharedState>,
-    req: Request,
-    next: Next,
-) -> Result<Response, AppError> {
-    if state.config.shared_read_only()
-        && (!matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
-            || req.headers().contains_key(header::UPGRADE))
-    {
-        return Err(crate::shared_storage::read_only());
-    }
-    Ok(next.run(req).await)
-}
 
 async fn require_share(
     State(state): State<SharedState>,
@@ -155,7 +141,6 @@ pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Ro
         .route("/ws", get(ws::handler))
         .fallback(|| async { AppError::not_found("API が見つかりません") })
         .layer(from_fn_with_state(state.clone(), auth::middleware))
-        .layer(from_fn_with_state(state.clone(), guard_rehearsal))
         // Allow only the app's Tauri WebView origins (and the Vite dev server in dev mode).
         // Because authentication relies on the Tailscale peer (or Tailscale Serve headers from
         // loopback), a web page opened in a Tailscale user's browser would otherwise be

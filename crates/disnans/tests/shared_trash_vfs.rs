@@ -8,7 +8,7 @@ use disnans_server::testing::DevServer;
 use disnans_server::trash::alias_of;
 use disnans_shared::{
     ClientEvent, ServerEvent, SharedEntry, SharedKind, SharedListing, SharedSize, SharedTrashEntry,
-    SharedTrashListing, SharedTrashNode,
+    SharedTrashNode,
 };
 
 const ALICE: &str = "alice@test";
@@ -25,11 +25,6 @@ fn req(server: &TestServer, m: &str, path: &str) -> reqwest::RequestBuilder {
 }
 
 async fn put_file(server: &TestServer, path: &str, data: &[u8]) {
-    // 直下のファイルは PUT で作れないので、準備として直接置く（fs_rules.rs で PUT の拒否を固定）
-    if !path.contains('/') {
-        common::seed_root_file(server, path, data);
-        return;
-    }
     let res = req(server, "PUT", &format!("/api/shared/{path}"))
         .body(data.to_vec())
         .send()
@@ -327,7 +322,6 @@ async fn folders_browse_nested_and_copy_out_as_ordinary_content() {
     assert!(empty.entries.is_empty());
 
     // 中のファイルを外へコピーできる（通常のコピー。ゴミ箱の中は変わらない）
-    // 直下のファイルは新しく作れない（fs_rules.rs）ので、フォルダの中へコピーする
     mkdir(&server, "out").await;
     assert_eq!(
         rest_copy(&server, &format!(".trash/{alias}/sub/x.txt"), "out/copied.txt").await,
@@ -550,73 +544,28 @@ async fn trashed_attachment_keeps_its_id_through_the_mount_and_restores_exactly(
 // ---- 実際の `.trash` との衝突（実際の中身は守る） ----
 
 #[tokio::test]
-async fn a_real_trash_folder_disables_the_virtual_one_and_keeps_its_contents() {
+async fn a_real_trash_folder_is_hidden_and_left_alone() {
     let server = TestServer::start().await;
-    // 実際の `shared/.trash/` を作っておく（ユーザーのデータとして）
-    let real = server.state.config.shared_dir().join(".trash");
+    // 実際の `public/.Trash/`（SMB などで作られたもの）
+    let real = server.state.config.shared_dir().join(".Trash");
     std::fs::create_dir_all(&real).unwrap();
     std::fs::write(real.join("keep.txt"), b"mine").unwrap();
 
-    // 一覧には実際のものが出る（仮想の印は付かない）
+    // 一覧に出るのは、仮想の `.trash` だけ
     let root = listing(&server, "").await;
-    let t = root.entries.iter().find(|x| x.name == ".trash").unwrap();
-    assert_eq!(t.trash, None);
-    // 中身は読める・書ける（そのまま）
-    assert_eq!(read_rest(&server, ".trash/keep.txt").await, b"mine");
-    put_file(&server, ".trash/new.txt", b"added").await;
-    assert_eq!(read_rest(&server, ".trash/new.txt").await, b"added");
-    // 大文字違いの実際の名前も、仮想としては使わない（そのまま）
-    mkdir(&server, "Other").await;
-
-    // ゴミ箱の API は動く（409 にはならない）。仮想の名前は付かない
-    put_file(&server, "plain.txt", b"p").await;
-    let e = trash(&server, "plain.txt").await;
-    assert!(e.trash_path.is_none());
-    let res = server.get(ALICE, "/api/shared-trash").send().await.unwrap();
-    assert_eq!(res.status(), 200);
-    let list: SharedTrashListing = res.json().await.unwrap();
-    assert_eq!(list.entries.len(), 1);
-
-    // 実際のもの（中身）は、消されず・隠されず・取り込まれていない
-    assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"mine");
-    assert_eq!(std::fs::read(real.join("new.txt")).unwrap(), b"added");
-    assert!(
-        !server
-            .state
-            .config
-            .trash_dir()
-            .join(&e.id)
-            .join("keep.txt")
-            .exists()
-    );
-    // 仮想の `.trash` は作られていない（大文字の実際のものと同じで、書き込みが許される）
-    let res = server
-        .post_json(
-            ALICE,
-            "/api/shared",
-            &serde_json::json!({"op": "mkdir", "path": ".TRASH"}),
-        )
+    let shown: Vec<&str> = root
+        .entries
+        .iter()
+        .filter(|x| x.name.eq_ignore_ascii_case(".trash"))
+        .map(|x| x.name.as_str())
+        .collect();
+    assert_eq!(shown, [".trash"]);
+    let res = req(&server, "GET", "/api/shared/.Trash/keep.txt")
         .send()
         .await
         .unwrap();
-    // 予約名なので作れない（fs_rules.rs）
-    assert_eq!(res.status(), 403);
-}
-
-#[tokio::test]
-async fn an_existing_real_name_in_any_case_disables_the_namespace() {
-    let server = TestServer::start().await;
-    std::fs::write(
-        server.state.config.shared_dir().join(".Trash"),
-        b"file-not-folder",
-    )
-    .unwrap();
-    let root = listing(&server, "").await;
-    let t = root.entries.iter().find(|x| x.name == ".Trash").unwrap();
-    assert_eq!(t.trash, None);
-    assert_eq!(read_rest(&server, ".Trash").await, b"file-not-folder");
-    // 使えないので、ゴミ箱の名前は出ない（`.trash` という名前は無い）
-    assert!(root.entries.iter().all(|x| x.name != ".trash"));
+    assert_eq!(res.status(), 404);
+    assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"mine");
 }
 
 // ---- 途中の状態・壊れた状態・並行 ----
@@ -977,10 +926,9 @@ async fn normal_shared_moves_and_copies_are_unchanged() {
         dav_transfer(&server, "MOVE", "a.txt", "b.txt", None).await,
         201
     );
-    // 直下へのコピーは新しいファイルになるので断る（fs_rules.rs）。フォルダの中へは従来どおり
     assert_eq!(
         dav_transfer(&server, "COPY", "b.txt", "d.txt", None).await,
-        403
+        201
     );
     mkdir(&server, "out").await;
     assert_eq!(
@@ -988,22 +936,6 @@ async fn normal_shared_moves_and_copies_are_unchanged() {
         201
     );
     assert_eq!(read_rest(&server, "out/c.txt").await, b"a");
-}
-
-#[tokio::test]
-async fn a_real_trash_folder_is_ordinary_data_for_overwrite() {
-    let server = TestServer::start().await;
-    let real = server.state.config.shared_dir().join(".trash");
-    std::fs::create_dir_all(&real).unwrap();
-    std::fs::write(real.join("keep.txt"), b"real").unwrap();
-    mkdir(&server, "box").await;
-    put_file(&server, "box/dest.txt", b"old").await;
-    // 実際の `.trash` は普通の項目（仮想のゴミ箱ではない）: Overwrite:T は従来どおり置き換える
-    assert_eq!(
-        dav_transfer(&server, "COPY", ".trash/keep.txt", "box/dest.txt", Some("T")).await,
-        204
-    );
-    assert_eq!(read_rest(&server, "box/dest.txt").await, b"real");
 }
 
 /// 現状の記録（承認ではない）: 通常の共有フォルダへの Overwrite:T の移動は、従来どおり宛先を置き換える。

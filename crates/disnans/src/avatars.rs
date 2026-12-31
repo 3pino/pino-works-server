@@ -57,7 +57,7 @@ fn convert(tmp: &Path, dest: &Path) -> AppResult<()> {
     // アニメーションは最初のフレームを使う
     let image = image_proc::decode(tmp, format).map_err(|_| invalid())?;
     let encoded = image_proc::avatar(&image).map_err(|_| invalid())?;
-    // 一時ファイルに書いてから名前を差し替える（バックアップのハードリンクを守るため、実体は書き換えない）
+    // Write a temporary file and rename it, so that a reader never sees a partial image
     let tmp_out = dest.with_file_name(format!(
         "{}{}",
         crate::webdav::names::TMP_PREFIX,

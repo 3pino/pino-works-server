@@ -1,6 +1,6 @@
 //! PDF のサムネイル（1 ページ目の WebP）の結合テスト。
 //!
-//! 添付はアップロードのときと、起動のあとに作る。共有フォルダのファイルは、`?thumb=1` で頼まれたときに作る。
+//! 添付はアップロードのときに作る。共有フォルダのファイルは、`?thumb=1` で頼まれたときに作る。
 //! `pdftoppm`（poppler-utils）が無い環境では、作る試験は飛ばす。
 
 mod common;
@@ -8,7 +8,6 @@ mod common;
 use std::process::{Command, Stdio};
 
 use common::TestServer;
-use disnans_server::files;
 use disnans_shared::Attachment;
 use image::ImageFormat;
 use serde_json::json;
@@ -139,39 +138,6 @@ async fn whether_it_is_a_pdf_is_decided_by_content() {
     .await;
     assert!(real.has_thumb);
     assert_eq!(thumb_of(&server, &real.id).await.status(), 200);
-}
-
-#[tokio::test]
-async fn old_pdf_attachments_get_thumbnails_after_start() {
-    if !poppler_installed() {
-        eprintln!("pdftoppm が無いので、この試験は飛ばします");
-        return;
-    }
-    let server = TestServer::start().await;
-    let att = upload(&server, "old.pdf", "application/pdf", pdf(100, 200)).await;
-    assert!(att.has_thumb);
-    // このサムネイルを作る前のアップロードに戻す
-    std::fs::remove_file(files::thumb_path(&server.state.config, &att.id)).unwrap();
-    sqlx::query("UPDATE files SET has_thumb = 0 WHERE id = ?")
-        .bind(&att.id)
-        .execute(&server.state.pool)
-        .await
-        .unwrap();
-    assert_eq!(thumb_of(&server, &att.id).await.status(), 404);
-
-    let made = files::backfill_pdf_thumbs(&server.state).await.unwrap();
-    assert_eq!(made, 1);
-    let res = thumb_of(&server, &att.id).await;
-    assert_eq!(res.status(), 200);
-    assert_eq!(size_of(&res.bytes().await.unwrap()), (240, 480));
-    let has_thumb: bool = sqlx::query_scalar("SELECT has_thumb FROM files WHERE id = ?")
-        .bind(&att.id)
-        .fetch_one(&server.state.pool)
-        .await
-        .unwrap();
-    assert!(has_thumb);
-    // 2 回目は、作るものが無い
-    assert_eq!(files::backfill_pdf_thumbs(&server.state).await.unwrap(), 0);
 }
 
 fn shared(server: &TestServer, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {

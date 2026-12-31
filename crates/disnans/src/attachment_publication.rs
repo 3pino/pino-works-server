@@ -10,9 +10,9 @@ use disnans_shared::ServerEvent;
 use sqlx::SqliteConnection;
 
 use crate::attachment_names::{key, name_key, portable, portable_numbered};
-use crate::attachment_stage::{publish, regular, same_file, sync_dir};
 use crate::error::{AppError, AppResult};
 use crate::files;
+use crate::safe_fs::{publish, regular, same_file, sync_dir};
 use crate::state::AppState;
 
 pub(crate) async fn queue_message(
@@ -20,9 +20,6 @@ pub(crate) async fn queue_message(
     conn: &mut SqliteConnection,
     message: &str,
 ) -> AppResult<Vec<String>> {
-    if !state.config.external_share() {
-        return Ok(Vec::new());
-    }
     let candidates: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM files WHERE message_id = ? AND deleted_at IS NULL AND path IS NULL ORDER BY id",
     )
@@ -115,11 +112,8 @@ pub(crate) async fn try_publish(state: &AppState, ids: &[String]) {
     }
 }
 
-/// Replay committed jobs. Do not run periodically against the read-only rehearsal.
+/// Replay committed jobs.
 pub async fn recover(state: &AppState) -> AppResult<()> {
-    if !state.config.external_share() {
-        return Err(crate::shared_storage::unavailable());
-    }
     let _guard = state.write_lock().await;
     let ids: Vec<String> =
         sqlx::query_scalar("SELECT file_id FROM attachment_publication ORDER BY file_id")
@@ -138,9 +132,6 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
 }
 
 async fn finish(state: &AppState, id: &str) -> AppResult<()> {
-    if !state.config.external_share() {
-        return Err(crate::shared_storage::unavailable());
-    }
     let io_guard = state.publication_io().await;
     #[derive(sqlx::FromRow)]
     struct Job {
@@ -174,11 +165,7 @@ async fn finish(state: &AppState, id: &str) -> AppResult<()> {
     }
     let size = u64::try_from(job.size).map_err(AppError::internal)?;
     crate::shared_storage::require_ready(&state.config).await?;
-    let storage = state
-        .config
-        .shared_storage
-        .clone()
-        .ok_or_else(crate::shared_storage::unavailable)?;
+    let storage = state.config.storage();
     let source = files::file_path(&state.config, id);
     let dest_name = name.clone();
     let _io_guard = tokio::task::spawn_blocking(move || {
@@ -269,7 +256,6 @@ pub(crate) mod tests {
         fs::create_dir(share.join("public")).unwrap();
         fs::create_dir(share.join(crate::trash::NAMESPACE)).unwrap();
         fs::write(share.join(crate::shared_storage::MARKER), "disk-test\n").unwrap();
-        fs::write(data_dir.join(crate::attachment_stage::MANIFEST), "[]").unwrap();
         let config = crate::config::Config {
             data_dir,
             dev: true,
@@ -279,7 +265,6 @@ pub(crate) mod tests {
                 Some("disk-test".into()),
             )
             .unwrap(),
-            shared_mode: crate::config::SharedMode::WriteRehearsal,
             smb_group: None,
         };
         let (_, state) = crate::build(config, None).await.unwrap();
@@ -353,7 +338,7 @@ pub(crate) mod tests {
         let err = crate::offline_backup::create_generation(
             &state.config.data_dir,
             &generation,
-            state.config.shared_storage.clone(),
+            state.config.storage(),
         )
         .await
         .unwrap_err();

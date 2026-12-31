@@ -35,7 +35,7 @@ async fn get(server: &TestServer, path: &str) -> (u16, String) {
 }
 
 fn on_disk(server: &TestServer, rel: &str) -> std::path::PathBuf {
-    server.dir.path().join("shared").join(rel)
+    server.state.config.shared_dir().join(rel)
 }
 
 #[tokio::test]
@@ -52,7 +52,7 @@ async fn put_creates_and_overwrites_a_file() {
     assert_eq!(send(&server, "PUT", "/dav/d/notes.txt", "two").await, 204);
     assert_eq!(get(&server, "/dav/d/notes.txt").await, (200, "two".into()));
     // 一時ファイルは残らない
-    let names: Vec<String> = std::fs::read_dir(server.dir.path().join("shared").join("d"))
+    let names: Vec<String> = std::fs::read_dir(on_disk(&server, "d"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -64,7 +64,7 @@ async fn overwrite_replaces_the_name_and_keeps_the_old_content_for_hardlinks() {
     let server = TestServer::start().await;
     make_d(&server);
     send(&server, "PUT", "/dav/d/a.txt", "v1").await;
-    // 今の実体をハードリンクで残す（バックアップと同じ仕組み）
+    // 今の実体をハードリンクで残し、上書きが新しい実体への差し替えであることを確かめる
     let keep = server.dir.path().join("kept.txt");
     std::fs::hard_link(on_disk(&server, "d/a.txt"), &keep).unwrap();
     assert_eq!(send(&server, "PUT", "/dav/d/a.txt", "v2").await, 204);
@@ -190,7 +190,7 @@ async fn the_attachments_folder_is_reserved_but_its_files_can_change() {
 async fn dangerous_names_are_refused_and_nothing_escapes_the_shared_folder() {
     let server = TestServer::start().await;
     make_d(&server);
-    let outside = server.dir.path().join("escaped.txt");
+    let outside = server.state.config.share_root().join("escaped.txt");
     for path in [
         "/dav/%2E%2E/escaped.txt",
         "/dav/..%2Fescaped.txt",
@@ -244,7 +244,7 @@ async fn symbolic_links_are_never_followed_or_listed() {
     assert!(!listing.contains("link"), "{listing}");
 }
 
-/// 直下のファイルは PUT で作れない（fs_rules.rs）。この試験の本体は `d/` の中で行う。
+/// この試験の本体は `d/` の中で行う。
 fn make_d(server: &TestServer) {
-    std::fs::create_dir_all(server.dir.path().join("shared").join("d")).unwrap();
+    std::fs::create_dir_all(on_disk(server, "d")).unwrap();
 }

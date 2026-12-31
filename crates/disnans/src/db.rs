@@ -8,77 +8,16 @@ use disnans_shared::Timestamp;
 use sqlx::SqlitePool;
 use ulid::{Generator, Ulid};
 
-/// DB を開き（なければ作り）、マイグレーションを適用する。
-/// （開き方は server-kit のもの。他のアプリと同じ）
+/// DB を開き（なければ作り）、マイグレーションを適用する。commit はディスクまで届く（共有のファイルと食い違わない）。
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    open(path, true).await
-}
-
-/// For a library on the share: durable commits, and none of the original layout's metadata
-/// backfills (they would change attachments that already have a place on disk).
-pub(crate) async fn connect_mapped(path: &Path) -> Result<SqlitePool, sqlx::Error> {
-    open(path, false).await
-}
-
-async fn open(path: &Path, backfill: bool) -> Result<SqlitePool, sqlx::Error> {
-    let pool = if backfill {
-        server_kit::db::open(path).await?
-    } else {
-        server_kit::db::open_durable(path).await?
-    };
+    let pool = server_kit::db::open_durable(path).await?;
 
     let migrator = sqlx::migrate!("./migrations");
     // 移行で消えるものがあるかもしれないので、適用の前に DB をまるごと残す（data/backup/）
-    // 同じ起動の中で一度残したら、その後の移行の前には残さない（残した時点は、この起動の変更より前）
-    let mut backed_up = false;
     if has_pending_migrations(&pool, &migrator).await? {
         backup_before_migrate(&pool, path).await?;
-        backed_up = true;
     }
     migrator.run(&pool).await?;
-    if !backfill {
-        return Ok(pool);
-    }
-    let mapped: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM files WHERE path IS NOT NULL)
-                 OR EXISTS(SELECT 1 FROM attachment_publication)
-                 OR EXISTS(SELECT 1 FROM shared_layout)",
-    )
-    .fetch_one(&pool)
-    .await?;
-    if mapped {
-        return Err(sqlx::Error::Protocol(
-            "This database uses mapped attachments; do not start it in legacy mode".into(),
-        ));
-    }
-    // 既存の添付に別名を割り当てる（冪等。割り当てる行が無ければ何もしない）
-    let assigned = crate::attachment_names::backfill(&pool).await?;
-    if assigned > 0 {
-        tracing::info!("添付の別名を {assigned} 件割り当てました");
-    }
-    // 投稿済みの添付を本文の埋め込みにし、初回投稿の時刻を入れる（冪等。変更が無ければ何もしない）
-    let links_plan = crate::links::plan_backfill(&pool).await?;
-    if !links_plan.is_empty() {
-        if !backed_up {
-            backup_before_migrate(&pool, path).await?;
-            backed_up = true;
-        }
-        crate::links::apply_backfill(&pool, &links_plan).await?;
-        tracing::info!(
-            "本文の添付の埋め込みを {} 件足し、初回投稿の時刻を {} 件入れました",
-            links_plan.bodies.len(),
-            links_plan.first_posted
-        );
-    }
-    // 禁止の文字を含む既存の別名を直す（一度だけ。直す前に DB を残す）
-    let plan = crate::attachment_names::plan_cleanup(&pool).await?;
-    if !plan.is_empty() {
-        if !backed_up {
-            backup_before_migrate(&pool, path).await?;
-        }
-        let n = crate::attachment_names::apply_cleanup(&pool, &plan).await?;
-        tracing::info!("添付の別名を {n} 件直しました（禁止の文字を外す）");
-    }
     Ok(pool)
 }
 

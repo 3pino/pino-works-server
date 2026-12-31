@@ -87,7 +87,7 @@ async fn sync_is_served_only_when_asked_for() {
     assert_eq!(status, 404);
     assert!(!dir.path().join("pinohub/sync.db").exists());
 
-    // without the external share it does not start
+    // without a configured share it does not start
     let other = tempfile::tempdir().unwrap();
     let data = other.path().to_string_lossy().into_owned();
     let config = Config::from_vars(|name| match name {
@@ -99,7 +99,7 @@ async fn sync_is_served_only_when_asked_for() {
     .unwrap();
     let failed = build(&config).await.err().expect("no share");
     assert!(
-        failed.to_string().contains("DISNANS_SHARED_MODE"),
+        failed.to_string().contains("DISNANS_SHARED_DIR"),
         "{failed}"
     );
 }

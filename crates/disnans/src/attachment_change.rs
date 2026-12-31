@@ -11,11 +11,11 @@ use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 
 use crate::attachment_names::{name_key, portable};
-use crate::attachment_stage::{regular, sync_dir};
 use crate::attachments::{exists, path_of};
 use crate::error::{AppError, AppResult};
 use crate::files::Stored;
 use crate::noreplace::rename_no_replace;
+use crate::safe_fs::{regular, sync_dir};
 use crate::shared_storage::{SharedStorage, require_ready, unavailable};
 use crate::state::AppState;
 use crate::store::files::{self as store, Content};
@@ -94,7 +94,7 @@ pub(crate) async fn edit(
     }
     let from = from.to_owned();
     let to = to.to_owned();
-    let storage = storage(state)?;
+    let storage = state.config.storage();
     let io_guard = state.publication_io().await;
     let (edit, io_guard) = tokio::task::spawn_blocking(move || {
         prepare(&storage, from, to, size, input).map(|edit| (edit, io_guard))
@@ -127,14 +127,6 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-fn storage(state: &AppState) -> AppResult<SharedStorage> {
-    if state.config.external_share() {
-        state.config.shared_storage.clone().ok_or_else(unavailable)
-    } else {
-        Err(unavailable())
-    }
-}
-
 async fn finish(
     state: &AppState,
     id: &str,
@@ -142,7 +134,7 @@ async fn finish(
     io_guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> AppResult<()> {
     require_ready(&state.config).await?;
-    let storage = storage(state)?;
+    let storage = state.config.storage();
     if ulid::Ulid::from_string(&edit.work).is_err()
         || portable(&edit.from) != edit.from
         || portable(&edit.to) != edit.to

@@ -8,10 +8,10 @@ use sqlx::SqliteConnection;
 
 use crate::attachment_change::digest;
 use crate::attachment_names::portable;
-use crate::attachment_stage::sync_dir;
 use crate::attachments::path_of;
 use crate::error::{AppError, AppResult};
 use crate::files;
+use crate::safe_fs::sync_dir;
 use crate::state::AppState;
 
 /// A body that may exist on the share, read before its row is deleted.
@@ -27,9 +27,6 @@ pub(crate) async fn locate(
     conn: &mut SqliteConnection,
     id: &str,
 ) -> AppResult<Option<Body>> {
-    if !state.config.external_share() {
-        return Ok(None);
-    }
     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT f.path, j.name FROM files f
          LEFT JOIN attachment_publication j ON j.file_id = f.id WHERE f.id = ?",
@@ -75,9 +72,6 @@ pub(crate) async fn record(conn: &mut SqliteConnection, body: &Body) -> sqlx::Re
 
 /// Delete the recorded bodies. The caller holds the write lock, or no route is open yet.
 pub(crate) async fn recover(state: &AppState) -> AppResult<()> {
-    if !state.config.external_share() {
-        return Ok(());
-    }
     let entries: Vec<(String, Vec<u8>)> =
         sqlx::query_as("SELECT name, digest FROM attachment_removal ORDER BY name")
             .fetch_all(&state.pool)
@@ -86,11 +80,7 @@ pub(crate) async fn recover(state: &AppState) -> AppResult<()> {
         return Ok(());
     }
     crate::shared_storage::require_ready(&state.config).await?;
-    let storage = state
-        .config
-        .shared_storage
-        .clone()
-        .ok_or_else(crate::shared_storage::unavailable)?;
+    let storage = state.config.storage();
     for (name, expected) in entries {
         if portable(&name) != name {
             return Err(AppError::internal("Invalid attachment removal entry"));
@@ -278,10 +268,14 @@ mod tests {
         assert_eq!(journaled(&state).await, 0);
         assert_eq!(send("PUT", None, "LIbrary").await.unwrap().status(), 201);
 
-        // The staged manifest is now stale. The bound database starts again in write mode only.
+        // The bound database does not start without its shared folder.
         let config = state.config.clone();
         state.pool.close().await;
-        assert!(crate::db::connect(&config.db_path()).await.is_err());
+        let unconfigured = crate::config::Config {
+            shared_storage: None,
+            ..config.clone()
+        };
+        assert!(crate::build(unconfigured, None).await.is_err());
         let (_, again) = crate::build(config, None).await.unwrap();
         assert_eq!(journaled(&again).await, 0);
         assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"LIbrary");

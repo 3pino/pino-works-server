@@ -104,16 +104,6 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     };
     tx.commit().await?;
     crate::attachment_publication::try_publish(state, &jobs).await;
-    // 外部共有では公開が完了した時点で通知する。
-    if !state.config.external_share() {
-        for file_id in &attachment_ids {
-            if let Some(file) = file_store::get(&state.pool, file_id).await? {
-                state.hub.broadcast(&ServerEvent::FilesChanged {
-                    path: crate::attachments::path_of(&file.file_name),
-                });
-            }
-        }
-    }
 
     let sender = actor.conn.map(|conn| (conn, req.client_id));
     let message = broadcast_created(state, &row.id, sender).await?;
@@ -255,11 +245,7 @@ pub async fn edit_message(
     // 本文から外れた添付は、メッセージから外れる（ファイルは `attachments/` に残す）
     let mut kept = Vec::new();
     let mut gone = Vec::new();
-    let mut names = if state.config.external_share() {
-        Vec::new()
-    } else {
-        names_of(&mut tx, &added).await?
-    };
+    let mut names = Vec::new();
     for id in &removed {
         match file_store::unlink(&mut tx, id, &row.id, true).await? {
             file_store::Unlinked::Kept => kept.push(id.clone()),

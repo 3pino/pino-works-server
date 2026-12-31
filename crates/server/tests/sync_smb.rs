@@ -16,7 +16,6 @@ use pinohub_sync_protocol::api::{
     ChangesQuery, CommitRequest, CreateFolder, NewContent, Op, OpResult,
 };
 use pinohub_sync_protocol::{Entry, FolderSettings, hash};
-use sqlx::{Connection, SqliteConnection};
 
 const SHARE_ID: &str = "sync-smb-test";
 
@@ -85,7 +84,6 @@ impl Server {
             command
                 .env("DISNANS_SHARED_DIR", share)
                 .env("DISNANS_SHARED_ID", SHARE_ID)
-                .env("DISNANS_SHARED_MODE", "external")
                 .env("DISNANS_SMB_GROUP", output("id", &["-gn"]))
                 .env("PINOHUB_SYNC", "1");
         }
@@ -134,21 +132,8 @@ fn make_share(dir: &Path) -> PathBuf {
     output("setfacl", &["-m", &access, public]);
     output("setfacl", &["-d", "-m", &default, public]);
 
-    // the external share is used by a server which has run without it
+    // the share is added to a server which has run without one, and bound at that start
     drop(Server::start(dir, None));
-    let db = dir.join("data/disnans/disnans.db");
-    tokio::runtime::Runtime::new()
-        .expect("runtime")
-        .block_on(async {
-            let url = format!("sqlite:{}", db.display());
-            let mut conn = SqliteConnection::connect(&url).await.expect("disnans.db");
-            sqlx::query("INSERT INTO shared_layout (slot, shared_id) VALUES (1, ?)")
-                .bind(SHARE_ID)
-                .execute(&mut conn)
-                .await
-                .expect("the share");
-            conn.close().await.expect("close");
-        });
     share
 }
 

@@ -132,7 +132,7 @@ pub(crate) async fn get(
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
     if query.thumb.is_some() {
-        let preview = if state.config.external_share() && found.file_id.is_some() {
+        let preview = if found.file_id.is_some() {
             Preview::Attachment
         } else {
             Preview::Pdf
@@ -176,7 +176,7 @@ pub(crate) async fn put(
 ) -> AppResult<Json<SharedEntry>> {
     let fs = SharedFs::new(&state, &user.id);
     let segs = segments(&path);
-    refuse_root(&state, &segs, false)?;
+    refuse_reserved(&segs)?;
     let options = OpenOptions {
         write: true,
         create: true,
@@ -226,7 +226,7 @@ pub(crate) async fn ops(
     let to = match op {
         SharedOp::Mkdir { path } => {
             let segs = segments(&path);
-            refuse_root(&state, &segs, true)?;
+            refuse_reserved(&segs)?;
             fs.make_dir(&segs).await.map_err(map_err)?;
             segs
         }
@@ -259,17 +259,7 @@ pub(crate) async fn ops(
     Ok(Json(entry(&rel(&to), &found)))
 }
 
-/// ルート直下に新しく作るものを、理由つきで断る（WebDAV は理由を返せないので、REST だけがこれを使う）。
-fn refuse_root(state: &SharedState, segs: &[String], is_dir: bool) -> AppResult<()> {
-    let exists = std::fs::symlink_metadata(state.config.shared_dir().join(segs.join("/"))).is_ok();
-    let files_allowed = state.config.external_share();
-    match crate::webdav::names::root_creation_refusal(segs, is_dir, exists, files_allowed) {
-        Some(reason) => Err(AppError::forbidden(reason)),
-        None => Ok(()),
-    }
-}
-
-/// 移動・コピーの先が予約名なら、理由つきで断る。
+/// 作る・動かす先がルート直下の予約名なら、理由つきで断る（WebDAV は理由を返せないので、REST だけがこれを使う）。
 fn refuse_reserved(to: &[String]) -> AppResult<()> {
     match to {
         [name] if crate::webdav::names::reserved_root(name) => {
@@ -303,12 +293,9 @@ async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> 
         // ルート: 実際のフォルダ（attachments は除く）＋ 仮想の attachments（1 フォルダ・DB の添付）
         None => {
             let shared_dir = state.config.shared_dir();
-            let skip: &[&str] = if state.config.external_share() {
-                &[ATTACHMENTS_DIR, crate::trash::NAMESPACE]
-            } else {
-                &[ATTACHMENTS_DIR]
-            };
-            let real = tokio::task::spawn_blocking(move || usage(&shared_dir, skip))
+            let real = tokio::task::spawn_blocking(move || {
+                usage(&shared_dir, &[ATTACHMENTS_DIR, crate::trash::NAMESPACE])
+            })
                 .await
                 .map_err(AppError::internal)?
                 .map_err(|_| map_err(FsError::GeneralFailure))?;
@@ -338,11 +325,8 @@ async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> 
                 dirs: 0,
             }))
         }
-        // 仮想のゴミ箱（使えるとき）: 完了した中身だけを、一つずつ一度だけ数える
-        Some(first)
-            if first.eq_ignore_ascii_case(crate::trash::NAMESPACE)
-                && crate::trash::namespace_active(state).await =>
-        {
+        // 仮想のゴミ箱: 完了した中身だけを、一つずつ一度だけ数える
+        Some(first) if first.eq_ignore_ascii_case(crate::trash::NAMESPACE) => {
             Ok(to_size(crate::trash::size_of(state, &segs[1..]).await?))
         }
         Some(_) => {

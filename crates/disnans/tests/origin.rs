@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use disnans_server::config::{Config, SharedMode};
+use disnans_server::config::Config;
 use disnans_server::state::SharedState;
 use reqwest::{Method, Response};
 use server_kit::Profile;
@@ -32,7 +32,6 @@ async fn start(dev: bool) -> (String, SharedState, tempfile::TempDir) {
         dev,
         image_max_edge: disnans_server::image_proc::DEFAULT_MAX_EDGE,
         shared_storage: None,
-        shared_mode: SharedMode::Legacy,
         smb_group: None,
     };
     let (router, state) = disnans_server::build(config, (!dev).then(test_identify))
@@ -336,7 +335,6 @@ async fn rejection_runs_before_auth() {
         dev: false,
         image_max_edge: disnans_server::image_proc::DEFAULT_MAX_EDGE,
         shared_storage: None,
-        shared_mode: SharedMode::Legacy,
         smb_group: None,
     };
     let (router, _state) = disnans_server::build(config, Some(identify)).await.unwrap();
@@ -390,7 +388,6 @@ async fn log_mode_allows_foreign_origin_and_mirrors_cors() {
         dev: false,
         image_max_edge: disnans_server::image_proc::DEFAULT_MAX_EDGE,
         shared_storage: None,
-        shared_mode: SharedMode::Legacy,
         smb_group: None,
     };
     let (_, state) = disnans_server::build(config, Some(test_identify()))

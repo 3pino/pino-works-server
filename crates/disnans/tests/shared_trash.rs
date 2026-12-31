@@ -20,11 +20,6 @@ fn req(server: &TestServer, user: &str, m: reqwest::Method, path: &str) -> reqwe
 }
 
 async fn put_file(server: &TestServer, path: &str, data: &[u8]) {
-    // 直下のファイルは PUT で作れないので、準備として直接置く（fs_rules.rs で PUT の拒否を固定）
-    if !path.contains('/') {
-        common::seed_root_file(server, path, data);
-        return;
-    }
     let res = req(
         server,
         ALICE,
@@ -349,7 +344,7 @@ async fn attachment_trash_keeps_the_id_and_the_message_link() {
     let got = server.messages("").await;
     let att = got.iter().find(|m| m.id == msg.id).unwrap().attachments[0].clone();
     assert!(att.deleted);
-    assert!(!server.state.config.files_dir().join(&a.id).exists());
+    assert!(!server.state.config.attachments_dir().join("pic.txt").exists());
 
     // 戻すと、同じ ID で見える
     let res = trash_op(
@@ -525,7 +520,9 @@ async fn backup_includes_the_trash_items() {
         .state
         .config
         .backup_dir()
-        .join(format!("trash-{set}"));
+        .join("generations")
+        .join(set)
+        .join("share/.trash");
     let found: Vec<_> = walk(&copied);
     assert!(found.iter().any(|p| p.ends_with("item")), "{found:?}");
 }
@@ -564,7 +561,7 @@ async fn interrupted_attachment_trash_is_completed_on_restart() {
     let dir = server.state.config.trash_dir().join(id);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::rename(
-        server.state.config.files_dir().join(&a.id),
+        server.state.config.attachments_dir().join("cut.txt"),
         dir.join("blob"),
     )
     .unwrap();
@@ -821,7 +818,7 @@ async fn attachment_with_both_blob_copies_is_kept_as_broken() {
         silent: false,
     })
     .await;
-    // 本体が files と trash の両方にある（途中の状態として、あり得ない組み合わせ）
+    // 本体が添付の場所と trash の両方にある（途中の状態として、あり得ない組み合わせ）
     let id = "01TESTATTACHDUPLICATE0000";
     let dir = server.state.config.trash_dir().join(id);
     std::fs::create_dir_all(&dir).unwrap();
@@ -855,49 +852,7 @@ async fn attachment_with_both_blob_copies_is_kept_as_broken() {
     assert_eq!(state, "broken");
     // 本体は両方とも残っている（どちらも消していない）
     assert!(dir.join("blob").exists());
-    assert!(server.state.config.files_dir().join(&a.id).exists());
-}
-
-#[tokio::test]
-async fn attachment_that_had_a_thumb_is_not_made_ready_without_it() {
-    let server = TestServer::start().await;
-    let a = upload(&server, ALICE, "thumb.txt", b"t").await;
-    let id = "01TESTATTACHTHUMBMISSING0";
-    let dir = server.state.config.trash_dir().join(id);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::rename(
-        server.state.config.files_dir().join(&a.id),
-        dir.join("blob"),
-    )
-    .unwrap();
-    let mut row = sqlx::query_as::<_, disnans_server::store::files::FileRow>(
-        "SELECT id, uploader_id, message_id, file_name, mime, size, width, height, has_thumb, library, deleted_at, first_posted_at, created_at FROM files WHERE id = ?",
-    )
-    .bind(&a.id)
-    .fetch_one(&server.state.pool)
-    .await
-    .unwrap();
-    // 元は画像で、サムネイルがあった（ところが thumb はどこにも無い）
-    row.has_thumb = true;
-    sqlx::query(
-        "INSERT INTO shared_trash (id, kind, state, original_path, size, deleted_at, file_id, payload)
-         VALUES (?, 'attachment', 'pending', 'attachments/thumb.txt', 1, 1, ?, ?)",
-    )
-    .bind(id)
-    .bind(&a.id)
-    .bind(serde_json::to_string(&row).unwrap())
-    .execute(&server.state.pool)
-    .await
-    .unwrap();
-    let server = restart(&server).await;
-    let state: String = sqlx::query_scalar("SELECT state FROM shared_trash WHERE id = ?")
-        .bind(id)
-        .fetch_one(&server.state.pool)
-        .await
-        .unwrap();
-    // 準備完了（ready）にせず、消さずに止める
-    assert_eq!(state, "broken");
-    assert!(dir.join("blob").exists());
+    assert!(server.state.config.attachments_dir().join("dup.txt").exists());
 }
 
 #[tokio::test]
