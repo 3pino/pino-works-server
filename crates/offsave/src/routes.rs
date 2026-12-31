@@ -41,7 +41,6 @@ pub fn router() -> Router<SharedState> {
         .route("/users/{id}/pages", get(user_pages))
         .route("/users/{id}/rules", post(create_rule))
         .route("/users/{id}/overrides", post(create_override))
-        .route("/users/{id}/pause-apps", put(set_pause_apps))
         .route("/pause-apps", get(list_pause_apps).post(change_pause_apps))
         .route("/hidden", get(list_hidden).post(change_hidden))
         .route("/shared-settings", get(shared_settings))
@@ -743,36 +742,6 @@ async fn create_override(
         date: body.date,
         rule_id: body.rule_id,
     }))
-}
-
-#[derive(Deserialize)]
-struct PauseAppsInput {
-    keys: Vec<String>,
-}
-
-/// 前の版のアプリ向け: 一覧をまるごと送ってくる。いまの全員の一覧との差を、足し・外しとして扱う。
-async fn set_pause_apps(
-    State(state): State<SharedState>,
-    CurrentUser(me): CurrentUser<UserRow>,
-    Path(owner_id): Path<String>,
-    Json(body): Json<PauseAppsInput>,
-) -> AppResult<Json<Vec<String>>> {
-    require_access(&state, &me, &owner_id, false).await?;
-    let before = pause_apps::list(&state.pool).await?;
-    let add: Vec<String> = body
-        .keys
-        .iter()
-        .filter(|k| !before.contains(k))
-        .cloned()
-        .collect();
-    let remove: Vec<String> = before
-        .iter()
-        .filter(|k| !body.keys.contains(k))
-        .cloned()
-        .collect();
-    change_pause_apps_by(&state, &me, add, remove)
-        .await
-        .map(Json)
 }
 
 /// 監視を一時停止するアプリ（Accessibility を拒むアプリ。決済アプリなど）。これが前面にある間だけ、デバイスは監視を一時停止する。

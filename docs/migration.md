@@ -1,32 +1,16 @@
-# 旧サーバー（disnans-server・offsave-server）からの移行
+# 旧アドレス（disnans-server・offsave-server の形）
 
-最終更新: v0.3.21
+最終更新: v0.3.22
 
-## 1. 本番の入れ替え（サーバー）
+## 1. 待ち受け
 
-`scripts/deploy.sh --migrate` を 1 回のみ実行する（初めてのリリースのあと）。
-
-1. `disnans.service` と `offsave.service` を止めて、無効にする（以後は自動更新もしない）
-2. `~/disnans/data` と `~/offsave/data` を、`~/pino-works-server/data/disnans`・`data/offsave` に写す（ハードリンクを保つ。元はそのまま残す）
-3. `pino-works-server.service` を入れて起動する
-
-待ち受けは次の通り。旧アドレスも同じ中身を返すので、前の接続先を保存したアプリもそのまま動く。
+旧アドレスも統合のアドレスと同じ中身を返すので、前の接続先を保存したアプリもそのまま動く。
 
 | アドレス | 中身 |
 | --- | --- |
 | `<IP>:8100`・`127.0.0.1:8100` | 統合（`/disnans/…`・`/offsave/…`・`/pinohub/…`・`/api/health`） |
 | `<IP>:8080`・`127.0.0.1:8080` | 旧 disnans-server と同じ（Tailscale Serve の `/dav` も、前の設定のまま動く） |
 | `<IP>:8090` | 旧 offsave-server と同じ |
-
-2 回目からは `scripts/deploy.sh`（`--migrate` なし）。普段は自動更新に任せる。
-
-### 元に戻す
-
-```sh
-ssh cucum-ubu24 'systemctl --user disable --now pino-works-server.service && systemctl --user enable --now disnans.service offsave.service'
-```
-
-移行のあとに書かれたデータは、古いデータの場所には無い。必要なら、止めた状態で `~/pino-works-server/data/disnans` を `~/disnans/data` へ（Offsave も同じく）写してから起動する。接続先が統合の URL に移ったアプリは旧サーバーにつながらないので、設定で前の URL に戻す。
 
 ## 2. アプリの接続先（クライアント）
 

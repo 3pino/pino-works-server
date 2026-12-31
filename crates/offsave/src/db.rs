@@ -12,11 +12,6 @@ use ulid::{Generator, Ulid};
 pub async fn connect(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     let pool = server_kit::db::open(path).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
-    // 1 つのアプリ・サイトを複数のルールに入れられなくしたので、古いデータの重なりを直す
-    let fixed = crate::store::rules::dedupe_targets(&pool).await?;
-    if fixed > 0 {
-        tracing::warn!(rules = fixed, "ルールの対象の重複を修正しました");
-    }
     Ok(pool)
 }
 

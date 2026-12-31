@@ -94,7 +94,7 @@
 
 アプリごとの設定（`DISNANS_IMAGE_MAX_EDGE`・`OFFSAVE_DEFAULT_TZ` など）は、各アプリの README。
 
-古い待ち受け（`PINO_LEGACY_*`）は、アプリが新しい URL に移るまでの間のもの。移行は [docs/migration.md](docs/migration.md)。
+古い待ち受け（`PINO_LEGACY_*`）は、アプリが新しい URL に移るまでの間のもの。閉じる手順は [docs/migration.md](docs/migration.md)。
 
 ## 自動更新
 
