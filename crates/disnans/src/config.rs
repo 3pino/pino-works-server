@@ -84,7 +84,7 @@ impl Config {
                     .parse::<u32>()
                     .ok()
                     .filter(|n| *n >= 1)
-                    .ok_or_else(|| format!("DISNANS_IMAGE_MAX_EDGE が不正です（{v}）"))?,
+                    .ok_or_else(|| format!("invalid DISNANS_IMAGE_MAX_EDGE ({v})"))?,
                 None => crate::image_proc::DEFAULT_MAX_EDGE,
             },
         })
