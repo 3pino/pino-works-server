@@ -1,6 +1,6 @@
 # offsave-server
 
-最終更新: v0.3.21
+最終更新: v0.3.22
 
 Offsave のサーバー。方針（ルール）の配布、利用の集計、友達への通知を行う。制限の強制は、デバイスの中で行う。アプリの説明は [Offsave](https://github.com/3pino/offsave)。
 
@@ -34,7 +34,7 @@ Offsave のサーバー。方針（ルール）の配布、利用の集計、友
 | 監視を一時停止するアプリ（`android:…` のみ、20 件まで） | `GET /api/pause-apps` | `POST /api/pause-apps` `{"add":[…],"remove":[…]}` | 全員に通知（`rule_changed`）し、全員のデバイスに方針を送り直す |
 | 非表示のアプリ（「今日の利用」で初めは隠す） | `GET /api/hidden` | `POST /api/hidden` `{"add":[…],"remove":[…]}` | 通知しない（表示のみの設定） |
 
-どちらも、各ユーザーの状態（`UserStatus` の `pause_apps`・`hidden`）とデバイスの方針（`Policy.pause_apps`）にも入る。前の版のアプリの `PUT /api/users/{id}/pause-apps`（一覧をまるごと送る）は、いまの一覧との差を足し・外しとして受け付ける。
+どちらも、各ユーザーの状態（`UserStatus` の `pause_apps`・`hidden`）とデバイスの方針（`Policy.pause_apps`）にも入る。
 
 ### 他のアプリから読む（Widfull など）
 

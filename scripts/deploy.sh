@@ -3,16 +3,13 @@
 #
 #   scripts/deploy.sh                 # deploy the latest release and restart
 #   scripts/deploy.sh v0.1.0          # deploy a given tag
-#   scripts/deploy.sh --migrate       # first time only: take over disnans.service and offsave.service
 #   scripts/deploy.sh --check-disnans-smb  # stage and validate the Disnans Samba files without applying them
 #
 # The server is not built here: the host downloads the release asset built by
 # .github/workflows/release.yml (ubuntu-22.04).
 #
-# --migrate stops and disables the old disnans/offsave services and copies their data into
-# ~/pino-works-server/data/{disnans,offsave}. The old directories are left as they were (rollback).
 # The legacy listeners keep the old addresses working (disnans :8080 and 127.0.0.1:8080 for
-# Tailscale Serve's /dav, offsave :8090), so the current apps keep working.
+# Tailscale Serve's /dav, offsave :8090). docs/migration.md says how to close them.
 set -euo pipefail
 
 HOST="${PINO_HOST:-cucum-ubu24}"
@@ -20,20 +17,15 @@ REMOTE_DIR="${PINO_REMOTE_DIR:-pino-works-server}" # relative to the remote home
 PORT="${PINO_PORT:-8100}"
 REPO="${PINO_REPO:-3pino/pino-works-server}"
 ASSET=pino-works-server_linux-x64
-# The old services (taken over by --migrate)
-OLD_DISNANS_DIR=disnans
-OLD_OFFSAVE_DIR=offsave
 LEGACY_DISNANS_PORT=8080
 LEGACY_OFFSAVE_PORT=8090
 
-MIGRATE=0
 CHECK_SAMBA=0
 TAG=""
 for arg in "$@"; do
   case "$arg" in
-    --migrate) MIGRATE=1 ;;
     --check-disnans-smb) CHECK_SAMBA=1 ;;
-    -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     v*) TAG="$arg" ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
@@ -42,7 +34,7 @@ done
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
 if [[ $CHECK_SAMBA == 1 ]]; then
-  if [[ $MIGRATE != 0 || -n $TAG ]]; then
+  if [[ -n $TAG ]]; then
     echo '--check-disnans-smb cannot be combined with a deployment' >&2
     exit 2
   fi
@@ -70,17 +62,11 @@ REMOTE_IP="$(ssh "$HOST" 'tailscale ip -4 | head -1')"
 [[ -n $REMOTE_IP ]] || { echo "cannot find the Tailscale IP of $HOST" >&2; exit 1; }
 echo "host: $HOST ($REMOTE_IP:$PORT)"
 
-if [[ $MIGRATE == 0 ]] && ! ssh "$HOST" "test -d ~/$REMOTE_DIR/data/disnans"; then
-  echo "no data on $HOST yet; the first deploy needs --migrate" >&2
-  exit 1
-fi
-
 step "downloading, installing and restarting"
-ssh "$HOST" bash -s -- "$REMOTE_DIR" "$REMOTE_IP" "$PORT" "$URL" "$ASSET" "$MIGRATE" \
-  "$OLD_DISNANS_DIR" "$OLD_OFFSAVE_DIR" "$LEGACY_DISNANS_PORT" "$LEGACY_OFFSAVE_PORT" <<'REMOTE'
+ssh "$HOST" bash -s -- "$REMOTE_DIR" "$REMOTE_IP" "$PORT" "$URL" "$ASSET" \
+  "$LEGACY_DISNANS_PORT" "$LEGACY_OFFSAVE_PORT" <<'REMOTE'
 set -euo pipefail
-dir="$HOME/$1"; ip="$2"; port="$3"; url="$4"; asset="$5"; migrate="$6"
-old_disnans="$HOME/$7"; old_offsave="$HOME/$8"; legacy_disnans="$9"; legacy_offsave="${10}"
+dir="$HOME/$1"; ip="$2"; port="$3"; url="$4"; asset="$5"; legacy_disnans="$6"; legacy_offsave="$7"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -91,21 +77,6 @@ chmod +x "$tmp/$asset"
 "$tmp/$asset" --version
 
 mkdir -p "$dir/bin" "$dir/data"
-
-if [ "$migrate" = 1 ]; then
-  if [ -e "$dir/data/disnans" ] || [ -e "$dir/data/offsave" ]; then
-    echo "$dir/data already has app data; not overwriting (remove it to migrate again)" >&2
-    exit 1
-  fi
-  echo "stopping the old services"
-  systemctl --user stop pino-works-server.service 2>/dev/null || true
-  systemctl --user disable --now disnans.service offsave.service 2>/dev/null || true
-  # The stopped servers have closed their DBs; copy everything, keeping hard links (backups)
-  echo "copying $old_disnans/data -> $dir/data/disnans"
-  cp -a "$old_disnans/data" "$dir/data/disnans"
-  echo "copying $old_offsave/data -> $dir/data/offsave"
-  cp -a "$old_offsave/data" "$dir/data/offsave"
-fi
 
 unit="$HOME/.config/systemd/user/pino-works-server.service"
 mkdir -p "$(dirname "$unit")"

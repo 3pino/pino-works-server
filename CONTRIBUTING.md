@@ -1,6 +1,6 @@
 # 開発
 
-最終更新: v0.3.21
+最終更新: v0.3.22
 
 ## 構成
 
@@ -116,4 +116,4 @@ git tag -a v0.1.1 -m "..." && git push origin v0.1.1                  # ここ�
 
 `release.yml` が、版の照合と下書き（3pino/works の `release-create`）、ubuntu-22.04 でのビルド（3pino Works の例外。本番のホストより古い glibc で作る）、`pino-works-server_linux-x64` と `.sha256` の添付、公開を行う。公開すると、本番は 10 分以内に自動で入れ替わる。
 
-本番への初めての配置と、旧サーバーからの移行は [docs/migration.md](docs/migration.md)。
+旧アドレス（8080・8090）を閉じる手順は [docs/migration.md](docs/migration.md)。

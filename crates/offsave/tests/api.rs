@@ -743,13 +743,6 @@ async fn anyone_changes_the_shared_apps_that_pause_protection_and_pausing_is_not
     assert_eq!(alice.post("/pause-apps", json!({ "remove": ["android:jp.ne.paypay.android.app"] })).await.0, 200);
     phone.heartbeat_until(protected(), |p| p.pause_apps.is_empty()).await;
     assert_eq!(count(carol.get("/events").await.1), 2);
-
-    // 前の版のアプリは、一覧をまるごと送ってくる。差を足し・外しとして扱う
-    let path = format!("/users/{a_id}/pause-apps");
-    assert_eq!(carol.put(&path, json!({ "keys": ["android:a"] })).await.0, 403);
-    assert_eq!(bob.put(&path, json!({ "keys": ["android:a", "android:b"] })).await.0, 200);
-    assert_eq!(bob.put(&path, json!({ "keys": ["android:b"] })).await.0, 200);
-    assert_eq!(carol.get("/pause-apps").await.1, json!(["android:b"]));
 }
 
 #[tokio::test]
@@ -924,40 +917,6 @@ async fn a_target_belongs_to_only_one_rule_and_the_name_is_optional() {
     let policy = phone.heartbeat(protected()).await;
     let names: Vec<_> = policy.rules.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["YouTube", "Twitch"]);
-}
-
-#[tokio::test]
-async fn old_overlapping_rules_are_repaired_when_the_server_starts() {
-    use offsave_core::model::{Limit, Rule, Target};
-    let s = DevServer::start().await;
-    let alice = Client::new(&s, "alice@t");
-    let a_id = alice.id().await;
-    let rule = |name: &str, keys: &[&str]| Rule {
-        id: String::new(),
-        name: name.into(),
-        targets: keys
-            .iter()
-            .map(|k| Target { label: (*k).into(), keys: vec![(*k).into()] })
-            .collect(),
-        limits: vec![Limit::DailyTotal { days: 127, seconds: 600 }],
-        enabled: true,
-    };
-    // 旧データ（重なりを拒む前に作られたもの）を、API を通さずに用意する
-    let pool = &s.state.pool;
-    let a = offsave_server::store::rules::insert(pool, &a_id, &a_id, &rule("A", &["android:x", "domain:y.com"])).await.unwrap();
-    let b = offsave_server::store::rules::insert(pool, &a_id, &a_id, &rule("B", &["android:x", "domain:www.y.com", "android:z"])).await.unwrap();
-    let c = offsave_server::store::rules::insert(pool, &a_id, &a_id, &rule("C", &["android:x"])).await.unwrap();
-
-    assert_eq!(offsave_server::store::rules::dedupe_targets(pool).await.unwrap(), 2);
-    let keys = |r: &offsave_server::store::rules::StoredRule| -> Vec<String> {
-        r.rule.targets.iter().flat_map(|t| t.keys.clone()).collect()
-    };
-    // 先に作った A はそのまま。B は重なるものを外して残りを持ち、空になった C は消える
-    assert_eq!(keys(&offsave_server::store::rules::get(pool, &a).await.unwrap().unwrap()), vec!["android:x", "domain:y.com"]);
-    assert_eq!(keys(&offsave_server::store::rules::get(pool, &b).await.unwrap().unwrap()), vec!["android:z"]);
-    assert!(offsave_server::store::rules::get(pool, &c).await.unwrap().is_none());
-    // もう直すものはない
-    assert_eq!(offsave_server::store::rules::dedupe_targets(pool).await.unwrap(), 0);
 }
 
 #[tokio::test]
