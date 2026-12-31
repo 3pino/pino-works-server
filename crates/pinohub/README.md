@@ -1,6 +1,6 @@
 # pinohub-server
 
-最終更新: v0.3.21
+最終更新: v0.3.22
 
 [Pinohub](https://github.com/3pino/pinohub) のサーバー側。4 つの役目を持つ。
 
@@ -122,7 +122,7 @@
 ## やり取り（WebSocket）
 
 ```text
-デバイス -> {"type":"hello","device":"<ID>","name":"Pixel 9a","platform":"android"}
+デバイス -> {"type":"hello","device":"<ID>","name":"Pixel 9a","platform":"android","os":"Android 16","apps":{"pinohub":"0.3.24"}}
 サーバー -> {"type":"ready","login":"alice@github","name":"alice","up":true}
 サーバー -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}
 デバイス -> {"type":"ack","seq":12}
@@ -130,6 +130,7 @@
 ```
 
 - デバイスの ID は、デバイスの Pinohub が作る乱数（16〜64 文字の `A-Za-z0-9_-`）。他の利用者の ID は使えない
+- `os` は OS の名前と版、`apps` はインストールされている 3pino Works のアプリと版。デバイスごとに最後の値を保存し、`pino-works-server devices` で表示する。版が変わったデバイスは接続し直して送る。どちらも省略できる（古い Pinohub は送らないので、前の値を削除する）
 - メッセージは、期限まで DB に置く（送る側が決める。最長 30 日）。つなぎ直したデバイスには、最後に `ack` した番号より後を、古い順に送る
 - 新しいデバイスには、それより前のメッセージを送らない
 - Pinohub が入ったデバイスが 1 台も無い利用者へのメッセージは、置かない（`Pinohub::send` が `None` を返す。アプリは自分の配達を使う）

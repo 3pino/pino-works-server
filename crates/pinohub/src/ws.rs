@@ -1,7 +1,8 @@
 //! The device's WebSocket (`/api/ws`).
 //!
 //! ```text
-//! device -> {"type":"hello","device":"<id>","name":"Pixel 9a","platform":"android"}
+//! device -> {"type":"hello","device":"<id>","name":"Pixel 9a","platform":"android",
+//!            "os":"Android 16","apps":{"pinohub":"0.3.24"}}          (crate::versions)
 //! server -> {"type":"ready","login":"alice@github","name":"alice"}
 //! server -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}   (kept ones first)
 //! device -> {"type":"ack","seq":12}                                                  (up to and with 12)
@@ -14,6 +15,7 @@
 //! The device id is made by pinohub on the device (random, 16 to 64 of `A-Za-z0-9_-`). The
 //! server pings every minute and closes a connection that sent nothing for three.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use axum::extract::State;
@@ -25,7 +27,7 @@ use tokio::sync::mpsc;
 
 use crate::push::{self, Delivered, DeviceError};
 use crate::up::{MAX_APP_LEN, UpRequest};
-use crate::{Profile, SharedState};
+use crate::{Profile, SharedState, versions};
 use server_kit::auth::CurrentUser;
 
 const PING_INTERVAL: Duration = Duration::from_secs(60);
@@ -41,6 +43,12 @@ pub enum ClientMsg {
         name: String,
         #[serde(default)]
         platform: String,
+        /// The OS with its version, and the installed 3pino Works apps with theirs. An older
+        /// pinohub sends neither.
+        #[serde(default)]
+        os: String,
+        #[serde(default)]
+        apps: BTreeMap<String, String>,
     },
     Ack {
         seq: i64,
@@ -132,6 +140,8 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
         device,
         name,
         platform,
+        os,
+        apps,
     })) = hello
     else {
         let _ = sink
@@ -168,6 +178,10 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                 return;
             }
         };
+
+    if let Err(e) = versions::record(&state.pool, &device, &os, &apps).await {
+        tracing::warn!("pinohub: cannot record the device's versions: {e}");
+    }
 
     // Register before reading the kept messages, so nothing sent in between is lost; what comes
     // through both ways is sent once (by number)
@@ -220,6 +234,10 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                             Err(e) => tracing::debug!("pinohub: unreadable message: {e}"),
                         },
                         WsMessage::Close(_) => break,
+                        // So that the last seen time of a connected device is a recent one
+                        WsMessage::Pong(_) => {
+                            let _ = push::touch_device(&state.pool, &device).await;
+                        }
                         _ => {}
                     }
                 }

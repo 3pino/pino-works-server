@@ -9,6 +9,7 @@
 //! - **share index**, **indexes**: the names of places, for the apps' Jump search. Of the share they
 //!   are read here (`/api/share-index`); of other places a user's devices keep what they read
 //!   (`/api/indexes`).
+//! - **versions**: what each device has installed, for the server's owner ([`versions`]).
 //!
 //! Users are known by their Tailscale login name, like in the other apps. The host decides who
 //! sent a request ([`Identify`]); in dev mode `X-Dev-User` / `?dev_user=` does.
@@ -24,6 +25,7 @@ pub mod push;
 pub mod reports;
 pub mod share_index;
 pub mod up;
+pub mod versions;
 pub mod ws;
 
 #[cfg(feature = "test-support")]

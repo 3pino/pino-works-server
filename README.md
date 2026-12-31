@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.21
+最終更新: v0.3.22
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -67,6 +67,14 @@
 - `PINO_DEV=1` は本番で絶対に付けない（誰でも任意のユーザーになれる）。
 - バックアップは `PINO_DATA_DIR` を丸ごと取ればよい（SQLite は WAL モード。止めてから取るのが確実）。Disnans と Offsave は、自分のバックアップも持つ。
 - `PINO_DATA_DIR` を共有の中に置く場所は、`<共有>/.pino-data` のみ。所有者のみ読める権限にする。
+
+## デバイスの版の確認
+
+サーバーの PC で実行すると、デバイスごとの持ち主、OS とアプリの版、最後に接続した日時を表示します。版は、各デバイスの Pinohub が送ったものです。`--json` で JSON を出力します。
+
+```sh
+./pino-works-server devices
+```
 
 ## 環境変数
 

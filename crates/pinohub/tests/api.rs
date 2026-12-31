@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use pinohub_server::testing::DevServer;
+use pinohub_server::versions;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -517,4 +518,50 @@ async fn up_goes_to_the_apps_handler_and_the_reply_to_that_device_only() {
         .await
         .unwrap();
     assert_eq!(next(&mut phone).await["data"]["echo"], 8);
+}
+
+#[tokio::test]
+async fn a_hello_records_what_the_device_has_installed() {
+    let s = DevServer::start().await;
+    let db = s.dir.path().join("pinohub.db");
+    let (mut phone, _) = tokio_tungstenite::connect_async(s.ws_url(ALICE))
+        .await
+        .unwrap();
+    let hello = json!({
+        "type": "hello", "device": PHONE, "name": "Pixel 9a", "platform": "android",
+        "os": "Android 16", "apps": { "disnans": "0.2.107", "pinohub": "0.3.24" },
+    });
+    phone
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut phone).await["type"], "ready");
+    // An older pinohub says neither
+    let _laptop = connect(&s, ALICE, LAPTOP).await;
+
+    let devices = versions::list(&db).await.unwrap();
+    let of = |devices: &[versions::Device], name: &str| {
+        devices.iter().position(|d| d.device == name).unwrap()
+    };
+    let new = &devices[of(&devices, "Pixel 9a")];
+    assert_eq!((new.user.as_str(), new.os.as_str()), (ALICE, "Android 16"));
+    assert_eq!(new.apps.as_ref().unwrap()["disnans"], "0.2.107");
+    assert_eq!(new.last_seen.len(), "2026-01-01 00:00".len());
+    let old = &devices[of(&devices, "test")];
+    assert_eq!(old.os, "android");
+    assert!(old.apps.is_none());
+
+    let table = versions::table(&devices);
+    let header: Vec<&str> = table.lines().next().unwrap().split_whitespace().collect();
+    assert_eq!(
+        header,
+        ["USER", "DEVICE", "OS", "PINOHUB", "DISNANS", "LAST", "SEEN"]
+    );
+    assert!(table.contains("0.2.107") && table.contains("?: not reported"));
+
+    // Put back to an older pinohub: what the newer one said no longer holds
+    drop(phone);
+    let _phone = connect(&s, ALICE, PHONE).await;
+    let devices = versions::list(&db).await.unwrap();
+    assert!(devices.iter().all(|d| d.apps.is_none()));
 }
