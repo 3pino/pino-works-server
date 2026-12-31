@@ -44,7 +44,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npx --yes -p github:3pino/works#v0.29.6 check-docs
-      - run: npx --yes -p github:3pino/works#v0.29.6 check-typos
-      - run: npx --yes -p github:3pino/works#v0.29.6 check-pins
-      - run: npx --yes -p github:3pino/works#v0.29.6 release-version check
+      - run: npx --yes -p github:3pino/works#v0.29.7 check-docs
+      - run: npx --yes -p github:3pino/works#v0.29.7 check-typos
+      - run: npx --yes -p github:3pino/works#v0.29.7 check-pins
+      - run: npx --yes -p github:3pino/works#v0.29.7 release-version check

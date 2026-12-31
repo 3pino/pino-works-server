@@ -503,7 +503,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.107#018f7e9a64f46f7143383c244bfd5e5e4e3da670"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.108#2d02c4e62b575c3e791651ad655a986e4219dc5d"
 dependencies = [
  "semver",
  "serde",
