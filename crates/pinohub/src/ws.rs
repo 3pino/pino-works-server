@@ -107,8 +107,10 @@ pub async fn handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     // What a message takes in memory is many times its size. The largest a device sends is an `up`,
-    // which pinohub keeps to 256 KiB.
+    // which pinohub keeps to 256K characters (768 KiB of Japanese). A frame is limited as well: it
+    // is read whole before the size of its message is looked at.
     ws.max_message_size(1 << 20)
+        .max_frame_size(1 << 20)
         .on_upgrade(move |socket| run(state, user, socket))
 }
 
