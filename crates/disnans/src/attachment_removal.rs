@@ -16,8 +16,8 @@ use crate::state::AppState;
 
 /// A body that may exist on the share, read before its row is deleted.
 pub(crate) struct Body {
-    name: String,
-    digest: [u8; 32],
+    pub(crate) name: String,
+    pub(crate) digest: [u8; 32],
 }
 
 /// `None` when nothing of this attachment can be on the share. A pending publication counts: the

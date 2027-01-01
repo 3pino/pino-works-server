@@ -43,6 +43,10 @@ use crate::webdav::tree::{self, ATTACHMENTS_DIR, Entry, Item};
 pub struct SharedFs {
     state: SharedState,
     user_id: String,
+    /// WebDAV の MOVE・COPY のときに入る。値は、宛先を置き換えてよいか（`Overwrite` ヘッダー）。dav-server は
+    /// どちらも、先に宛先を消してから移動・コピーする。そのあとで失敗すると宛先が失われるので、この間の
+    /// 削除は何もせず、移動・コピーのほうで宛先を 1 回で置き換える。
+    pub(super) transfer: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +255,7 @@ impl SharedFs {
         SharedFs {
             state: state.clone(),
             user_id: user_id.to_owned(),
+            transfer: None,
         }
     }
 
@@ -1112,6 +1117,9 @@ impl DavFileSystem for SharedFs {
 
     fn remove_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
+            if self.transfer.is_some() {
+                return Ok(());
+            }
             let segs = segments(path).ok_or(FsError::Forbidden)?;
             // WebDAV の DELETE は、中身を先に一つずつ消してから呼ぶ（ここでは空のフォルダだけ）
             self.remove(&segs, false).await
@@ -1120,6 +1128,9 @@ impl DavFileSystem for SharedFs {
 
     fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()> {
         Box::pin(async move {
+            if self.transfer.is_some() {
+                return Ok(());
+            }
             let segs = segments(path).ok_or(FsError::Forbidden)?;
             if let Area::Shared(s) = area(&segs) {
                 let p = self.real_path(&s, true)?;
@@ -1138,8 +1149,7 @@ impl DavFileSystem for SharedFs {
         Box::pin(async move {
             let from = segments(from).ok_or(FsError::Forbidden)?;
             let to = segments(to).ok_or(FsError::Forbidden)?;
-            // 上書きの可否は dav-server が Overwrite ヘッダーで決めて、先に宛先を消す
-            SharedFs::rename(self, &from, &to, true).await
+            SharedFs::rename(self, &from, &to, self.transfer.unwrap_or(true)).await
         })
     }
 
@@ -1147,7 +1157,7 @@ impl DavFileSystem for SharedFs {
         Box::pin(async move {
             let from = segments(from).ok_or(FsError::NotFound)?;
             let to = segments(to).ok_or(FsError::Forbidden)?;
-            SharedFs::copy(self, &from, &to, true).await
+            SharedFs::copy(self, &from, &to, self.transfer.unwrap_or(true)).await
         })
     }
 }

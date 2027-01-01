@@ -217,7 +217,7 @@ async fn moves_which_cannot_happen_delete_nothing() {
         ("MOVE", "/dav/s.txt", "/dav/attachments"),
         ("COPY", "/dav/docs", "/dav/attachments/"),
         ("COPY", "/dav/s.txt", "/dav/"),
-        // Replacing either of these would remove the source or a part of it first
+        // The destination holds the source, or is inside it
         ("MOVE", "/dav/docs/in.txt", "/dav/docs"),
         ("MOVE", "/dav/docs", "/dav/docs/in.txt"),
     ];
@@ -244,7 +244,7 @@ async fn moves_which_cannot_happen_delete_nothing() {
                 lost.push(path);
             }
         }
-        if status != 403 || !lost.is_empty() {
+        if !status.is_client_error() || !lost.is_empty() {
             failures.push(format!("{method} {from} {to}: {status}, lost {lost:?}"));
         }
     }

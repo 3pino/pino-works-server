@@ -1,6 +1,7 @@
 //! Edit an external attachment without changing its ID. A committed intent is replayable
 //! across the filesystem/SQLite boundary. Only the verified old body of a same-name PUT
-//! can be overwritten. A MOVE never overwrites an unrelated file.
+//! can be overwritten. A MOVE never overwrites an unrelated file: the attachment which it
+//! replaces is part of the same intent, and its body is kept until the database has changed.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -27,6 +28,16 @@ struct Edit {
     to: String,
     old: [u8; 32],
     replacement: Option<Replacement>,
+    /// The attachment which held `to`. An intent written without this replaces nothing.
+    #[serde(default)]
+    replaced: Option<Replaced>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Replaced {
+    id: String,
+    /// Name and digest of its body on the share, if it has one there
+    body: Option<(String, [u8; 32])>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -48,11 +59,13 @@ pub(crate) async fn ensure_idle(conn: &mut SqliteConnection) -> AppResult<()> {
     if pending { Err(unavailable()) } else { Ok(()) }
 }
 
+/// `replacing` is the other attachment which holds `name`, and is removed by this edit.
 pub(crate) async fn edit(
     state: &AppState,
     id: &str,
     name: Option<&str>,
     input: Option<(PathBuf, Stored)>,
+    replacing: Option<&str>,
 ) -> AppResult<()> {
     require_ready(&state.config).await?;
     let mut conn = state.pool.acquire().await?;
@@ -77,11 +90,13 @@ pub(crate) async fn edit(
     if from == to && input.is_none() {
         return Ok(());
     }
-    let others: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT file_name, path FROM files WHERE deleted_at IS NULL AND id <> ?")
-            .bind(id)
-            .fetch_all(&mut *conn)
-            .await?;
+    let others: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT file_name, path FROM files WHERE deleted_at IS NULL AND id <> ? AND id IS NOT ?",
+    )
+    .bind(id)
+    .bind(replacing)
+    .fetch_all(&mut *conn)
+    .await?;
     let key = name_key(to);
     if others.iter().any(|(alias, path)| {
         name_key(alias) == key
@@ -94,10 +109,19 @@ pub(crate) async fn edit(
     }
     let from = from.to_owned();
     let to = to.to_owned();
+    let replaced = match replacing {
+        Some(other) => Some(Replaced {
+            id: other.to_owned(),
+            body: crate::attachment_removal::locate(state, &mut conn, other)
+                .await?
+                .map(|body| (body.name, body.digest)),
+        }),
+        None => None,
+    };
     let storage = state.config.storage();
     let io_guard = state.publication_io().await;
     let (edit, io_guard) = tokio::task::spawn_blocking(move || {
-        prepare(&storage, from, to, size, input).map(|edit| (edit, io_guard))
+        prepare(&storage, from, to, size, input, replaced).map(|edit| (edit, io_guard))
     })
     .await
     .map_err(AppError::internal)??;
@@ -167,6 +191,10 @@ async fn finish(
         }
     }
     let mut tx = state.pool.begin().await?;
+    // First, as its name has to be free for this attachment
+    if let Some(replaced) = &edit.replaced {
+        crate::attachments::remove_row(&mut tx, &replaced.id).await?;
+    }
     if let Some(new) = &edit.replacement {
         store::set_content(
             &mut tx,
@@ -195,6 +223,9 @@ async fn finish(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    if let Some(replaced) = edit.replaced {
+        crate::files::remove_stored(&state.config, &[replaced.id]).await;
+    }
     let work = edit.work;
     let cleanup = tokio::task::spawn_blocking(move || -> AppResult<()> {
         let (root, _) = storage.pin_attachments()?;
@@ -224,9 +255,27 @@ fn prepare(
     to: String,
     size: i64,
     input: Option<(PathBuf, Stored)>,
+    mut replaced: Option<Replaced>,
 ) -> AppResult<Edit> {
     let (root, bodies) = storage.pin_attachments()?;
-    let entries = names(bodies.path(), &from, &to).map_err(edit_error)?;
+    // Only a file which still is the body of the replaced attachment gets out of the way
+    if let Some(replaced) = &mut replaced
+        && let Some((name, expected)) = &replaced.body
+    {
+        let ours = match digest(&bodies.path().join(name), None) {
+            Ok(found) => &found == expected,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+            Err(err) => return Err(AppError::internal(err)),
+        };
+        if !ours {
+            replaced.body = None;
+        }
+    }
+    let leaving = replaced
+        .as_ref()
+        .and_then(|replaced| replaced.body.as_ref())
+        .map(|(name, _)| name.as_str());
+    let entries = names(bodies.path(), &from, &to, leaving).map_err(edit_error)?;
     if !entries.from {
         return Err(unavailable());
     }
@@ -267,6 +316,7 @@ fn prepare(
         to,
         old,
         replacement,
+        replaced,
     })
 }
 
@@ -286,7 +336,18 @@ fn edit_error(err: io::Error) -> AppError {
 }
 
 fn apply_at(bodies: &Path, work: &Path, edit: &Edit) -> io::Result<()> {
-    let listed = names(bodies, &edit.from, &edit.to)?;
+    if let Some((name, expected)) = edit.replaced.as_ref().and_then(|r| r.body.as_ref()) {
+        let kept = work.join("replaced");
+        // This moves before anything else, so the source is untouched while it is still to do
+        if !has_file(&kept)? {
+            let current = bodies.join(name);
+            check(&current, expected)?;
+            rename_no_replace(&current, &kept)?;
+            sync_dir(work)?;
+            sync_dir(bodies)?;
+        }
+    }
+    let listed = names(bodies, &edit.from, &edit.to, None)?;
     let from = bodies.join(&edit.from);
     let to = bodies.join(&edit.to);
     let next = work.join("next");
@@ -352,11 +413,15 @@ struct Names {
 }
 
 /// Inspect exact spelling, even on Windows. Reject a third name with the same portable key.
-fn names(dir: &Path, from: &str, to: &str) -> io::Result<Names> {
+/// `leaving` is not looked at: it moves away before the edit.
+fn names(dir: &Path, from: &str, to: &str, leaving: Option<&str>) -> io::Result<Names> {
     let mut names = Names::default();
     let key = name_key(to);
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
+        if leaving.is_some_and(|leaving| name == leaving) {
+            continue;
+        }
         if name == from {
             names.from = true;
         } else if name == to {
@@ -445,7 +510,7 @@ mod tests {
         assert_eq!(fs::read(&from).unwrap(), b"abc");
 
         let storage = state.config.shared_storage.as_ref().unwrap();
-        let edit = prepare(storage, "One.txt".into(), "one.txt".into(), 3, None).unwrap();
+        let edit = prepare(storage, "One.txt".into(), "one.txt".into(), 3, None, None).unwrap();
         record(&state, &row.id, &edit).await;
         // Stop while the case-only rename is between its two no-replace moves.
         let work = scratch(&share, &edit.work);
@@ -491,6 +556,7 @@ mod tests {
             "次.txt".into(),
             11,
             Some((upload, content)),
+            None,
         )
         .unwrap();
         record(&state, &row.id, &edit).await;
@@ -511,6 +577,73 @@ mod tests {
             bodies.join("次.txt")
         );
         state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_replacing_rename_replays_after_a_stop() {
+        // Stopped after the replaced body made way, or after both bodies moved
+        for moved in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let (state, share) = test_storage(temp.path()).await;
+            let (person, _) = users::get_or_create(&state.pool, "edit@test", "Edit", None)
+                .await
+                .unwrap();
+            let mut ids = Vec::new();
+            for (name, body) in [("One.txt", "abc"), ("Two.txt", "other")] {
+                let upload = state.config.tmp_dir().join("input");
+                fs::write(&upload, body).unwrap();
+                let row = create(
+                    &state,
+                    &person.id,
+                    upload,
+                    name,
+                    "text/plain".into(),
+                    Naming::Exact,
+                    true,
+                )
+                .await
+                .unwrap();
+                ids.push(row.id);
+            }
+            let (one, two) = (&ids[0], &ids[1]);
+            let bodies = share.join("disnans-attachments");
+            let storage = state.config.shared_storage.as_ref().unwrap();
+            let replaced = Replaced {
+                id: two.clone(),
+                body: Some((
+                    "Two.txt".into(),
+                    digest(&bodies.join("Two.txt"), None).unwrap(),
+                )),
+            };
+            let edit = prepare(
+                storage,
+                "One.txt".into(),
+                "Two.txt".into(),
+                3,
+                None,
+                Some(replaced),
+            )
+            .unwrap();
+            record(&state, one, &edit).await;
+            let work = scratch(&share, &edit.work);
+            if moved {
+                apply(storage, &edit).unwrap();
+            } else {
+                rename_no_replace(&bodies.join("Two.txt"), &work.join("replaced")).unwrap();
+            }
+            // Both contents are still on the share
+            assert_eq!(fs::read(work.join("replaced")).unwrap(), b"other");
+            recover(&state).await.unwrap();
+            assert!(!work.exists());
+            assert!(!bodies.join("One.txt").exists());
+            assert_eq!(fs::read(bodies.join("Two.txt")).unwrap(), b"abc");
+            assert!(store::get(&state.pool, two).await.unwrap().is_none());
+            assert_eq!(
+                crate::files::read_path(&state, one).await.unwrap(),
+                bodies.join("Two.txt")
+            );
+            state.pool.close().await;
+        }
     }
 
     async fn record(state: &AppState, id: &str, edit: &Edit) {

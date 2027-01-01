@@ -31,9 +31,11 @@ const METHODS: &[&str] = &[
 /// URL の先頭（`/dav`）。dav-server に渡す前に取り除く。
 const PREFIX: &str = "/dav";
 
-/// dav-server のハンドラーを作る。利用者（`user_id`）ごとに作る。ロックの表は `locks` で共有する。
-fn handler(state: &SharedState, user_id: &str, locks: MemLs) -> DavHandler {
-    let fs = fs::SharedFs::new(state, user_id);
+/// dav-server のハンドラーを作る。利用者（`user_id`）ごと・要求ごとに作る。ロックの表は `locks` で共有する。
+/// `transfer` は [`fs::SharedFs::transfer`]。
+fn handler(state: &SharedState, user_id: &str, locks: MemLs, transfer: Option<bool>) -> DavHandler {
+    let mut fs = fs::SharedFs::new(state, user_id);
+    fs.transfer = transfer;
     DavHandler::builder()
         .filesystem(Box::new(fs))
         .locksystem(Box::new(locks))
@@ -58,6 +60,16 @@ fn deletes_a_reserved_folder(req: &Request) -> bool {
     match segs.as_slice() {
         ["dav"] => true,
         ["dav", name] => *name == tree::ATTACHMENTS_DIR,
+        _ => false,
+    }
+}
+
+/// MOVE・COPY の宛先にできない、直下の 2 つのフォルダ（共有フォルダそのものと `attachments`）。`rel` は
+/// `/dav` の後ろ。直下そのものは、dav-server が親を調べるときに panic する。
+fn is_reserved_destination(rel: &[String]) -> bool {
+    match rel {
+        [] => true,
+        [name] => name == tree::ATTACHMENTS_DIR,
         _ => false,
     }
 }
@@ -150,7 +162,7 @@ pub fn router(state: SharedState) -> Router<SharedState> {
     let locks = *MemLs::new();
     let state_for_auth = state.clone();
     let serve = move |CurrentUser(user): CurrentUser<User>, mut req: Request| {
-        let dav = handler(&state, &user.id, locks.clone());
+        let locks = locks.clone();
         let state = state.clone();
         async move {
             if let Err(err) = crate::shared_storage::require_ready(&state.config).await {
@@ -178,15 +190,17 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                         TrashRequest::Normal => {}
                     },
                     "MOVE" | "COPY" => {
-                        // dav-server は Overwrite: T のとき、宛先を先に消してから動かす（中身ごと）。
-                        // ゴミ箱の中が元でも先でも、その先消しを許さない: Overwrite を F にして、
-                        // 同名があれば 412 で止める（宛先の中身は消えない）
                         let dest = req
                             .headers()
                             .get("destination")
                             .and_then(|v| v.to_str().ok())
                             .map(|v| canonical_segments(destination_path(v)))
                             .unwrap_or_default();
+                        if mount_relative(&dest).is_some_and(is_reserved_destination) {
+                            return forbidden_response();
+                        }
+                        // ゴミ箱の中が元でも先でも、今あるものは置き換えない: Overwrite を F にして、
+                        // 同名があれば 412 で止める
                         if [mount_relative(&segs), mount_relative(&dest)]
                             .into_iter()
                             .flatten()
@@ -199,6 +213,9 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                     _ => {}
                 }
             }
+            let transfer = matches!(req.method().as_str(), "MOVE" | "COPY")
+                .then(|| req.headers().get("overwrite").is_none_or(|v| v != "F"));
+            let dav = handler(&state, &user.id, locks, transfer);
             let res: Response<dav_server::body::Body> = dav.handle(req).await;
             res.map(axum::body::Body::new)
         }

@@ -706,7 +706,7 @@ async fn the_namespace_survives_a_restart_without_changes() {
     let _ = SharedEntry::clone; // 型の確認
 }
 
-// dav-server は Overwrite:T の宛先を先に消すので、ゴミ箱から・ゴミ箱へ向く要求では止める。
+// ゴミ箱から・ゴミ箱へ向く要求は、Overwrite:T でも、今あるものを置き換えない。
 
 /// `MOVE` / `COPY`（宛先と Overwrite を指定できる）。結果は状態の数字。
 async fn dav_transfer(
@@ -926,9 +926,8 @@ async fn normal_shared_moves_and_copies_are_unchanged() {
     assert_eq!(read_rest(&server, "out/c.txt").await, b"a");
 }
 
-/// 現状の記録（承認ではない）: 通常の共有フォルダへの Overwrite:T の移動は、dav-server が宛先を先に消すので、宛先が置き換わる。
 #[tokio::test]
-async fn recorded_current_behaviour_shared_overwrite_t_replaces_the_destination() {
+async fn shared_overwrite_t_replaces_the_destination() {
     let server = TestServer::start().await;
     mkdir(&server, "box").await;
     put_file(&server, "box/s.txt", b"new").await;
