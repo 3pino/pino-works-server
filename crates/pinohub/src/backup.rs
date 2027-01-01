@@ -1,6 +1,5 @@
-//! DB backups (`<data_dir>/backup/pinohub-<ms>.db`). The host takes one right before the
-//! automatic update swaps the binary. Only the newest [`KEEP_BACKUPS`] are kept. The files of
-//! the clips and the reports are not copied.
+//! DB backups (`<data_dir>/backup/pinohub-<ms>.db`). Only the newest [`KEEP_BACKUPS`] are kept.
+//! The files of the clips and the reports are not copied.
 
 use std::path::PathBuf;
 

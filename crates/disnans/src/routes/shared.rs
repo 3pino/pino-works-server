@@ -27,7 +27,6 @@ use crate::webdav::tree::ATTACHMENTS_DIR;
 use disnans_shared::User;
 use server_kit::auth::CurrentUser;
 
-/// 区切りの列（空の要素は捨てる）。
 fn segments(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|s| !s.is_empty())
@@ -53,7 +52,6 @@ pub(super) fn entry(path: &str, l: &Listed) -> SharedEntry {
     }
 }
 
-/// 親のパスと名前から、項目のパス。
 fn child_path(parent: &[String], name: &str) -> String {
     if parent.is_empty() {
         name.to_owned()
@@ -62,7 +60,6 @@ fn child_path(parent: &[String], name: &str) -> String {
     }
 }
 
-/// 共有フォルダの失敗を、利用者に見せる形にする。
 fn map_err(e: FsError) -> AppError {
     match e {
         FsError::NotFound => AppError::not_found("見つかりません"),
@@ -100,7 +97,6 @@ async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<SharedListing> {
     })
 }
 
-/// 共有フォルダの直下の一覧。
 pub(crate) async fn list_root(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -109,14 +105,12 @@ pub(crate) async fn list_root(
     Ok(Json(listing(&fs, &[]).await?))
 }
 
-/// `GET /api/shared/{パス}` のクエリ。
 #[derive(serde::Deserialize)]
 pub(crate) struct GetQuery {
     /// あれば、中身の代わりに、PDF の 1 ページ目のサムネイル（WebP）。PDF でない・作れないなら 404。
     thumb: Option<String>,
 }
 
-/// フォルダなら一覧、ファイルなら中身（`?thumb=1` なら、PDF のサムネイル）。
 pub(crate) async fn get(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -167,7 +161,6 @@ async fn thumbnail(
     Ok(res)
 }
 
-/// 本文を、そのパスのファイルにする（作成・上書き）。一時ファイルに書いてから差し替える。
 pub(crate) async fn put(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -205,7 +198,6 @@ pub(crate) async fn put(
     Ok(Json(entry(&rel(&segs), &found)))
 }
 
-/// 削除。フォルダは中身ごと消す。
 pub(crate) async fn delete(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -216,7 +208,6 @@ pub(crate) async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// フォルダの作成・移動・コピー。結果の項目を返す。
 pub(crate) async fn ops(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -277,7 +268,6 @@ pub(crate) async fn size_root(
     Ok(Json(size_of(&state, &[]).await?))
 }
 
-/// フォルダ・ファイル・添付の大きさ。
 pub(crate) async fn size(
     State(state): State<SharedState>,
     CurrentUser(_user): CurrentUser<User>,
@@ -286,7 +276,6 @@ pub(crate) async fn size(
     Ok(Json(size_of(&state, &segments(&path)).await?))
 }
 
-/// 大きさの集計。ルート・添付・実際のファイルとフォルダを区別する（リンクは辿らない）。
 async fn size_of(state: &SharedState, segs: &[String]) -> AppResult<SharedSize> {
     use crate::webdav::usage::{Usage, usage};
     match segs.first().map(String::as_str) {

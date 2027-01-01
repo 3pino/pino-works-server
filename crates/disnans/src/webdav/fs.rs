@@ -3,7 +3,7 @@
 //! 場所は 2 つに分かれる:
 //! - `attachments/`（ルートの直下の名前が予約）: 添付の一覧（DB）。中身・名前・有無を変えられる
 //!   （[`crate::attachments`] が DB とファイルをそろえる）。直下だけで、中にフォルダは作れない。
-//! - それ以外（`data/shared/` の中）: 実際のファイル。作成・上書き・移動・コピー・削除ができる。
+//! - それ以外（`public/` の中）: 実際のファイル。作成・上書き・移動・コピー・削除ができる。
 //!
 //! 安全のための規則:
 //! - パスは区切りごとに [`valid_name`] を通す（`..`・区切り文字・Windows で使えない名前は拒否）。
@@ -45,7 +45,6 @@ pub struct SharedFs {
     user_id: String,
 }
 
-/// 項目の情報（大きさ・更新時刻・種類）。
 #[derive(Debug, Clone)]
 pub struct Meta {
     pub dir: bool,
@@ -111,7 +110,6 @@ impl DavMetaData for Meta {
     }
 }
 
-/// フォルダの中の 1 つの項目。
 #[derive(Debug, Clone)]
 pub struct Listed {
     pub name: String,
@@ -219,7 +217,6 @@ fn segments(path: &DavPath) -> Option<Vec<String>> {
     )
 }
 
-/// I/O のエラーを dav-server のエラーに変える。
 pub fn io_err(e: &std::io::Error) -> FsError {
     use std::io::ErrorKind;
     match e.kind() {
@@ -232,7 +229,6 @@ pub fn io_err(e: &std::io::Error) -> FsError {
     }
 }
 
-/// アプリのエラーを dav-server のエラーに変える（添付の操作）。
 fn app_err(e: crate::error::AppError) -> FsError {
     match e.status.as_u16() {
         404 => FsError::NotFound,
@@ -242,7 +238,7 @@ fn app_err(e: crate::error::AppError) -> FsError {
     }
 }
 
-/// 拡張子から種類を決める（WebDAV で作ったファイル・送信側が種類を付けなかった添付用。分からなければ octet-stream）。
+/// 拡張子から種類を決める（分からなければ octet-stream）。
 pub fn guess_mime(name: &str) -> String {
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or_default();
     disnans_shared::mime::for_extension(ext)
@@ -357,7 +353,6 @@ impl SharedFs {
         Ok(out)
     }
 
-    /// 添付の 1 つを、一覧（DB）から引く。
     async fn attachment(&self, name: &str) -> FsResult<Option<Item>> {
         Ok(self
             .items()
@@ -748,7 +743,6 @@ impl SharedFs {
                 self.notify(&to);
                 Ok(())
             }
-            // 共有フォルダと添付の間は、コピーしてから消す
             _ => Err(FsError::Forbidden),
         }
     }
@@ -789,8 +783,7 @@ impl SharedFs {
         .await
         .map_err(|_| FsError::GeneralFailure)?
         .map_err(|e| io_err(&e))?;
-        // 名前を付けるまでに同名が現れたら、一時のものを消して 409
-        // 上書きしない移動（同名が今あれば失敗し、一時のものを消す）
+        // 名前を付けるまでに同名が現れたら、上書きせずに失敗し、一時のものを消す（409）
         if let Err(e) = crate::noreplace::rename_no_replace(&tmp, &dst) {
             let _ = remove_tree_blocking(tmp).await;
             return Err(io_err(&e));
@@ -1042,7 +1035,7 @@ impl DavFile for WriteFile {
                         .broadcast(&ServerEvent::FilesChanged { path: path.clone() });
                 }
                 Dest::Attachment { name, mode } => {
-                    // 変換して、中身を差し替える or 新しい添付にする（一時ファイルは消費される）
+                    // 変換して、中身を差し替えるか新しい添付にする（一時ファイルは消費される）
                     let mime = guess_mime(name);
                     let tmp = self.tmp.clone();
                     attachments::put(&self.state, &self.user_id, tmp, name, mime, *mode)

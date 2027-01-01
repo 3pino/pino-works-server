@@ -75,7 +75,6 @@ pub async fn list_visible(pool: &SqlitePool, viewer: &str) -> sqlx::Result<Vec<P
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
-/// 追加する。同じ ID があれば上書きする。
 pub async fn upsert(conn: &mut SqliteConnection, p: &PluginInfo) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "INSERT INTO plugins ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

@@ -24,7 +24,7 @@ const TEMP_PREFIX: &str = ".disnans-tmp-sync-";
 /// for a file.
 const PART_SUFFIX: &str = ".part";
 
-/// The shared storage, as the host gives it.
+/// The shared storage.
 #[derive(Clone)]
 pub struct Share {
     /// The share's directory: the storage marker, `public/` and `.disnans-sync/` are in it.

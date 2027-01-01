@@ -87,7 +87,6 @@ fn exists_at(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-/// 区切りの列（`a/b/c`）。空の要素は捨てる。
 fn segments(path: &str) -> Vec<String> {
     path.split('/')
         .filter(|s| !s.is_empty())
@@ -95,7 +94,7 @@ fn segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-/// ゴミ箱の 1 件のフォルダ（`trash/<ID>/`）。
+/// ゴミ箱の 1 件のフォルダ（`.trash/<ID>/`）。
 fn entry_dir(state: &SharedState, id: &str) -> PathBuf {
     state.config.trash_dir().join(id)
 }
@@ -122,7 +121,6 @@ fn kind_of(row: &Row) -> SharedKind {
     }
 }
 
-/// ゴミ箱の一覧の 1 件。
 fn entry_of(row: &Row) -> SharedTrashEntry {
     SharedTrashEntry {
         id: row.id.clone(),
@@ -130,15 +128,12 @@ fn entry_of(row: &Row) -> SharedTrashEntry {
         kind: kind_of(row),
         size: row.size.max(0) as u64,
         deleted_at: row.deleted_at,
-        // Its path in the virtual `.trash`
         trash_path: Some(format!(
             "{NAMESPACE}/{}",
             alias_of(&row.id, &row.original_path)
         )),
     }
 }
-
-// ---- DB の小さな操作 ----
 
 async fn get_row(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(
@@ -240,8 +235,6 @@ async fn ready_row(state: &SharedState, id: &str) -> AppResult<Row> {
     }
 }
 
-// ---- 共有フォルダの項目をゴミ箱へ ----
-
 /// 共有フォルダの項目（フォルダ・ファイル）をゴミ箱へ入れる。`segs` は共有フォルダの中の区切りの列。
 /// 添付（`attachments/…`）は [`trash_attachment`] を使う（ここでは扱わない）。
 pub async fn trash_shared(
@@ -336,10 +329,8 @@ pub(crate) async fn adopt(
     Ok(())
 }
 
-// ---- 添付をゴミ箱へ ----
-
 /// 添付をゴミ箱へ入れる。`attachments/<名前>` の添付（投稿済み・ライブラリのもの）。
-/// 本体を動かし、files 行は `deleted_at` で隠す（remove_row は呼ばない）。
+/// 本体を動かし、files 行は `deleted_at` で隠す。
 pub async fn trash_attachment(state: &SharedState, file_id: &str) -> AppResult<SharedTrashEntry> {
     let _guard = state.write_lock().await;
     crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
@@ -419,8 +410,6 @@ async fn finish_attachment_trash(
         .await?;
     tx.commit().await
 }
-
-// ---- 復元 ----
 
 /// 元の場所へ戻す。戻した先のパス（共有フォルダの相対パス）を返す。
 /// 同名があれば 409 `exists`（移動が失敗するので、先に見ない。消さずに残す）。
@@ -571,8 +560,6 @@ async fn finish_attachment_restore(
     Ok(())
 }
 
-// ---- 完全に消す ----
-
 /// ゴミ箱の項目を完全に消す（実体と行）。途中で止まったら `purging` のまま残し、起動時に続きを行う。
 /// 通常の一覧が変わらなくても、変更の通知を配信する（他のデバイスのゴミ箱の一覧を読み直すため）。
 pub async fn purge(state: &SharedState, id: &str) -> AppResult<()> {
@@ -644,8 +631,6 @@ fn remove_if_exists(path: &Path) -> AppResult<()> {
         Err(e) => Err(io_app(e)),
     }
 }
-
-// ---- 起動時の回復 ----
 
 /// 起動時の回復（ルートを公開する前に一度だけ呼ぶ）。[`reconcile`] と同じ。
 pub async fn recover(state: &SharedState) -> sqlx::Result<()> {
@@ -823,7 +808,7 @@ async fn recover_attachment(state: &SharedState, row: &Row) -> Result<(), Recove
     Ok(())
 }
 
-// ---- 仮想の `.trash`（共有フォルダのルートから見える、ゴミ箱の中身） ----
+// 仮想の `.trash`（共有フォルダのルートから見える、ゴミ箱の中身）。
 //
 // 名前は `<ULID 26 文字>--<元の名前>`（同じ名前が複数あっても、ID で区別できる。ID は時刻で始まる部分が
 // 同じことが多いので、先頭の数文字は使わない）。名前が 255 バイトを超えるときは、元の名前を切り詰めるが、
@@ -836,7 +821,6 @@ const SEP: &str = "--";
 const MAX_NAME: usize = 255;
 const MAX_EXT: usize = 16;
 
-/// 元の名前（区切りの最後）。
 fn leaf(original_path: &str) -> &str {
     original_path.rsplit('/').next().unwrap_or(original_path)
 }
@@ -865,7 +849,6 @@ fn shorten(name: &str, budget: usize) -> String {
     format!("{}{ext}", &stem[..end])
 }
 
-/// 元のパスの区切りの列（復元の先の確認に使う）。
 pub fn original_segs(row: &Row) -> Vec<String> {
     row.original_path
         .split('/')

@@ -54,7 +54,6 @@ fn convert(tmp: &Path, dest: &Path) -> AppResult<()> {
         Kind::Still(format) | Kind::Animated(format) => format,
         Kind::Other => return Err(invalid()),
     };
-    // アニメーションは最初のフレームを使う
     let image = image_proc::decode(tmp, format).map_err(|_| invalid())?;
     let encoded = image_proc::avatar(&image).map_err(|_| invalid())?;
     // Write a temporary file and rename it, so that a reader never sees a partial image

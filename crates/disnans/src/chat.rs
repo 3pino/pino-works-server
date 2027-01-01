@@ -1,7 +1,6 @@
 //! メッセージ・リアクションの操作。
 //!
-//! WebSocket の `ClientEvent` から呼ばれる。DB を書き換えたあと、結果を全員に配信し、
-//! 必要なら通知を送る。
+//! DB を書き換えたあと、結果を全員に配信し、必要なら通知を送る。
 
 use disnans_shared::limits::{BodyError, MAX_BODY_CHARS};
 use disnans_shared::{Id, Message, PluginInfo, PluginPostMessage, ServerEvent, User};
@@ -15,12 +14,10 @@ use crate::state::AppState;
 use crate::store::messages::{self, MessageRow};
 use crate::store::{files as file_store, sessions, users};
 
-/// ボットの表示名の最大文字数。
 const MAX_BOT_NAME_CHARS: usize = 40;
 /// リアクションの絵文字の最大文字数（合字の絵文字は複数の文字からなる）。
 const MAX_EMOJI_CHARS: usize = 32;
 
-/// 操作をした人と、その接続。
 pub struct Actor<'a> {
     pub user: &'a User,
     pub conn: Option<ConnId>,
@@ -30,7 +27,6 @@ pub struct SendMessage {
     pub client_id: String,
     pub body: String,
     pub attachment_ids: Vec<Id>,
-    /// 返信先のメッセージ。
     pub reply_to: Option<Id>,
     /// `true` なら通知を送らない。
     pub silent: bool,
@@ -108,7 +104,6 @@ pub async fn send_message(state: &AppState, actor: &Actor<'_>, req: SendMessage)
     let sender = actor.conn.map(|conn| (conn, req.client_id));
     let message = broadcast_created(state, &row.id, sender).await?;
 
-    // 通知（silent なら送らない）
     if req.silent {
         return Ok(());
     }
@@ -314,7 +309,6 @@ pub async fn delete_message(
         tracing::warn!("Attachment removal is pending: {err:?}");
     }
     files::remove_stored(&state.config, &gone).await;
-    // 消えた添付は `attachments/` から消える
     for name in names {
         state.hub.broadcast(&ServerEvent::FilesChanged {
             path: crate::attachments::path_of(&name),
@@ -353,8 +347,6 @@ pub async fn remove_reaction(
     broadcast_reactions(state, message_id).await
 }
 
-// ---- メッセージの作成（プラグインのアナウンスやカードと共通） ----
-
 /// 新しいメッセージの行を作る。ID と作成時刻は同じ ULID から決める。
 pub(crate) fn new_row(author_id: &str, body: String) -> MessageRow {
     let ulid = db::new_ulid();
@@ -373,7 +365,7 @@ pub(crate) fn new_row(author_id: &str, body: String) -> MessageRow {
 /// 作ったメッセージを読み直し、全員に `message.created` を配信する。
 ///
 /// `sender` は送信者の接続と client_id。client_id は送信者本人の接続にだけ入れる。
-/// サーバーが作るメッセージ（アナウンス、カード）では `None`。
+/// サーバーが作るメッセージでは `None`。
 /// write_lock を持ったまま呼ぶこと。
 pub(crate) async fn broadcast_created(
     state: &AppState,
@@ -398,8 +390,6 @@ pub(crate) async fn broadcast_created(
 
     Ok(message)
 }
-
-// ---- 補助 ----
 
 async fn find_message(state: &AppState, id: &str) -> AppResult<MessageRow> {
     messages::get_row(&state.pool, id)
@@ -455,7 +445,7 @@ fn invalid_link(id: &str) -> AppError {
     )
 }
 
-/// 添付の ID の並びを、今の別名に直す（変更の通知に使う）。
+/// 添付の ID の並びを、今の別名に直す。
 async fn names_of(conn: &mut sqlx::SqliteConnection, ids: &[String]) -> AppResult<Vec<String>> {
     let rows = file_store::rows_by_ids(conn, ids).await?;
     Ok(rows

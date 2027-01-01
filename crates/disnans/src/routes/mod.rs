@@ -1,5 +1,3 @@
-//! HTTP のルーティング。
-
 mod devices;
 mod files;
 mod health;
@@ -96,12 +94,12 @@ pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Ro
                 .put(users::put_prefs)
                 .layer(DefaultBodyLimit::max(users::MAX_PREFS_BYTES * 2)),
         )
-        // デバイスごとの設定（上限は設定の大きさに、少し余裕を足したもの）
         .route("/me/devices", get(devices::list))
         .route(
             "/me/devices/{device_id}",
             put(devices::put).delete(devices::delete),
         )
+        // デバイスごとの設定（上限は設定の大きさに、少し余裕を足したもの）
         .route(
             "/me/devices/{device_id}/prefs",
             get(devices::get_prefs)
@@ -159,7 +157,6 @@ pub fn router_with_origin_check(state: SharedState, mode: OriginCheckMode) -> Ro
         // Reject disallowed Origin headers (simple POST, WebSocket, /dav) and unexpected Host
         // headers (DNS rebinding) before CORS, auth, body reading, or WebSocket upgrades.
         .layer(from_fn_with_state(origins, origin::check))
-        // 5xx・遅延・途中切断だけを記録する（クエリ文字列は出さない。全リクエストのアクセス記録はしない）
         .layer(from_fn(crate::diag::observe))
         .with_state(state)
 }

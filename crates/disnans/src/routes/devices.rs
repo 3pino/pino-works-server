@@ -13,10 +13,8 @@ use crate::store::devices::{self, DeviceRow};
 use disnans_shared::User;
 use server_kit::auth::CurrentUser;
 
-/// デバイス名の最大文字数。
 const MAX_DEVICE_NAME_CHARS: usize = 64;
 
-/// デバイス ID の形（1〜64 文字、英数字とハイフン）。
 fn check_device_id(id: &str) -> AppResult<()> {
     let ok = !id.is_empty()
         && id.len() <= 64
@@ -97,7 +95,7 @@ pub(crate) async fn delete(
     }
 }
 
-/// このデバイスの設定。デバイスがなければ、設定がなければ `404 not_found`。
+/// このデバイスの設定。デバイスか設定がなければ `404 not_found`。
 pub(crate) async fn get_prefs(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,

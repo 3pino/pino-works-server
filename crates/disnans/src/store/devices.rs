@@ -2,7 +2,6 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
-/// デバイス 1 件（一覧の行）。
 #[derive(sqlx::FromRow)]
 pub struct DeviceRow {
     pub device_id: String,
@@ -26,7 +25,6 @@ pub async fn list(pool: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<DeviceRo
     .await
 }
 
-/// 1 件（なければ `None`）。
 pub async fn get(
     pool: &SqlitePool,
     user_id: &str,
@@ -114,7 +112,6 @@ pub async fn prefs_set(
     Ok(res.rows_affected() > 0)
 }
 
-/// 最後に使った時刻を今にする。
 pub async fn touch(
     pool: &SqlitePool,
     user_id: &str,

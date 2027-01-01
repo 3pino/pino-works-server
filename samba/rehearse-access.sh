@@ -1,5 +1,5 @@
 #!/bin/bash
-# Verify the Disnans permission layout on cucum-ubu24 without changing Samba,
+# Verify the Disnans permission layout on the production host without changing Samba,
 # granting traversal on the real mount parents, or exposing production data.
 set -euo pipefail
 umask 077

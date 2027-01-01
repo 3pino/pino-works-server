@@ -4,7 +4,7 @@
 //! [`Auth`](server_kit::auth::Auth) が決める（開発モードは `X-Dev-User`・`?dev_user=`、それ以外は
 //! ホストの `Identify`: Tailscale Serve のヘッダーか whois）。
 //!
-//! OPTIONS も素通しにしない（offsave・pinohub と違う）。`/dav` は WebDAV の OPTIONS に、
+//! OPTIONS も素通しにしない。`/dav` は WebDAV の OPTIONS に、
 //! 利用者として答えるため。`/api` の許可されたオリジンからの CORS のプリフライトは、
 //! 外側の CORS の層が先に答える（許可外のオリジンはさらに外側の検査で 403 になる）。
 

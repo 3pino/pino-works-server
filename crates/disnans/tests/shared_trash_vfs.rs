@@ -170,8 +170,6 @@ async fn restart(server: &TestServer) -> TestServer {
     }
 }
 
-// ---- 一覧・名前 ----
-
 #[tokio::test]
 async fn trash_is_a_flat_folder_at_the_root_with_full_id_names() {
     let server = TestServer::start().await;
@@ -261,8 +259,6 @@ async fn names_are_exact_duplicates_are_distinct_and_long_names_are_shortened_wi
     assert_eq!(read_dav(&server, &format!(".trash/{alias}")).await, b"long");
 }
 
-// ---- 読む（ファイル・範囲・フォルダ・コピー） ----
-
 #[tokio::test]
 async fn files_stream_with_ranges_over_rest_and_webdav() {
     let server = TestServer::start().await;
@@ -339,8 +335,6 @@ async fn folders_browse_nested_and_copy_out_as_ordinary_content() {
         b"nested"
     );
 }
-
-// ---- 戻す・完全に消す・禁止 ----
 
 #[tokio::test]
 async fn whole_item_moves_back_only_to_the_exact_original_path() {
@@ -541,8 +535,6 @@ async fn trashed_attachment_keeps_its_id_through_the_mount_and_restores_exactly(
     assert_eq!(read_dav(&server, "attachments/pic.txt").await, b"att-bytes");
 }
 
-// ---- 実際の `.trash` との衝突（実際の中身は守る） ----
-
 #[tokio::test]
 async fn a_real_trash_folder_is_hidden_and_left_alone() {
     let server = TestServer::start().await;
@@ -567,8 +559,6 @@ async fn a_real_trash_folder_is_hidden_and_left_alone() {
     assert_eq!(res.status(), 404);
     assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"mine");
 }
-
-// ---- 途中の状態・壊れた状態・並行 ----
 
 #[tokio::test]
 async fn pending_rows_are_completed_by_listing_and_broken_rows_stay_hidden() {
@@ -667,8 +657,6 @@ async fn concurrent_listing_reads_and_restore_never_lose_bytes() {
     assert_eq!(read_rest(&server, "box/c.txt").await, b"steady");
 }
 
-// ---- 大きさ・通知・再起動 ----
-
 #[tokio::test]
 async fn trash_size_counts_retained_content_once_and_root_excludes_it() {
     let server = TestServer::start().await;
@@ -718,7 +706,7 @@ async fn the_namespace_survives_a_restart_without_changes() {
     let _ = SharedEntry::clone; // 型の確認
 }
 
-// ---- Overwrite:T の先消し（dav-server）を、ゴミ箱から・ゴミ箱へ向く要求で止める ----
+// dav-server は Overwrite:T の宛先を先に消すので、ゴミ箱から・ゴミ箱へ向く要求では止める。
 
 /// `MOVE` / `COPY`（宛先と Overwrite を指定できる）。結果は状態の数字。
 async fn dav_transfer(
@@ -938,8 +926,7 @@ async fn normal_shared_moves_and_copies_are_unchanged() {
     assert_eq!(read_rest(&server, "out/c.txt").await, b"a");
 }
 
-/// 現状の記録（承認ではない）: 通常の共有フォルダへの Overwrite:T の移動は、従来どおり宛先を置き換える。
-/// これは dav-server の先消しの結果で、別途レビューする（`.pi/webdav-overwrite-predelete.txt`）。
+/// 現状の記録（承認ではない）: 通常の共有フォルダへの Overwrite:T の移動は、dav-server が宛先を先に消すので、宛先が置き換わる。
 #[tokio::test]
 async fn recorded_current_behaviour_shared_overwrite_t_replaces_the_destination() {
     let server = TestServer::start().await;
@@ -974,7 +961,7 @@ async fn malformed_and_short_alias_prefixes_are_not_found_without_panic() {
     }
 }
 
-// ---- 削除された添付（PDF）の一覧は ID を出さない。古い API は 410 のまま ----
+// 削除された添付の一覧は ID を出さない。古い API は 410 のまま。
 
 async fn upload_as(
     server: &TestServer,
@@ -1031,7 +1018,7 @@ async fn trashed_pdf_attachment_lists_without_its_id_and_keeps_its_mime() {
     assert_eq!(res.status(), 410);
 }
 
-// ---- 大きさ: 実際のファイルの大きさ・要求した項目は自分を数えない ----
+// 大きさは実際のファイルの大きさで、要求した項目は自分を数えない。
 
 #[tokio::test]
 async fn sizes_count_real_bytes_and_never_the_requested_folder_itself() {
@@ -1062,7 +1049,7 @@ async fn sizes_count_real_bytes_and_never_the_requested_folder_itself() {
     assert_eq!((all.size, all.files, all.dirs), (10, 2, 2));
 }
 
-// ---- リンク（シンボリックリンク）は辿らない。外のものは読めない・数えない（Unix） ----
+// リンクは辿らない。外のものは読めない・数えない。
 
 #[cfg(unix)]
 mod symlinks {

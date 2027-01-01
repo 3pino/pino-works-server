@@ -54,7 +54,6 @@ pub(crate) async fn upload(
             .tmp_dir()
             .join(format!("{}.upload", db::new_ulid()));
 
-        // 一時ファイルに書く。失敗したら消す
         let written = async {
             let mut out = tokio::fs::File::create(&tmp).await?;
             while let Some(chunk) = field.chunk().await.map_err(bad_multipart)? {
@@ -112,7 +111,6 @@ pub(crate) async fn discard(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// サムネイル（WebP）。
 pub(crate) async fn thumb(
     State(state): State<SharedState>,
     Path(id): Path<String>,

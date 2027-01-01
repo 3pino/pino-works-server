@@ -149,7 +149,7 @@ async fn the_sample_goes_to_push_too() {
 
 #[tokio::test]
 async fn without_push_nothing_changes() {
-    // 口が無いサーバー（これまでどおり）。通知は WebSocket にだけ流れる
+    // 口が無いサーバー。通知は WebSocket にだけ流れる
     let server = TestServer::start().await;
     let mut alice = server.ws(ALICE).await;
     let bob_user: User = server.get_json(BOB, "/api/me").await;

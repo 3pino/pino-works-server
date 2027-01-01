@@ -215,7 +215,6 @@ impl State {
     }
 }
 
-/// What the host keeps.
 #[derive(Clone)]
 pub struct SyncServer(Arc<State>, Arc<private::Users>);
 

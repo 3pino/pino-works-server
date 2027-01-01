@@ -19,7 +19,7 @@ pub async fn get(pool: &SqlitePool, key: &str) -> Result<Option<IconRow>, sqlx::
     Ok(row.map(|(mime, data, updated_at)| IconRow { mime, data, updated_at }))
 }
 
-/// 上書きする。`only_if_older_than` を渡すと、それより新しいものがあれば何もしない（アプリのアイコンを、毎回書き直さないため）。
+/// 上書きする。`only_if_older_than` を渡すと、それより新しいものがあれば何もしない。
 pub async fn put(
     pool: &SqlitePool,
     key: &str,

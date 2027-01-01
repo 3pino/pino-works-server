@@ -183,7 +183,7 @@ pub async fn rows_by_ids(
 
 /// 本文に添付を付ける（送信・編集・bot の投稿）。`ids` は、その本文が参照する添付（順番どおり）。
 /// `fresh` は添付の欄（`attachment_ids`）から来たもの: 投稿されていない自分のもの（または `library`）だけ。
-/// それ以外は、生きている添付（投稿済み・`library`）を参照できる。
+/// それ以外は、生きている添付（投稿済み・`library`・自分の未投稿）を参照できる。
 /// 付けられない ID が一つでもあれば、その ID を `Some` で返す（何も書かない前提で呼び出し側が止める）。
 /// 紐付けは、まだ無ければ今のメッセージに（初回の紐付けの時刻も今）。
 pub async fn claim(
@@ -210,7 +210,6 @@ pub async fn claim(
         let ok = if fresh.contains(id) {
             posted.is_none() && (uploader == uploader_id || library)
         } else {
-            // 本文の参照: 投稿済み・library・自分の未投稿（送信者が本文の `![[…]]` から参照できる）
             posted.is_some() || library || uploader == uploader_id
         };
         if !ok {
@@ -387,7 +386,6 @@ pub async fn set_content(
     Ok(())
 }
 
-/// 別名だけ変える（ID と中身は同じ）。
 pub async fn set_name(conn: &mut SqliteConnection, id: &str, name: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE files SET file_name = ?, alias_key = ? WHERE id = ?")
         .bind(name)

@@ -1,4 +1,4 @@
-//! Who sent a request through Tailscale Serve (WebDAV of disnans, and any app behind Serve).
+//! Who sent a request through Tailscale Serve.
 //!
 //! Tailscale Serve は TLS を終端して loopback のサーバーへ中継する。その場合、接続元は
 //! いつもループバック（127.0.0.1 / ::1）になり、whois で人を決められない。そこで Serve が付ける
@@ -21,7 +21,7 @@ pub const PIC_HEADER: &str = "tailscale-user-profile-pic";
 const MAX_LOGIN_BYTES: usize = 256;
 
 /// 接続元がループバックで、Serve のヘッダーがあれば、その利用者を返す。
-/// それ以外（外からのヘッダー、ヘッダーなし、不正な値）は None（呼び出し側は whois で決める）。
+/// それ以外（外からのヘッダー、ヘッダーなし、不正な値）は None。
 pub fn serve_profile(peer: IpAddr, headers: &HeaderMap) -> Option<Profile> {
     if !peer.is_loopback() {
         return None;

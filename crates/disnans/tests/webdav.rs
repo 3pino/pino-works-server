@@ -66,7 +66,7 @@ async fn only_posted_attachments_appear_under_attachments() {
 
 #[tokio::test]
 async fn other_users_posts_are_visible_in_the_main_chat_and_so_in_attachments() {
-    // 今は全員が同じ主チャットを見る（チャンネルはない）。ほかの人の投稿の添付も見える。
+    // 全員が同じメインチャットを見るので、ほかの人の投稿の添付も見える。
     let server = TestServer::start().await;
     let mut bob = server.ws(BOB).await;
     let theirs = upload(&server, BOB, "bobs.txt", b"b").await;

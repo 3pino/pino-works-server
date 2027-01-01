@@ -15,7 +15,6 @@ use crate::store::files as file_store;
 
 /// 投稿されないまま、この時間が過ぎたファイルは消す。
 pub const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// 投稿されていないファイルを探す間隔。
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub fn file_path(config: &Config, id: &str) -> PathBuf {
@@ -70,7 +69,6 @@ pub fn thumb_path(config: &Config, id: &str) -> PathBuf {
     config.files_dir().join(format!("{id}.thumb"))
 }
 
-/// 保存したファイルの情報。
 #[derive(Debug)]
 pub struct Stored {
     pub file_name: String,
@@ -120,7 +118,7 @@ pub fn store_upload(
 
     match kind {
         Kind::Animated(format) => {
-            // 本体はそのまま。サムネイルは最初のフレームから作る（作れなくても保存は続ける）
+            // サムネイルは作れなくても、保存は続ける
             let preview = image_proc::decode(dest, format)
                 .map_err(|e| e.to_string())
                 .and_then(|image| {
@@ -145,7 +143,7 @@ pub fn store_upload(
             })
         }
         _ => {
-            // PDF は、1 ページ目のサムネイルを作る（中身で決める。作れなくても保存は続ける）
+            // サムネイルは作れなくても、保存は続ける
             let has_thumb = pdf_thumb::is_pdf(dest)
                 && {
                     let scratch = thumb.parent().unwrap_or(Path::new("."));
@@ -185,7 +183,6 @@ fn convert_still(
     Ok((full.data.len() as u64, full.width, full.height))
 }
 
-/// 変換後のファイル名（拡張子を `.webp` にする）。
 fn webp_file_name(name: &str) -> String {
     let stem = Path::new(name)
         .file_stem()
@@ -195,10 +192,8 @@ fn webp_file_name(name: &str) -> String {
     format!("{stem}.webp")
 }
 
-/// クライアントから送られたファイル名を、保存・表示しても安全な形にする。
 pub fn sanitize_file_name(name: Option<&str>) -> String {
     let name = name.unwrap_or_default();
-    // パスの区切りより後ろだけを使う
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base.chars().filter(|c| !c.is_control()).collect();
     crate::attachment_names::portable(&cleaned)
@@ -219,7 +214,6 @@ pub async fn remove_stored(config: &Config, ids: &[String]) {
     }
 }
 
-/// 投稿されていない古いファイルを消す。
 pub async fn cleanup_orphans(state: &SharedState) -> Result<usize, sqlx::Error> {
     let before = db::now_ms() - ORPHAN_TTL.as_millis() as i64;
     // 書き込みは、他の書き込みと同じく write_lock の中で行う（起動直後の投稿と競わせない）
@@ -234,7 +228,6 @@ pub async fn cleanup_orphans(state: &SharedState) -> Result<usize, sqlx::Error> 
 /// 共有フォルダの PDF のサムネイルの置き場で、これより古いものは捨てる（要るものは、次に頼まれたとき作り直す）。
 const THUMB_CACHE_TTL: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 
-/// `cleanup_orphans` を定期的に実行するタスクを起こす。
 pub fn spawn_cleanup_task(state: SharedState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(CLEANUP_INTERVAL);

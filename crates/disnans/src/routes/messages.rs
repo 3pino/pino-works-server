@@ -13,7 +13,6 @@ use crate::store::messages;
 
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
-/// 検索語の最大文字数。
 const MAX_QUERY_CHARS: usize = 200;
 
 #[derive(Deserialize)]
@@ -23,7 +22,6 @@ pub(crate) struct ListQuery {
     limit: Option<u32>,
 }
 
-/// A message in the history.
 #[derive(Serialize)]
 pub(crate) struct Listed {
     #[serde(flatten)]
@@ -91,7 +89,7 @@ pub(crate) async fn cancel(
 pub(crate) struct SearchQuery {
     /// 検索語。空白で区切ると、すべての語を含むものを探す。大文字・小文字は区別しない。
     q: Option<String>,
-    /// このメッセージ ID より古いものを返す（続きを読むとき）。
+    /// このメッセージ ID より古いものを返す。
     before: Option<String>,
     limit: Option<u32>,
 }

@@ -80,7 +80,7 @@ pub(crate) async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// 配布されたファイル。クライアントは `?v=<hash>` を付けて取るので、キャッシュは毎回確認させる。
+/// 配布されたファイル。`?v=<hash>` を見ずに今の版を返すので、キャッシュは毎回確認させる。
 /// 他の人の自分だけのものは、ないものとして扱う（404）。
 pub(crate) async fn file(
     State(state): State<SharedState>,
@@ -133,7 +133,6 @@ pub(crate) async fn notify(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// プラグインがボットとしてメッセージを投稿する。
 pub(crate) async fn post_message(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,

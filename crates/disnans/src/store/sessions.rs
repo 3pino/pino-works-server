@@ -80,7 +80,6 @@ pub(super) async fn cards_for(
         .collect())
 }
 
-/// カードのメッセージか（編集を拒否するのに使う）。
 pub async fn is_card(pool: &SqlitePool, message_id: &str) -> sqlx::Result<bool> {
     let found: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM plugin_sessions WHERE message_id = ?")

@@ -113,8 +113,6 @@ async fn update_settings(
     Ok(Json(body))
 }
 
-// ---- 友達 ----
-
 /// 友達にできる人（offsave を使っていて、まだ友達でも申請中でもない人）。名前の検索に使う。
 async fn list_people(
     State(state): State<SharedState>,
@@ -249,8 +247,6 @@ async fn remove_friend(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-// ---- デバイス ----
-
 #[derive(Deserialize)]
 struct DeviceRegistration {
     name: String,
@@ -305,7 +301,7 @@ struct DeviceName {
     name: String,
 }
 
-/// 本人のデバイスの名前を変える。アプリが、tailnet の名前が変わったときに送る。
+/// 本人のデバイスの名前を変える。
 async fn rename_device(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<UserRow>,
@@ -352,18 +348,16 @@ async fn remove_device(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-// ---- アイコン ----
-
 #[derive(Deserialize)]
 struct IconQuery {
     key: String,
 }
 
-/// サイトのファビアイコンを取り直す間隔（取れたとき / 取れなかったとき）
+/// サイトのファビコンを取り直す間隔（取れたとき / 取れなかったとき）
 const SITE_ICON_TTL_MS: i64 = 7 * 86_400_000;
 const SITE_ICON_MISS_TTL_MS: i64 = 86_400_000;
 
-/// アイコン。アプリ（`android:...`）はデバイスが送ったもの、サイト（`domain:...`）はサーバーが取ったファビアイコン。無ければ 404。
+/// アイコン。アプリ（`android:...`）はデバイスが送ったもの、サイト（`domain:...`）はサーバーが取ったファビコン。無ければ 404。
 async fn get_icon(
     State(state): State<SharedState>,
     CurrentUser(_me): CurrentUser<UserRow>,
@@ -419,8 +413,6 @@ async fn get_icon(
     )
         .into_response())
 }
-
-// ---- 状態・ルール ----
 
 async fn target_user(state: &SharedState, id: &str) -> AppResult<UserRow> {
     users::get(&state.pool, id)
@@ -828,7 +820,7 @@ async fn list_pause_apps(State(state): State<SharedState>) -> AppResult<Json<Vec
     Ok(Json(pause_apps::list(&state.pool).await?))
 }
 
-/// 全員で 1 つの設定。他のアプリ（Widfull など）が読むための API。形は README の「全員で 1 つの設定」。
+/// 全員で 1 つの設定。形と互換の約束は README の「全員で 1 つの設定」。
 #[derive(Serialize)]
 struct SharedSettings {
     pause_apps: Vec<String>,
@@ -850,8 +842,8 @@ struct HiddenInput {
     remove: Vec<String>,
 }
 
-/// 「今日の利用」で初めは隠すもの。`add` は足し（すでにあるものはそのまま = 和集合）、`remove` は外す。
-/// 一覧は全員で 1 つ（誰が見ても同じ基準）。表示だけの設定（記録・制限には関係しない）で、隠したものは「非表示アプリを表示」で見られる。
+/// 利用の表示で初めは隠すもの。`add` は足し（すでにあるものはそのまま = 和集合）、`remove` は外す。
+/// 一覧は全員で 1 つ（誰が見ても同じ基準）。表示だけの設定（記録・制限には関係しない）。
 /// サーバーの利用者なら誰でも変えられる。友達には通知しない。
 async fn change_hidden(
     State(state): State<SharedState>,
@@ -895,8 +887,6 @@ async fn delete_override(
     .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
-
-// ---- イベント ----
 
 #[derive(Deserialize)]
 struct EventsQuery {

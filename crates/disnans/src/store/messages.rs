@@ -44,8 +44,6 @@ struct ReactionRow {
 /// 列。`thread_id` の列は残してあるが、常に NULL。
 const COLUMNS: &str = "id, author_id, reply_to, body, created_at, edited_at, bot_plugin, bot_name";
 
-// ---- 読み込み ----
-
 pub async fn get_row(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<MessageRow>> {
     sqlx::query_as(&format!("SELECT {COLUMNS} FROM messages WHERE id = ?"))
         .bind(id)
@@ -72,7 +70,6 @@ pub async fn load(pool: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<Message
     .fetch_all(pool)
     .await?;
 
-    // 添付は本文のリンクから導く（本文が真実）
     let bodies: Vec<(String, String)> = rows
         .iter()
         .map(|r| (r.id.clone(), r.body.clone()))
@@ -84,7 +81,6 @@ pub async fn load(pool: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<Message
 
     let mut by_id: HashMap<String, MessageRow> =
         rows.into_iter().map(|r| (r.id.clone(), r)).collect();
-    // 本文のリンク（保存は ID）を、表示では今の名前に戻す
     let names = {
         let bodies: Vec<&str> = by_id.values().map(|r| r.body.as_str()).collect();
         crate::links::to_wire(pool, &bodies).await?
@@ -308,8 +304,6 @@ async fn reply_previews_for(
         })
         .collect())
 }
-
-// ---- 書き込み ----
 
 pub async fn insert(conn: &mut SqliteConnection, row: &MessageRow) -> sqlx::Result<()> {
     sqlx::query(&format!(

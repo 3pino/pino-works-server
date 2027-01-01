@@ -4,8 +4,8 @@
 //! 全体をコピーする（共有は別のディスクにあり、SMB はその場で書き換えるので、ハードリンクは使わない）。
 //! [`KEEP_GENERATIONS`] 世代まで残し、古いものは消す。
 //!
-//! 実行: 自動更新で入れ替える直前、と、前回から [`INTERVAL`] たったとき（起動の数分後から、10 分ごとに確認）。
-//! `DISNANS_BACKUP=0` で両方とも止める。
+//! 定期の実行: 前回から [`INTERVAL`] たったとき（起動の数分後から、10 分ごとに確認）。
+//! `DISNANS_BACKUP=0` で止める。
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,14 +13,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::config::Config;
 use crate::state::SharedState;
 
-/// 残す世代の数。
 pub const KEEP_GENERATIONS: usize = 7;
-/// 定期のバックアップの間隔。
 pub const INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(120);
 const CHECK_EVERY: Duration = Duration::from_secs(600);
 
-/// `DISNANS_BACKUP=0` のとき以外は有効。
 pub fn enabled() -> bool {
     std::env::var("DISNANS_BACKUP")
         .map(|v| v != "0")
@@ -131,7 +128,6 @@ fn prune_generations(root: &Path, keep: usize) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 定期のバックアップ。前回から [`INTERVAL`] たっていれば作る。
 pub fn spawn_daily_task(state: SharedState) {
     tokio::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;

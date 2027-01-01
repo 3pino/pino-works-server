@@ -5,7 +5,7 @@
 //! gets who sent it (the user and the pinohub device) and answers with messages for that device
 //! only, which go back through the usual delivery (kept until acked, for the reply's `ttl`).
 //! pinohub on the device does not keep what goes up: an `up` that finds no connection is lost,
-//! and the app sends it again (offsave's heartbeat comes every minute anyway).
+//! and the app has to send it again.
 
 use std::collections::HashMap;
 use std::future::Future;

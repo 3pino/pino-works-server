@@ -1,6 +1,6 @@
 //! disnans のサーバー。API は disnans の `docs/api/rest.md` を参照。
 //!
-//! pino-works-server が `/disnans` の下に載せる（ライブラリだけ。起動・自動更新はホストが持つ）。
+//! ライブラリだけ。起動と自動更新はホストが持つ。
 
 pub mod attachment_change;
 pub mod attachment_names;
@@ -50,7 +50,6 @@ use crate::hub::Hub;
 use crate::notify::WsNotifier;
 use crate::state::{AppState, SharedState};
 
-/// How often unfinished writes to the share are tried again.
 const ATTACHMENT_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Replay journaled writes to the share. A failure stays journaled for the next attempt.
@@ -134,7 +133,6 @@ pub async fn build_with_push(
     if let Some(group) = state.config.smb_group.clone() {
         smb::spawn(state.clone(), group);
     }
-    // 内蔵のバックアップ（既定で有効。DISNANS_BACKUP=0 で止める）
     if backup::enabled() {
         backup::spawn_daily_task(state.clone());
     }

@@ -123,8 +123,8 @@ impl Seen {
     }
 }
 
-/// The `Origin` values allowed for one app (empty for apps whose UI never calls the server from
-/// a WebView), together with its enforcement mode and warning rate limiter.
+/// The `Origin` values allowed for one app, together with its enforcement mode and warning rate
+/// limiter.
 #[derive(Debug, Clone)]
 pub struct AllowedOrigins {
     origins: Arc<[&'static str]>,

@@ -1,4 +1,4 @@
-//! 通知（メンション、スレッドへの返信）。
+//! 通知（メンション、返信、メインチャットの投稿）。
 //!
 //! 送り方は `Notifier` で抽象化しておく。今は2つの経路に同時に送る。
 //!
@@ -23,7 +23,7 @@ use crate::store::users;
 
 pub type PushFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// pinohub の push への口（ホストが pinohub の `Pinohub::send` につなぐ）。
+/// pinohub の push への口。
 /// ログイン名のユーザーのすべてのデバイスに、`data` を `ttl` の間だけ保持して送る。
 pub trait PushSink: Send + Sync {
     fn send(&self, login_name: String, data: Value, ttl: Duration) -> PushFuture;
@@ -58,7 +58,6 @@ pub fn push_read(user_id: &str, last_read_id: &str) -> Value {
     json!({ "type": "read", "user_id": user_id, "last_read_id": last_read_id })
 }
 
-/// 既読の位置を push で保持する時間。
 pub const PUSH_READ_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,15 +65,13 @@ pub struct Notification {
     pub title: String,
     pub body: String,
     pub message_id: Option<Id>,
-    /// 動作確認用のサンプル。
     pub sample: bool,
     /// メインチャットの一般の投稿による通知（投稿者以外の全員）。再送の対象にしない。
-    /// メンション・返信・スレッドの通知を、大量の一般の投稿で押し出さないため。
+    /// メンション・返信の通知を、大量の一般の投稿で押し出さないため。
     pub general: bool,
 }
 
 impl Notification {
-    /// 「サンプル通知を送信」で送る通知。
     pub fn sample() -> Self {
         Self {
             title: "disnans".into(),
@@ -91,12 +88,10 @@ pub const REPLAY_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// 再送のために保持する件数（ユーザーごと。古いものから捨てる）。
 pub const REPLAY_LIMIT: usize = 50;
 
-/// 通知の送り方。
 pub trait Notifier: Send + Sync {
     /// 1人のユーザーに通知を送る。時間のかかる送り方をする実装は、中でタスクを起こすこと。
     fn notify(&self, user_id: &str, notification: &Notification);
 
-    /// 1人のユーザーの、1つのデバイス（IP アドレス）だけに通知を送る（サンプル通知用）。
     fn notify_device(&self, user_id: &str, ip: IpAddr, notification: &Notification);
 
     /// 接続し直したユーザーに再送する、直近の通知（古い順）。既読かどうかは呼び出し側で確認する。
@@ -106,7 +101,6 @@ pub trait Notifier: Send + Sync {
     fn read(&self, _user_id: &str, _last_read_id: &str) {}
 }
 
-/// push の送信先（`PushSink` と、ユーザー ID からログイン名を引く DB）。
 struct PushTarget {
     sink: Arc<dyn PushSink>,
     pool: SqlitePool,
@@ -129,7 +123,6 @@ impl WsNotifier {
         }
     }
 
-    /// pinohub の push にも送る。
     pub fn with_push(mut self, sink: Arc<dyn PushSink>, pool: SqlitePool) -> Self {
         self.push = Some(PushTarget { sink, pool });
         self
@@ -224,7 +217,6 @@ fn event(n: &Notification) -> ServerEvent {
     }
 }
 
-/// 接続し直したときに、1件を再送するイベント。
 pub fn replay_event(n: &Notification) -> ServerEvent {
     match event(n) {
         ServerEvent::Notify {
@@ -276,6 +268,7 @@ pub enum Sender<'a> {
 ///
 /// - メンションされた人
 /// - `Sender::Bot` のときは、投稿した本人
+/// - それ以外の全員（一般の投稿の通知）
 ///
 /// `reply_author` は返信先の作者。返信なら、その人にも通知する。
 ///
@@ -333,7 +326,6 @@ pub fn plan(
     }
     // 投稿は、投稿者以外の全員に通知する（メンションや返信に当たる人は、上で優先して送り済み）。
     // ボットの投稿も同じく全員に送る。ただし投稿した本人は、下の本人宛ての通知を1件だけ受け取る。
-    // この通知は再送の対象にしない
     for u in users {
         if matches!(sender, Sender::Bot(_)) && u.id == message.author_id {
             continue;

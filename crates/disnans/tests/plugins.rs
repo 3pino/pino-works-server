@@ -643,8 +643,6 @@ async fn themes() {
     );
 }
 
-// ---- ボットとしての投稿 ----
-
 #[tokio::test]
 async fn plugin_can_post_message_as_bot() {
     let server = TestServer::start().await;
