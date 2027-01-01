@@ -123,10 +123,13 @@
 
 ```text
 デバイス -> {"type":"hello","device":"<ID>","name":"Pixel 9a","platform":"android","os":"Android 16","apps":{"pinohub":"0.3.24"}}
-サーバー -> {"type":"ready","login":"alice@github","name":"alice","up":true}
+サーバー -> {"type":"ready","login":"alice@github","name":"alice","up":true,"peer":true}
 サーバー -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}
 デバイス -> {"type":"ack","seq":12}
 デバイス -> {"type":"up","app":"offsave","data":{...}}
+デバイス -> {"type":"peer","to":"<ID>","data":{...}}
+サーバー -> {"type":"peer","from":"<ID>","name":"Laptop","data":{...}}   （宛先のデバイスに）
+サーバー -> {"type":"peer_gone","to":"<ID>"}
 ```
 
 - デバイスの ID は、デバイスの Pinohub が作る乱数（16〜64 文字の `A-Za-z0-9_-`）。他の利用者の ID は使えない
@@ -136,6 +139,7 @@
 - Pinohub が入ったデバイスが 1 台も無い利用者へのメッセージは、置かない（`Pinohub::send` が `None` を返す。アプリは自分の配達を使う）
 - クリップは `app: "pinohub"` のメッセージで知らせる: `{"type":"clip","clip":{...}}`・`{"type":"clip_deleted","id":"..."}`。4 KB までのテキストは、メッセージに中身も入る
 - サーバーは 1 分ごとに ping を送り、3 分なにも来なければ切る
+- `peer` は、同じ利用者のデバイス同士の合図（マウスとキーボードの共有の許可と状態）。保存せず、宛先が接続中のときにのみ渡す。`from` と `name` はサーバーが付ける。宛先が、接続していない・無い・他の利用者のもの・自分の場合は、どれも `peer_gone`。`data` は 16 KiB まで。デバイスの一覧と接続中かどうかは `GET /api/me`。`ready` の `peer: true` は、このサーバーが `peer` を受けること
 - `up` は、デバイスのアプリからサーバーのアプリへのメッセージ（Pinohub が中継する）。サーバーのアプリが `Pinohub::on_up` でハンドラーを登録する。返事は、送ってきたデバイスのみに、通常のメッセージ（`msg`）として届く。ハンドラーの無いアプリの `up` は捨てる。`ready` の `up: true` は、このサーバーが `up` を受けること（古いサーバーは読まずに捨てるので、Pinohub はアプリに「使えない」と答える）
 
 ## Disnans のメッセージ

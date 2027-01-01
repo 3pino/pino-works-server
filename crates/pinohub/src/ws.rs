@@ -7,10 +7,14 @@
 //! server -> {"type":"msg","seq":12,"app":"disnans","data":{...},"at":1765400000000}   (kept ones first)
 //! device -> {"type":"ack","seq":12}                                                  (up to and with 12)
 //! device -> {"type":"up","app":"offsave","data":{...}}            (to the app's handler; crate::up)
+//! device -> {"type":"peer","to":"<id>","data":{...}}            (to another device of the user)
+//! server -> {"type":"peer","from":"<id>","name":"Laptop","data":{...}}        (at that device)
+//! server -> {"type":"peer_gone","to":"<id>"}                      (not connected: back to the sender)
 //! ```
 //!
 //! `ready` says `"up": true`: a device's pinohub passes its apps' `up` on only to a server that
-//! takes it (an older server would drop it unread).
+//! takes it (an older server would drop it unread). `"peer": true` likewise. A `peer` is handed on
+//! at once or not at all: what the devices say to each other holds only while both are there.
 //!
 //! The device id is made by pinohub on the device (random, 16 to 64 of `A-Za-z0-9_-`). The
 //! server pings every minute and closes a connection that sent nothing for three.
@@ -25,6 +29,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::hub::Out;
 use crate::push::{self, Delivered, DeviceError};
 use crate::up::{MAX_APP_LEN, UpRequest};
 use crate::{Profile, SharedState, versions};
@@ -33,6 +38,8 @@ use server_kit::auth::CurrentUser;
 const PING_INTERVAL: Duration = Duration::from_secs(60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The largest `data` of a `peer`: the devices send only short notes to each other.
+const MAX_PEER_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -58,6 +65,11 @@ pub enum ClientMsg {
         #[serde(default)]
         data: serde_json::Value,
     },
+    Peer {
+        to: String,
+        #[serde(default)]
+        data: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -68,8 +80,18 @@ pub enum ServerMsg<'a> {
         name: &'a str,
         /// This server takes `up` (crate::up).
         up: bool,
+        /// This server takes `peer`.
+        peer: bool,
     },
     Msg(&'a Delivered),
+    Peer {
+        from: &'a str,
+        name: &'a str,
+        data: &'a serde_json::Value,
+    },
+    PeerGone {
+        to: &'a str,
+    },
     Error {
         message: &'a str,
     },
@@ -185,8 +207,8 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
 
     // Register before reading the kept messages, so nothing sent in between is lost; what comes
     // through both ways is sent once (by number)
-    let (tx, mut rx) = mpsc::unbounded_channel::<Delivered>();
-    let conn_id = state.hub.register(&device, &user.login_name, tx);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+    let conn_id = state.hub.register(&device, &user.login_name, &name, tx);
     tracing::debug!(device = %device, user = %user.login_name, "pinohub: device connected");
 
     let mut last = acked;
@@ -195,6 +217,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
             login: &user.login_name,
             name: &user.display_name,
             up: true,
+            peer: true,
         }))
         .await?;
         for m in push::pending(&state.pool, &user.login_name, &device, acked)
@@ -230,6 +253,20 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                                 // usage, then the heartbeat whose policy confirms it)
                                 up(&state, &user.login_name, &device, &app, data).await;
                             }
+                            Ok(ClientMsg::Peer { to, data }) => {
+                                let reply = if data.to_string().len() > MAX_PEER_BYTES {
+                                    Some(ServerMsg::Error { message: "データが大きすぎます" })
+                                } else if !state.hub.relay(&user.login_name, &device, &to, data) {
+                                    Some(ServerMsg::PeerGone { to: &to })
+                                } else {
+                                    None
+                                };
+                                if let Some(reply) = reply
+                                    && sink.send(text(&reply)).await.is_err()
+                                {
+                                    break;
+                                }
+                            }
                             Ok(ClientMsg::Hello { .. }) => {}
                             Err(e) => tracing::debug!("pinohub: unreadable message: {e}"),
                         },
@@ -243,12 +280,19 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                 }
                 out = rx.recv() => {
                     // None: replaced by a newer connection of the same device, or closed by the host
-                    let Some(m) = out else { break };
-                    if m.seq > last {
-                        if sink.send(text(&ServerMsg::Msg(&m))).await.is_err() {
-                            break;
+                    let Some(out) = out else { break };
+                    let sent = match &out {
+                        Out::Msg(m) if m.seq > last => {
+                            last = m.seq;
+                            sink.send(text(&ServerMsg::Msg(m))).await
                         }
-                        last = m.seq;
+                        Out::Msg(_) => Ok(()),
+                        Out::Peer { from, name, data } => {
+                            sink.send(text(&ServerMsg::Peer { from, name, data })).await
+                        }
+                    };
+                    if sent.is_err() {
+                        break;
                     }
                 }
                 _ = ping.tick() => {

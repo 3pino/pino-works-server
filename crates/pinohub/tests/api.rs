@@ -28,6 +28,7 @@ async fn connect(s: &DevServer, user: &str, device: &str) -> Ws {
     let ready = next(&mut ws).await;
     assert_eq!(ready["type"], "ready", "{ready}");
     assert_eq!(ready["login"], user);
+    assert_eq!(ready["peer"], true, "the server tells it takes peer: {ready}");
     ws
 }
 
@@ -420,6 +421,62 @@ async fn old_clips_are_removed_after_30_days() {
         .await
         .unwrap();
     assert_eq!(res.status(), 404);
+}
+
+#[tokio::test]
+async fn a_peer_message_reaches_only_a_connected_device_of_the_same_user() {
+    let s = DevServer::start().await;
+    let mut phone = connect(&s, ALICE, PHONE).await;
+    let mut laptop = connect(&s, ALICE, LAPTOP).await;
+    let mut bob = connect(&s, BOB, BOB_PHONE).await;
+    let peer = |to: &str, data: Value| {
+        Message::Text(
+            json!({ "type": "peer", "to": to, "data": data })
+                .to_string()
+                .into(),
+        )
+    };
+
+    laptop
+        .send(peer(PHONE, json!({ "hello": 1 })))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut phone).await,
+        json!({ "type": "peer", "from": LAPTOP, "name": "test", "data": { "hello": 1 } })
+    );
+
+    // Another user's device, an unknown one and the sender itself are all just gone
+    for to in [BOB_PHONE, "nobody-0123456789abcdef", LAPTOP] {
+        laptop.send(peer(to, json!({}))).await.unwrap();
+        assert_eq!(
+            next(&mut laptop).await,
+            json!({ "type": "peer_gone", "to": to })
+        );
+    }
+    nothing(&mut bob).await;
+
+    laptop
+        .send(peer(PHONE, json!("x".repeat(20_000))))
+        .await
+        .unwrap();
+    assert_eq!(next(&mut laptop).await["type"], "error");
+    nothing(&mut phone).await;
+
+    // Nothing is kept for a device that is away
+    drop(phone);
+    let gone = json!({ "type": "peer_gone", "to": PHONE });
+    for _ in 0..50 {
+        laptop.send(peer(PHONE, json!({ "later": 1 }))).await.unwrap();
+        if tokio::time::timeout(Duration::from_millis(100), next(&mut laptop))
+            .await
+            .is_ok_and(|m| m == gone)
+        {
+            break;
+        }
+    }
+    let mut phone = connect(&s, ALICE, PHONE).await;
+    nothing(&mut phone).await;
 }
 
 #[tokio::test]
