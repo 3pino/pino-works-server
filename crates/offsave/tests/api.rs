@@ -1292,3 +1292,182 @@ async fn a_device_talks_through_pinohub_and_gets_policy_changes_there() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rec.1.lock().unwrap().is_empty());
 }
+
+/// 昨日の論理日の 1 時間目の始まりと、その日付。日や時間の境界をまたがないで数えられる。
+fn yesterday() -> (i64, String) {
+    let today = offsave_core::time::logical_day(now_ms(), &offsave_core::time::Clock::default());
+    let day = offsave_core::time::parse_date(&today.date).unwrap() - 1;
+    (today.start - 86_400_000 + 3_600_000, offsave_core::time::format_date(day))
+}
+
+fn segment(key: &str, start: i64, len: i64) -> Segment {
+    Segment { key: key.into(), start, end: start + len }
+}
+
+/// `合計, 非表示を除いた合計`
+fn totals(v: &Value) -> (u64, u64) {
+    (v["total_seconds"].as_u64().unwrap(), v["visible_total_seconds"].as_u64().unwrap())
+}
+
+#[tokio::test]
+async fn totals_count_time_used_on_two_devices_at_once_only_once() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (a_id, _) = make_friends(&alice, &bob).await;
+    let mut phone = alice.device("phone").await;
+    let mut tablet = alice.device("tablet").await;
+
+    let (past, date) = yesterday();
+    let now = now_ms();
+    // 電話: ゲーム 60 秒と、その間のサイト。タブレット: 動画 60 秒（30 秒重なる）。昨日と今日に同じもの
+    phone
+        .send(&DeviceMsg::Usage {
+            segments: vec![
+                segment("android:com.example.game", past, 60_000),
+                segment("domain:example.com", past, 60_000),
+                segment("android:com.example.game", now - 90_000, 60_000),
+            ],
+            labels: vec![],
+        })
+        .await;
+    tablet
+        .send(&DeviceMsg::Usage {
+            segments: vec![
+                segment("android:com.example.video", past + 30_000, 60_000),
+                segment("android:com.example.video", now - 60_000, 60_000),
+            ],
+            labels: vec![],
+        })
+        .await;
+    // 送った順に処理されるので、方針が返れば、区間は保存されている
+    phone.heartbeat(protected()).await;
+    tablet.heartbeat(protected()).await;
+
+    let status = format!("/users/{a_id}/status");
+    let by_day = format!("/users/{a_id}/usage?from={date}&days=1");
+    let by_hour = format!("/users/{a_id}/usage?from={date}&hourly=true");
+    // 60 + 60 - 重なり 30。サイトは数えない
+    assert_eq!(totals(&bob.get(&status).await.1), (90, 90));
+    assert_eq!(totals(&bob.get(&by_day).await.1["buckets"][0]), (90, 90));
+
+    let (code, _) = bob.post("/hidden", json!({ "add": ["android:com.example.video"] })).await;
+    assert_eq!(code, 200);
+    assert_eq!(totals(&bob.get(&status).await.1), (90, 60));
+    assert_eq!(totals(&bob.get(&by_day).await.1["buckets"][0]), (90, 60));
+    let hours = bob.get(&by_hour).await.1;
+    assert_eq!(totals(&hours["buckets"][1]), (90, 60));
+    assert_eq!(totals(&hours["buckets"][0]), (0, 0));
+}
+
+#[tokio::test]
+async fn one_device_gets_the_same_totals_and_no_segments_of_others() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (a_id, _) = make_friends(&alice, &bob).await;
+    bob.post(&format!("/users/{a_id}/rules"), game_rule(120)).await;
+    let mut phone = alice.device("phone").await;
+
+    let (past, date) = yesterday();
+    // 続けて使った 1.5 秒と 2.5 秒。アプリごとには 1 秒と 2 秒と出るので、合計も 3 秒（通して数えた 4 秒ではない）
+    phone
+        .send(&DeviceMsg::Usage {
+            segments: vec![
+                segment("android:com.example.game", past, 1_500),
+                segment("android:com.example.video", past + 1_500, 2_500),
+            ],
+            labels: vec![],
+        })
+        .await;
+    assert!(phone.heartbeat(protected()).await.others.is_empty());
+
+    let v = bob.get(&format!("/users/{a_id}/usage?from={date}&days=1")).await.1;
+    assert_eq!(totals(&v["buckets"][0]), (3, 3));
+}
+
+#[tokio::test]
+async fn a_reached_limit_is_reported_once_for_all_devices() {
+    async fn reached(device: &mut Device, message: &str, key: Option<&str>) {
+        let mut msg = json!({ "type": "report", "kind": "limit_reached", "message": message });
+        if let Some(key) = key {
+            msg["key"] = json!(key);
+        }
+        device.ws.send(Message::Text(msg.to_string().into())).await.unwrap();
+        // 送った順に処理されるので、方針が返れば、報告は済んでいる
+        device.heartbeat(protected()).await;
+    }
+
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    make_friends(&alice, &bob).await;
+    let mut phone = alice.device("phone").await;
+    let mut tablet = alice.device("tablet").await;
+
+    reached(&mut phone, "a", Some("r|0@2026-11-25|0")).await;
+    reached(&mut tablet, "b", Some("r|0@2026-11-25|0")).await;
+    // 一時解除のあとは、別のキーになる
+    reached(&mut tablet, "c", Some("r|0@2026-11-25|1795575600000")).await;
+    reached(&mut phone, "d", Some("r|0@2026-11-25|1795575600000")).await;
+    // 前の版のアプリはキーを送らないので、毎回通知する
+    reached(&mut phone, "e", None).await;
+    reached(&mut tablet, "f", None).await;
+    // Android のアプリは pinohub 経由（`up`）で送る
+    for (pinohub, token) in [("pinohub-phone-0123456789", &phone.token), ("pinohub-tablet-0123456789", &tablet.token)] {
+        let msg = json!({ "type": "report", "kind": "limit_reached", "message": "g", "key": "r|1@2026-11-25|0" });
+        offsave_server::up::handle(&s.state, "alice@t", pinohub, json!({ "token": token, "msg": msg })).await;
+    }
+
+    let events: Vec<Event> = serde_json::from_value(bob.get("/events").await.1).unwrap();
+    let mut got: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::LimitReached)
+        .map(|e| (e.message.as_str(), e.device_name.as_deref().unwrap()))
+        .collect();
+    got.sort();
+    assert_eq!(got, vec![("a", "phone"), ("c", "tablet"), ("e", "phone"), ("f", "tablet"), ("g", "phone")]);
+}
+
+#[tokio::test]
+async fn other_devices_segments_are_sent_only_for_targets_of_enabled_rules() {
+    let s = DevServer::start().await;
+    let (alice, bob) = (Client::new(&s, "alice@t"), Client::new(&s, "bob@t"));
+    let (a_id, _) = make_friends(&alice, &bob).await;
+    let rules = format!("/users/{a_id}/rules");
+    bob.post(&rules, game_rule(120)).await;
+    for (key, enabled) in [("domain:youtube.com", true), ("android:com.example.video", false)] {
+        let (code, v) = bob
+            .post(
+                &rules,
+                json!({
+                    "name": key,
+                    "targets": [{ "label": key, "keys": [key] }],
+                    "limits": [{ "type": "daily_total", "seconds": 60 }],
+                    "enabled": enabled,
+                }),
+            )
+            .await;
+        assert_eq!(code, 200, "{v}");
+    }
+
+    let mut phone = alice.device("phone").await;
+    let mut tablet = alice.device("tablet").await;
+    let now = now_ms();
+    phone
+        .send(&DeviceMsg::Usage {
+            segments: [
+                "android:com.example.game",
+                "android:com.example.video",
+                "android:com.example.other",
+                "domain:m.youtube.com",
+                "domain:example.com",
+            ]
+            .map(|key| segment(key, now - 60_000, 60_000))
+            .to_vec(),
+            labels: vec![],
+        })
+        .await;
+    phone.heartbeat(protected()).await;
+
+    let policy = tablet.heartbeat(protected()).await;
+    let keys: Vec<_> = policy.others.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(keys, vec!["android:com.example.game", "domain:m.youtube.com"]);
+}

@@ -30,6 +30,8 @@ pub(crate) struct Extra {
     pub off_at: Option<Ms>,
     /// ハートビート: デバイスを起動してからの時間。
     pub uptime_ms: Option<Ms>,
+    /// `report`（`limit_reached`）: どの制限のどの回か。他のデバイスも同じ値になる。
+    pub key: Option<String>,
 }
 
 /// このハートビートで分かった、電源が切れていた期間。`prev` はハートビートを記録する前のデバイス。

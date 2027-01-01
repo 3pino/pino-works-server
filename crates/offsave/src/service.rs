@@ -1,14 +1,15 @@
 //! REST と WebSocket が共有する処理: イベントの発行、デバイスに渡す方針、画面に出す状態。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use offsave_core::Ms;
 use offsave_core::engine::used_ms;
 use offsave_core::intervals::{Segment, merge, union_len};
 use offsave_core::protocol::{
-    Event, EventKind, Policy, RuleStatus, RuleUsage, UsageBucket, UsageHistory, UsageItem, UserStatus,
+    Event, EventKind, Policy, RuleStatus, RuleUsage, UsageBucket, UsageItem, UserStatus,
 };
 use offsave_core::time::{HOUR_MS, logical_day, logical_day_of};
+use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::push::{self, PushSink};
@@ -101,6 +102,66 @@ fn merge_by_key(segments: Vec<Segment>) -> Vec<Segment> {
         .collect()
 }
 
+/// 利用の合計。offsave-core の型に無いので、ここで足す（前の版のアプリは読み飛ばす）。
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Totals {
+    pub total_seconds: u32,
+    /// 「非表示のアプリ」を除いた分
+    pub visible_total_seconds: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Status {
+    #[serde(flatten)]
+    pub status: UserStatus,
+    #[serde(flatten)]
+    pub totals: Totals,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Bucket {
+    #[serde(flatten)]
+    pub bucket: UsageBucket,
+    #[serde(flatten)]
+    pub totals: Totals,
+}
+
+/// `UsageHistory` に合計を足した形。
+#[derive(Debug, Serialize)]
+pub struct History {
+    pub hourly: bool,
+    pub buckets: Vec<Bucket>,
+}
+
+/// 全デバイスの合計。サイトは、ブラウザのアプリと同時に記録するので数えない。
+fn totals(by_key: &BTreeMap<&str, Vec<(Ms, Ms)>>, hidden: &HashSet<String>, from: Ms, to: Ms) -> Totals {
+    let apps = || by_key.iter().filter(|(key, _)| !key.starts_with("domain:"));
+    Totals {
+        total_seconds: seconds_once(apps().map(|(_, ranges)| ranges.as_slice()), from, to),
+        visible_total_seconds: seconds_once(
+            apps()
+                .filter(|(key, _)| !hidden.contains(**key))
+                .map(|(_, ranges)| ranges.as_slice()),
+            from,
+            to,
+        ),
+    }
+}
+
+/// 別のアプリを同時に使った時間は 1 回と数える。アプリごとの秒数（切り捨て）の和から重なりを引くので、
+/// 重なりが無ければ、画面に出るアプリごとの時間の和と同じになる。
+fn seconds_once<'a>(apps: impl Iterator<Item = &'a [(Ms, Ms)]>, from: Ms, to: Ms) -> u32 {
+    let (mut seconds, mut length, mut all) = (0, 0, Vec::new());
+    for ranges in apps {
+        let len = union_len(ranges.iter().copied(), from, to);
+        seconds += len / 1000;
+        length += len;
+        all.extend_from_slice(ranges);
+    }
+    let overlap = length - union_len(all, from, to);
+    (seconds - overlap / 1000).max(0) as u32
+}
+
 pub async fn build_policy(
     state: &AppState,
     user: &UserRow,
@@ -112,7 +173,9 @@ pub async fn build_policy(
     let stored = rules::list(&state.pool, &user.id).await?;
     let overrides = rules::list_overrides(&state.pool, &user.id, &day.date).await?;
     let (unlock_until, last_unlock_end) = events::unlock_state(&state.pool, &user.id, now).await?;
-    let others = usage::segments_of_user(&state.pool, &user.id, Some(device_id), day.start, day.end).await?;
+    let mut others = usage::segments_of_user(&state.pool, &user.id, Some(device_id), day.start, day.end).await?;
+    // デバイスの判定が使うのは、有効なルールの対象のみ。全部渡すと、他のデバイスのその日の区間が、毎分届く
+    others.retain(|s| stored.iter().any(|r| r.rule.enabled && r.rule.matches(&s.key)));
     Ok(Policy {
         server_time: now,
         clock,
@@ -142,7 +205,7 @@ pub async fn usage_history(
     days: u32,
     hourly: bool,
     now: Ms,
-) -> AppResult<UsageHistory> {
+) -> AppResult<History> {
     let clock = clock_of(user, now);
     let days = if hourly { 1 } else { days.max(1) };
     let day_list: Vec<_> = (0..days as i64).map(|i| logical_day_of(from_day + i, &clock)).collect();
@@ -150,6 +213,7 @@ pub async fn usage_history(
     let hi = day_list.last().map_or(0, |d| d.end);
     let segments = usage::segments_of_user(&state.pool, &user.id, None, lo, hi).await?;
     let stored = rules::list(&state.pool, &user.id).await?;
+    let hidden: HashSet<String> = hidden::list(&state.pool).await?.into_iter().collect();
     let mut by_key: BTreeMap<&str, Vec<(Ms, Ms)>> = BTreeMap::new();
     for s in &segments {
         by_key.entry(&s.key).or_default().push((s.start, s.end));
@@ -183,33 +247,29 @@ pub async fn usage_history(
     };
     let mut buckets = Vec::new();
     for day in &day_list {
-        if hourly {
-            for h in 0..24 {
-                let (start, end) = (day.start + h * HOUR_MS, day.start + (h + 1) * HOUR_MS);
-                buckets.push(UsageBucket {
+        let ranges: Vec<(Ms, Ms)> = if hourly {
+            (0..24).map(|h| (day.start + h * HOUR_MS, day.start + (h + 1) * HOUR_MS)).collect()
+        } else {
+            vec![(day.start, day.end)]
+        };
+        for (start, end) in ranges {
+            buckets.push(Bucket {
+                bucket: UsageBucket {
                     start,
                     end,
                     date: day.date.clone(),
                     weekday: day.weekday,
                     items: items_in(start, end),
                     rules: rules_in(start, end),
-                });
-            }
-        } else {
-            buckets.push(UsageBucket {
-                start: day.start,
-                end: day.end,
-                date: day.date.clone(),
-                weekday: day.weekday,
-                items: items_in(day.start, day.end),
-                rules: rules_in(day.start, day.end),
+                },
+                totals: totals(&by_key, &hidden, start, end),
             });
         }
     }
-    Ok(UsageHistory { hourly, buckets })
+    Ok(History { hourly, buckets })
 }
 
-pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult<UserStatus> {
+pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult<Status> {
     let clock = clock_of(user, now);
     let day = logical_day(now, &clock);
     let stored = rules::list(&state.pool, &user.id).await?;
@@ -229,21 +289,23 @@ pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult
         });
     }
 
-    let mut by_key: BTreeMap<String, Vec<(Ms, Ms)>> = BTreeMap::new();
+    let mut by_key: BTreeMap<&str, Vec<(Ms, Ms)>> = BTreeMap::new();
     for s in &segments {
-        by_key.entry(s.key.clone()).or_default().push((s.start, s.end));
+        by_key.entry(&s.key).or_default().push((s.start, s.end));
     }
     let mut usage_today: Vec<UsageItem> = by_key
-        .into_iter()
+        .iter()
         .map(|(key, ranges)| UsageItem {
-            key,
-            seconds: (union_len(ranges, day.start, day.end) / 1000) as u32,
+            key: (*key).to_owned(),
+            seconds: (union_len(ranges.iter().copied(), day.start, day.end) / 1000) as u32,
         })
         .collect();
     usage_today.sort_by(|a, b| b.seconds.cmp(&a.seconds).then_with(|| a.key.cmp(&b.key)));
 
     let devices = devices::list_for_user(&state.pool, &user.id).await?;
-    Ok(UserStatus {
+    let hidden = hidden::list(&state.pool).await?;
+    let totals = totals(&by_key, &hidden.iter().cloned().collect(), day.start, day.end);
+    let status = UserStatus {
         user: user.to_user(),
         settings: user.settings(),
         devices: devices.iter().map(|d| d.to_info()).collect(),
@@ -254,8 +316,9 @@ pub async fn user_status(state: &AppState, user: &UserRow, now: Ms) -> AppResult
         usage_today,
         labels: usage::labels_of_user(&state.pool, &user.id).await?,
         pause_apps: pause_apps::list(&state.pool).await?,
-        hidden: hidden::list(&state.pool).await?,
-    })
+        hidden,
+    };
+    Ok(Status { status, totals })
 }
 
 /// そのユーザーのデバイスに、方針を作り直して送る（WebSocket の接続と、pinohub 経由のデバイスの両方）。

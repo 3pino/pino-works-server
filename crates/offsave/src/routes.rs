@@ -5,7 +5,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use offsave_core::model::{Limit, Rule, Target, valid_key};
 use offsave_core::protocol::{
-    DeviceInfo, Event, EventKind, Friend, FriendState, User, UserSettings, UserStatus,
+    DeviceInfo, Event, EventKind, Friend, FriendState, User, UserSettings,
 };
 use offsave_core::time::{logical_day, parse_date};
 use serde::{Deserialize, Serialize};
@@ -424,7 +424,7 @@ async fn user_status(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
-) -> AppResult<Json<UserStatus>> {
+) -> AppResult<Json<service::Status>> {
     if !can_view(&state, &me.id, &id).await? {
         return Err(AppError::forbidden("友達のみ閲覧できます"));
     }
@@ -453,7 +453,7 @@ async fn user_usage(
     CurrentUser(me): CurrentUser<UserRow>,
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<UsageQuery>,
-) -> AppResult<Json<offsave_core::protocol::UsageHistory>> {
+) -> AppResult<Json<service::History>> {
     if !can_view(&state, &me.id, &id).await? {
         return Err(AppError::forbidden("友達のみ閲覧できます"));
     }
