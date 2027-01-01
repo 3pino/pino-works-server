@@ -27,7 +27,7 @@ impl DevServer {
         Self::start_on(data_dir, dir).await
     }
 
-    /// 指定のデータフォルダで起動する（再起動の試験用）。`dir` はこのサーバーが持つ一時ディレクトリ。
+    /// 指定のデータフォルダで起動する。`dir` はこのサーバーが持つ一時ディレクトリ。
     pub async fn start_on(data_dir: PathBuf, dir: tempfile::TempDir) -> Self {
         Self::start_on_with(data_dir, dir, None).await
     }

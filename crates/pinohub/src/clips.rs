@@ -100,8 +100,6 @@ async fn find(pool: &SqlitePool, id: &str, user: &Profile) -> AppResult<Clip> {
     Ok(clip_of(&row))
 }
 
-// ---- users ----
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserOut {
@@ -173,8 +171,6 @@ pub async fn test(
     .await?;
     Ok(Json(json!({ "seq": seq })))
 }
-
-// ---- clips ----
 
 #[derive(Deserialize)]
 pub struct ListQuery {
@@ -350,8 +346,7 @@ async fn write_body(path: &std::path::Path, body: Body) -> std::io::Result<u64> 
     Ok(n)
 }
 
-/// The content, with its type and name. A `Range` request reads a part (the apps show a video or a PDF
-/// without downloading all of it).
+/// The content, with its type and name. A `Range` request reads a part.
 pub async fn data(
     State(state): State<SharedState>,
     CurrentUser(me): CurrentUser<Profile>,

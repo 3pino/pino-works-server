@@ -12,7 +12,6 @@ use crate::store::reads;
 use disnans_shared::User;
 use server_kit::auth::CurrentUser;
 
-/// メインチャットの既読の位置と未読数（配列で返す）。
 pub(crate) async fn list(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -22,6 +21,7 @@ pub(crate) async fn list(
 }
 
 /// 既読の位置を進める（戻さない）。進んだら、自分のすべての接続に `read.updated` を送る。
+/// 古いクライアントが `thread_id` を送っても、メインチャットの既読として扱う。
 pub(crate) async fn mark(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -31,7 +31,6 @@ pub(crate) async fn mark(
     let message_id = Ulid::from_string(&req.message_id)
         .map_err(|_| AppError::bad_request_with("invalid_message_id", "メッセージ ID が不正です"))?
         .to_string();
-    // 古いクライアントが thread_id を送っても、メインチャットの既読として扱う
 
     // 未読数をメッセージの配信と同じ順番で数えるため、書き込みのロックを持ったまま数えて配信する
     let _guard = state.write_lock().await;

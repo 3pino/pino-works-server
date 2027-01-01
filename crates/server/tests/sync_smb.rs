@@ -53,7 +53,6 @@ fn output(program: &str, args: &[&str]) -> String {
         .to_owned()
 }
 
-/// The server's process.
 struct Server {
     child: Child,
     url: String,

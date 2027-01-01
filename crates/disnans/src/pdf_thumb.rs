@@ -1,8 +1,8 @@
 //! PDF の 1 ページ目のサムネイル（長辺 480px の WebP）。poppler の `pdftoppm` で描く。
 //!
-//! - 画面側で pdf.js を動かさずに済む（一覧に PDF が並んでも軽い。大きい PDF・デバイスの描画の癖に左右されない）。
-//! - `pdftoppm` が入っていなければ作らない（警告を 1 回だけ出す）。作れなかったときは、画面が従来の方法に戻る。
-//! - PDF かどうかは、拡張子や Content-Type ではなく中身（先頭 1KB の `%PDF-`）で決める。
+//! - クライアントで PDF を描かせないために、サーバーで作る（一覧に PDF が並んでも軽い。大きい PDF・デバイスの描画の癖に左右されない）。
+//! - `pdftoppm` が入っていなければ作らない（警告を 1 回だけ出す）。
+//! - PDF かどうかは、拡張子や Content-Type ではなく中身で決める。
 //! - 外のプログラムを動かすので、時間の上限を付ける（超えたら止める）。
 //!
 //! CPU と時間を使うので、呼び出し側で `spawn_blocking` すること。
@@ -18,9 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::image_proc;
 
-/// 動かすプログラム（poppler-utils）。
 const PROGRAM: &str = "pdftoppm";
-/// 1 回に使ってよい時間。
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// 一時ファイルの名前に使う通し番号。
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -143,7 +141,7 @@ pub(crate) fn remove_stale(dir: &Path, real: &Path, keep: &Path) {
     }
 }
 
-/// 置き場の中の、`max_age` より古いサムネイルを消す（もう開かれないファイルの分。要るものは、次に頼まれたとき作り直す）。
+/// 置き場の中の、`max_age` より古いサムネイルを消す（もう開かれないファイルの分）。
 pub fn sweep(dir: &Path, max_age: Duration) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;

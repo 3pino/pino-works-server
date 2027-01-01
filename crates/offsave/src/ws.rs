@@ -30,7 +30,7 @@ pub const TOKEN_HEADER: &str = "x-device-token";
 /// これだけ何も届かなければ、接続を閉じる（ハートビートは 60 秒ごと）。
 const IDLE: Duration = Duration::from_secs(200);
 const MAX_SEGMENTS: usize = 1000;
-/// ページの題名の最大の文字数（超えたものは、デバイスが切り詰めて送る）
+/// ページの題名の最大の文字数（超えるものは記録しない）
 const MAX_PAGE_TITLE: usize = 200;
 const MAX_ICONS_PER_MSG: usize = 50;
 /// アプリのアイコン 1 つの上限（PNG で 16KB。表示は 24px 程度なので十分）
@@ -168,7 +168,6 @@ pub(crate) async fn handle(
             if prev.state != "new" {
                 let before = prev.flags();
                 if before.protected() && !flags.protected() {
-                    // アプリの更新や再起動で、一瞬だけ外れることがある。少し待って、まだ外れているときのみ通知する
                     state
                         .pending_loss
                         .lock()
@@ -268,7 +267,6 @@ pub(crate) async fn handle(
                 if png.len() > MAX_ICON_BYTES || crate::favicon::sniff(&png) != Some("image/png") {
                     continue;
                 }
-                // 同じアプリのアイコンを毎回書き直さない（古くなったものだけ更新）
                 icons::put(
                     &state.pool,
                     &i.key,

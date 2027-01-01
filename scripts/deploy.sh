@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploys pino-works-server to the production host (cucum-ubu24) as a systemd user service.
+# Deploys pino-works-server to the production host as a systemd user service.
 #
 #   scripts/deploy.sh                 # deploy the latest release and restart
 #   scripts/deploy.sh v0.1.0          # deploy a given tag

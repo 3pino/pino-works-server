@@ -42,7 +42,6 @@ pub fn log_path(uri: &Uri) -> String {
     path[..cut].to_owned()
 }
 
-/// 接続元の種類。IP アドレスそのものは出さず、この種類だけを出す。
 /// Tailscale Serve 経由（接続元はループバック）は「ローカル」になる。
 pub fn addr_kind(ip: IpAddr) -> &'static str {
     match ip {
@@ -108,7 +107,6 @@ impl WsEnd {
         }
     }
 
-    /// ログに出す説明（日本語）。
     pub fn describe(&self) -> String {
         match self {
             WsEnd::ClientClose { code, reason } => {
@@ -189,7 +187,6 @@ impl Drop for Unfinished {
     }
 }
 
-/// すべての HTTP リクエストを見て、5xx・遅延・途中切断だけを記録するミドルウェア。
 pub async fn observe(mut req: Request, next: Next) -> Response {
     let method = req.method().to_string();
     let path = log_path(req.uri());

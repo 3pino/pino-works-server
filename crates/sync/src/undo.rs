@@ -1,4 +1,4 @@
-//! Undoing a large change of the share ("元に戻す"). Its paths are recorded before the first file
+//! Undoing a large change of the share. Its paths are recorded before the first file
 //! changes. Until the share is as the index says again, what the change holds is not read into
 //! the index ([`crate::scan`]); after a stop or a failure the undo goes on. A path written since
 //! the person chose is not undone: it leaves the record, and what is there is a new change.

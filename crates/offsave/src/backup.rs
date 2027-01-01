@@ -1,5 +1,4 @@
-//! DB backups (`<data_dir>/backup/offsave-<ms>.db`). The host takes one right before the
-//! automatic update swaps the binary. Only the newest [`KEEP_BACKUPS`] are kept.
+//! DB backups (`<data_dir>/backup/offsave-<ms>.db`). Only the newest [`KEEP_BACKUPS`] are kept.
 
 use std::path::PathBuf;
 

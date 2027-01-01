@@ -15,7 +15,7 @@
 //! - 認証は WebSocket と同じ: 接続元の Tailscale のユーザー（pinohub の接続のもの）と、デバイスのトークン
 //! - 友達のイベントは、もともと push で全デバイスに届くので、ここでは追いつきの再送をしない
 //! - 友達がルールを変えたときの方針は、最後にこの経路を使ったデバイスへ、push で送る（WebSocket で
-//!   つながっているデバイスには、これまでどおり WebSocket で）
+//!   つながっているデバイスには WebSocket で）
 
 use std::collections::HashMap;
 use std::sync::Mutex;

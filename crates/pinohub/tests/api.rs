@@ -298,7 +298,7 @@ async fn clips_go_to_the_sender_and_the_friends_they_choose() {
     assert_eq!(res.headers()["content-length"], "200000");
     assert_eq!(res.bytes().await.unwrap().to_vec(), bytes);
 
-    // A part of it (a video or a PDF is shown without downloading all of it), with the same headers
+    // A part of it, with the same headers
     let data = s.url(&format!("/api/clips/{}/data", file["id"].as_str().unwrap()));
     let part = client()
         .get(&data)

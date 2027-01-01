@@ -80,7 +80,7 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         offsave_server::build_with_push(offsave_config, identify, Some(push)).await?;
     let offsave_router =
         offsave_server::app_with_origin_check(offsave.clone(), config.origin_check);
-    // offsave's app sends its device messages through pinohub when it can (`up`)
+    // Messages which devices send up to offsave through pinohub (`up`)
     let offsave_up = offsave.clone();
     pinohub.on_up(
         "offsave",
@@ -99,7 +99,6 @@ pub async fn build(config: &Config) -> Result<Apps, BoxError> {
         }),
     );
 
-    // The names on the share, for the apps' Jump search (`/pinohub/api/share-index`)
     if let Some(storage) = &disnans.config.shared_storage {
         let storage = storage.clone();
         pinohub.serve_share_index(

@@ -618,8 +618,6 @@ async fn interrupted_purge_is_finished_on_restart() {
     assert_eq!(left, 0);
 }
 
-// ---- 上書きしない移動・通知・broken の回復（追補） ----
-
 #[tokio::test]
 async fn restore_does_not_overwrite_a_name_created_just_before() {
     let server = TestServer::start().await;
@@ -927,7 +925,7 @@ async fn no_replace_refuses_file_and_folder_collisions_both_ways() {
     assert_eq!(size(&server, "e").await.dirs, 0);
 }
 
-// ---- DB の失敗後の途中の行は、再起動なしで GET の一覧が回復する ----
+// DB の失敗後の途中の行は、再起動なしで GET の一覧が回復する。
 
 #[tokio::test]
 async fn unfinished_trash_is_completed_by_listing_without_restart() {
@@ -1013,7 +1011,7 @@ async fn broken_rows_are_kept_and_listing_does_not_retry_them() {
     assert_eq!(state, "broken");
 }
 
-// ---- 実際の処理で「rename の後・ready 化の前」に DB が失敗する場合（trigger で注入） ----
+// 実際の処理で「rename の後・ready 化の前」に DB が失敗する場合（trigger で注入）。
 
 const FAIL_READY: &str = "CREATE TRIGGER fail_ready BEFORE UPDATE OF state ON shared_trash
      WHEN NEW.state = 'ready'

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publish the [pinohub-share] share (Pinohub Share) on cucum-ubu24. Run as root from the staged folder. The server
+# Publish the [pinohub-share] share (Pinohub Share) on the production host. Run as root from the staged folder. The server
 # must be running with DISNANS_SMB_GROUP, which prepares the folder for deletions.
 # Run it again to apply a changed fragment. Existing shares and other accounts are not changed.
 set -euo pipefail

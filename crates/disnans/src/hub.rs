@@ -73,7 +73,6 @@ impl Hub {
         (id, rx)
     }
 
-    /// いま接続している数（診断用）。
     pub fn connection_count(&self) -> usize {
         self.lock().len()
     }
@@ -82,22 +81,19 @@ impl Hub {
         self.lock().remove(&id);
     }
 
-    /// すべての接続を外す。送信チャネルが閉じ、書き込みのタスクが終わって WebSocket の close を送る（再起動の前に使う）。
+    /// すべての接続を外す。送信チャネルが閉じ、書き込みのタスクが終わって WebSocket の close を送る。
     pub fn close_all(&self) {
         self.lock().clear();
     }
 
-    /// 全員に配信する。
     pub fn broadcast(&self, event: &ServerEvent) {
         self.deliver(event, |_, _| true);
     }
 
-    /// 指定した接続以外の全員に配信する。
     pub fn broadcast_except(&self, event: &ServerEvent, except: ConnId) {
         self.deliver(event, |id, _| id != except);
     }
 
-    /// 指定したユーザー以外の全員（そのユーザーのすべての接続を除く）に配信する。
     pub fn broadcast_except_user(&self, event: &ServerEvent, except: &str) {
         self.deliver(event, |_, c| c.user_id != except);
     }
@@ -106,23 +102,20 @@ impl Hub {
         self.deliver(event, |id, _| id == conn);
     }
 
-    /// 指定した接続だけに送る。
     pub fn send_to_conns(&self, conns: &[ConnId], event: &ServerEvent) {
         self.deliver(event, |id, _| conns.contains(&id));
     }
 
-    /// そのユーザーのすべての接続に送る。
     pub fn send_to_user(&self, user_id: &str, event: &ServerEvent) {
         self.deliver(event, |_, c| c.user_id == user_id);
     }
 
-    /// そのユーザーの、指定したデバイス（IP アドレス）からの接続だけに送る。
     pub fn send_to_device(&self, user_id: &str, ip: IpAddr, event: &ServerEvent) {
         self.deliver(event, |_, c| c.user_id == user_id && c.ip == ip);
     }
 
     /// 指定した接続に送るが、送信待ちが多い接続には送らずに捨てる（切断しない）。
-    /// 通話の音声・映像のように、遅れて届くより捨てたほうがよいもの用。
+    /// 通話の映像のように、遅れて届くより捨てたほうがよいもの用。
     /// ただし [`CONTROL_MAX_BYTES`] 以下の小さい通知は、送信待ちが [`CONTROL_BACKLOG`] 件までは捨てない
     /// （捨てると、画面共有の「共有中」の通知や問い合わせが届かず、相手に見えないため）。
     pub fn send_lossy_to_conns(&self, conns: &[ConnId], event: &ServerEvent) {
@@ -130,7 +123,6 @@ impl Hub {
     }
 
     /// 指定した接続に、音声を優先して送る（送信待ちが [`AUDIO_BACKLOG`] 件を超える接続には捨てる）。
-    /// 映像（[`send_lossy_to_conns`]）より後まで残すので、映像で詰まった接続でも音声は届きやすい。
     pub fn send_audio_to_conns(&self, conns: &[ConnId], event: &ServerEvent) {
         self.deliver_limited(event, |id, _| conns.contains(&id), AUDIO_BACKLOG);
     }
@@ -146,7 +138,6 @@ impl Hub {
         lossy: bool,
     ) {
         let text = encode(event);
-        // 間引くときの送信待ちの上限。小さい通知は映像より多く残す
         let limit = if text.len() <= CONTROL_MAX_BYTES {
             CONTROL_BACKLOG
         } else {
@@ -155,7 +146,6 @@ impl Hub {
         self.deliver_text(text, filter, lossy.then_some(limit));
     }
 
-    /// 送信待ちが `limit` 件を超える接続には送らない（間引く）。上限を決めるのは呼び出し側
     fn deliver_limited(
         &self,
         event: &ServerEvent,

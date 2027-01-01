@@ -16,14 +16,10 @@ use crate::state::AppState;
 use crate::store::sessions::{self as session_store, SessionRow};
 use crate::store::{messages, plugins as plugin_store, users};
 
-/// state（JSON）の最大バイト数。
 const MAX_STATE_BYTES: usize = 1024 * 1024;
-/// 一時的なイベントの名前の最大文字数。
 const MAX_EVENT_NAME_CHARS: usize = 64;
-/// カードの最大文字数。
 const MAX_CARD_TITLE_CHARS: usize = 200;
 const MAX_CARD_TEXT_CHARS: usize = 2_000;
-/// プラグインからの通知の本文の最大文字数。
 const MAX_NOTIFY_BODY_CHARS: usize = 500;
 
 /// セッションを作り、カードのメッセージを流す。通知は出さない。
@@ -144,14 +140,11 @@ pub async fn open(
     Ok(())
 }
 
-/// セッションを閉じたことを記録する。
 pub fn close(state: &AppState, conn: ConnId, session_id: &str) {
     state.presence.close(&state.hub, conn, session_id);
 }
 
 /// セッションに紐づかない、プラグインの一時的なイベントを、送信した接続以外の全員に中継する（保存しない）。
-///
-/// 通話のシグナリングや在室の通知など、「いま接続している人」だけに届けばよいものに使う。
 pub fn emit_plugin(
     state: &AppState,
     actor: &Actor<'_>,
@@ -174,7 +167,6 @@ pub fn emit_plugin(
     Ok(())
 }
 
-/// イベントの名前と payload の大きさを確認する。
 fn validate_event(name: &str, payload: &serde_json::Value) -> AppResult<()> {
     if name.is_empty() || name.chars().count() > MAX_EVENT_NAME_CHARS {
         return Err(AppError::bad_request_with(
@@ -230,8 +222,6 @@ pub async fn notify(state: &AppState, plugin_id: &str, req: PluginNotify) -> App
     }
     Ok(())
 }
-
-// ---- 補助 ----
 
 async fn find(state: &AppState, id: &str) -> AppResult<SessionRow> {
     session_store::get(&state.pool, id)

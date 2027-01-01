@@ -18,7 +18,6 @@ use crate::files::{self, Stored};
 use crate::state::SharedState;
 use crate::store::files::{self as store, FileRow};
 
-/// 別名の決め方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Naming {
     /// 名前をそのまま使う（同じ名前があれば `exists`）。
@@ -36,7 +35,6 @@ pub enum Put {
     Overwrite,
 }
 
-/// `attachments/` の中の、その別名のパス（変更の通知に使う）。
 pub fn path_of(name: &str) -> String {
     format!("attachments/{name}")
 }
@@ -74,7 +72,6 @@ async fn process(
     result
 }
 
-/// 空いている別名を、DB で確認しながら選ぶ。
 async fn free_name(pool: &SqlitePool, base: &str) -> sqlx::Result<String> {
     let aliases: Vec<String> = sqlx::query_scalar(
         "SELECT alias_key FROM files WHERE deleted_at IS NULL AND alias_key IS NOT NULL",
@@ -223,7 +220,6 @@ pub async fn create_keyed(
 }
 
 /// 同じ ID の添付の中身を差し替える（別名を `new_name` にすることもある）。
-/// 差し替えは一時ファイルに書いてから rename する。
 pub async fn replace(
     state: &SharedState,
     id: &str,
@@ -251,7 +247,7 @@ pub async fn replace(
     store::get(&state.pool, id).await?.ok_or_else(not_found)
 }
 
-/// `attachments/` の中に一つのファイルを置く（PUT・コピー）。同じ名前があれば `put` の指定どおり。
+/// `attachments/` の中に一つのファイルを置く。同じ名前があれば `put` の指定どおり。
 pub async fn put(
     state: &SharedState,
     uploader_id: &str,
@@ -367,7 +363,7 @@ async fn remove_locked(state: &SharedState, id: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// 本人が投稿前に取り消す（送信の取り消し・添付の外し）。本人のアップロードで、まだどの本文にも投稿されていないものだけ。
+/// 本人が投稿前に取り消す。本人のアップロードで、まだどの本文にも投稿されていないものだけ。
 /// 行と本体を消す（投稿されていないので「削除された」の印は付けない）。
 pub async fn discard(state: &SharedState, user_id: &str, id: &str) -> AppResult<()> {
     let name = {

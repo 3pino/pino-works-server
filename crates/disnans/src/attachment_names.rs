@@ -17,7 +17,6 @@ pub fn key(name: &str) -> String {
 /// 添付の名前に書けない文字（リンクの書き方 `[文字](パス)` `[[パス|別名]]` と衝突するため）。
 pub const FORBIDDEN: &[char] = &['[', ']', '|'];
 
-/// 名前に禁止の文字が無いか。
 pub fn is_clean(name: &str) -> bool {
     !name.contains(FORBIDDEN)
 }

@@ -1,5 +1,3 @@
-//! アプリケーション全体で共有する状態。
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,13 +16,9 @@ pub struct AppState {
     pub pool: SqlitePool,
     pub hub: Arc<Hub>,
     pub notifier: Arc<dyn Notifier>,
-    /// 通話の参加者。
     pub calls: Calls,
-    /// セッションを開いている人の一覧（メモリだけ）。
     pub presence: Presence,
-    /// Who sent a request (dev mode, or the host's `Identify`).
     pub auth: Auth,
-    /// 起動した時刻（診断の稼働時間に使う）。
     pub started: Instant,
     /// 書き込みを1つずつ行うためのロック。
     ///
@@ -68,7 +62,7 @@ impl AppState {
         self.write_lock.lock().await
     }
 
-    /// [`AppState::write_lock`], for another writer of the share in this process (Pinohub Sync).
+    /// [`AppState::write_lock`], for another writer of the share in this process.
     pub fn write_lock_handle(&self) -> Arc<Mutex<()>> {
         self.write_lock.clone()
     }

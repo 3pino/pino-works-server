@@ -13,7 +13,6 @@ use crate::error::{AppError, AppResult};
 
 /// 保存する表記（添付の ID）の接頭辞。
 pub const ID_PREFIX: &str = "disnans:file/";
-/// 表示する表記（今の名前）の接頭辞。
 use disnans_shared::markdown_lines::{
     cols_of, fence_lang, indent_of, is_fence_close, quote_inner, strip_indent,
 };
@@ -22,7 +21,7 @@ const PATH_PREFIX: &str = "attachments/";
 
 /// パスの位置を順に見て、`f` の戻り値で置き換える。`f` が `Err` を返したら止める。
 ///
-/// 読み方は `view::markdown`（クライアント core）と同じ:
+/// 読み方:
 /// - `[文字](パス)`: 文字は空でなく `[` を含まない。`(` の後は、括弧の入れ子を数えて、対にならない `)` まで。
 /// - `[[パス]]` / `[[パス|別名]]`: パスは `|` か `]]` まで。`[` `]` を含まない。
 ///
@@ -342,8 +341,6 @@ fn wiki_span(body: &str, i: usize) -> Option<(usize, usize, usize)> {
     Some((start, start + path.len(), close + 2))
 }
 
-/// 本文の中の `attachments/` のパス（送信・編集の検査に使う）。
-/// 本文の中の `attachments/` のパス（テスト用）。
 #[cfg(test)]
 fn attachment_paths(body: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -400,7 +397,7 @@ fn linkable(name: &str) -> bool {
 
 /// 送信・編集の本文: 添付の名前のリンクを、その添付の ID（`disnans:file/<ID>`）に置き換える。
 /// - `attachments/<名前>`（どの書き方でも）: 生きている添付（投稿済み・`library`・送信者自身の未投稿）が無ければ `invalid_link`。
-/// - `[[名前]]` / `![[名前]]`（パスに `/` を含まない）: `attachments/名前` と同じ。共有フォルダに同じ名前があっても添付が勝つ（ambiguous_link は無い）。添付が無ければ `invalid_link`。
+/// - `[[名前]]` / `![[名前]]`（パスに `/` を含まない）: `attachments/名前` と同じ。共有フォルダに同じ名前があっても添付が勝つ。添付が無ければ `invalid_link`。
 ///
 /// 本文の中の ID（クライアントが直接書いたもの）は、呼び出し側が `claim` で検査する。
 pub async fn to_stored(pool: &SqlitePool, uploader: &str, body: &str) -> AppResult<String> {

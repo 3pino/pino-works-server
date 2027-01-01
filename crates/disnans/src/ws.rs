@@ -25,7 +25,6 @@ use crate::state::SharedState;
 use crate::store::{reads, users};
 use server_kit::auth::CurrentUser;
 
-/// サーバーから WebSocket の ping を送る間隔。
 const PING_INTERVAL: Duration = Duration::from_secs(60);
 /// この時間なにも受け取らなければ、切れたものとみなして閉じる。
 const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -91,19 +90,16 @@ async fn run(state: SharedState, user: User, ip: IpAddr, socket: WebSocket) {
         dedupes_client_id: true,
     };
     let (conn, mut queue) = state.hub.register(&user.id, ip, &hello);
-    // 通話中なら、いまの参加者を送る
     if let Some(call) = state.calls.state_for_new_conn() {
         state.hub.send_to_conn(conn, &call);
     }
-    // 切れていた間の通知（既読のものは除く）
     replay_recent(&state, &user, conn).await;
     tracing::info!(conn, user = %user.login_name, 接続元 = diag::addr_kind(ip), "WebSocket 接続");
 
     let (mut sink, mut stream) = socket.split();
     let last_seen = Arc::new(AtomicI64::new(db::now_ms()));
 
-    // 書き込みタスク: キューの中身と定期的な ping をソケットに書く
-    // 書き込みタスクは、止まった理由を返す（切断の記録に使う）
+    // 書き込みタスク: キューの中身と定期的な ping をソケットに書き、止まった理由を返す（切断の記録に使う）
     let mut writer: tokio::task::JoinHandle<WsEnd> = {
         let last_seen = last_seen.clone();
         tokio::spawn(async move {
@@ -169,7 +165,6 @@ async fn run(state: SharedState, user: User, ip: IpAddr, socket: WebSocket) {
     };
 
     state.hub.unregister(conn);
-    // 切れた接続は通話からも外し、開いていたセッションも閉じる
     state.calls.leave(&state.hub, conn);
     state.presence.disconnect(&state.hub, conn);
     writer.abort();

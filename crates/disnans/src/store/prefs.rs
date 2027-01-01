@@ -12,7 +12,6 @@ pub async fn get(pool: &SqlitePool, user_id: &str) -> sqlx::Result<Option<String
         .await
 }
 
-/// 設定をまるごと置き換える。
 pub async fn set(pool: &SqlitePool, user_id: &str, prefs: &str) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO user_prefs (user_id, prefs, updated_at) VALUES (?, ?, ?)

@@ -100,7 +100,7 @@ pub struct AppState {
 
 pub type SharedState = Arc<AppState>;
 
-/// What the host and the other apps keep: sends messages to a user's devices.
+/// Sends messages to a user's devices.
 #[derive(Clone)]
 pub struct Pinohub(SharedState);
 
@@ -138,7 +138,6 @@ impl Pinohub {
         self.0.up.set(app, handler);
     }
 
-    /// Whether the user has a device with pinohub (the apps keep their own delivery otherwise).
     pub async fn has_device(&self, login_name: &str) -> Result<bool, sqlx::Error> {
         push::has_device(&self.0.pool, login_name).await
     }

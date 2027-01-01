@@ -118,7 +118,6 @@ async fn row_by_login_name(pool: &SqlitePool, login_name: &str) -> sqlx::Result<
         .await
 }
 
-/// 自分で設定したアバターのファイル ID。
 pub async fn avatar_file(pool: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
     let file: Option<Option<String>> =
         sqlx::query_scalar("SELECT avatar_file FROM users WHERE id = ?")

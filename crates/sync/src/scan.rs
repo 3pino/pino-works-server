@@ -1,8 +1,8 @@
 //! Reading the share: what was written there over SMB or by other programs goes into the index.
 //!
 //! A deletion is recorded only when the file is surely not there. A file which is being written is
-//! left for later. A change which leaves the folder without a file waits for a person, as on a
-//! device; undoing it is [`crate::undo`]. What is added while it waits is not part of it
+//! left for later. A change which leaves the folder without a file waits for a person; undoing it
+//! is [`crate::undo`]. What is added while it waits is not part of it
 //! ([`FirstSeen`]). Every other change is recorded as it is read; the history takes it back.
 
 use std::cmp::Reverse;

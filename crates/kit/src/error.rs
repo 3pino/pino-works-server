@@ -19,8 +19,7 @@ pub struct AppError {
 
 pub type AppResult<T> = Result<T, AppError>;
 
-/// The body of an error (`{ code, message }`, and `reason` where there is one; disnans' `ApiError` has the
-/// first two).
+/// The body of an error (`{ code, message }`, and `reason` where there is one).
 #[derive(Serialize)]
 struct Body<'a> {
     code: &'a str,

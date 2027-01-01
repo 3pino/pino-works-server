@@ -12,8 +12,7 @@ use server_kit::auth::CurrentUser;
 
 /// 自分にサンプルの通知を送る（通知が届くかの確認用）。
 ///
-/// 送るのは、ボタンを押したデバイス（リクエストと同じ IP アドレスからの接続）だけ。
-/// Android では WebView と通知用の常駐サービスの両方が、同じデバイスからつないでいる。
+/// 送るのは、リクエストと同じ IP アドレスからの接続だけ（1つのデバイスが複数の接続を持つことがある）。
 pub(crate) async fn sample(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,

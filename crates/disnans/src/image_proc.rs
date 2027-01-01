@@ -16,13 +16,11 @@ use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult};
 
-/// 静止画の長辺の既定値（`DISNANS_IMAGE_MAX_EDGE` で変えられる）。
 pub const DEFAULT_MAX_EDGE: u32 = 800;
 pub const THUMB_EDGE: u32 = 480;
 pub const QUALITY: f32 = 85.0;
 pub const AVATAR_EDGE: u32 = 256;
 
-/// アップロードされたファイルの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// 変換する静止画。
@@ -83,7 +81,6 @@ pub fn decode(path: &Path, format: ImageFormat) -> ImageResult<DynamicImage> {
     Ok(image)
 }
 
-/// 静止画を、保存用の WebP にする。
 pub fn convert(image: &DynamicImage, max_edge: u32) -> Result<Encoded, String> {
     let resized;
     let image = if image.width().max(image.height()) > max_edge {
@@ -95,7 +92,6 @@ pub fn convert(image: &DynamicImage, max_edge: u32) -> Result<Encoded, String> {
     encode_webp(image)
 }
 
-/// サムネイル（長辺 480px 以下の WebP）を作る。
 pub fn thumbnail(image: &DynamicImage) -> Result<Encoded, String> {
     if image.width().max(image.height()) > THUMB_EDGE {
         encode_webp(&image.thumbnail(THUMB_EDGE, THUMB_EDGE))
@@ -104,7 +100,7 @@ pub fn thumbnail(image: &DynamicImage) -> Result<Encoded, String> {
     }
 }
 
-/// アバター（中央を正方形に切り抜いた 256px 以下の WebP）を作る。小さい画像は拡大しない。
+/// 小さい画像は拡大しない。
 pub fn avatar(image: &DynamicImage) -> Result<Encoded, String> {
     let (w, h) = (image.width(), image.height());
     if w == 0 || h == 0 {

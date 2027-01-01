@@ -14,10 +14,8 @@ use crate::state::SharedState;
 use crate::store::{prefs, users};
 use server_kit::auth::CurrentUser;
 
-/// 表示名の最大文字数。
 const MAX_DISPLAY_NAME_CHARS: usize = 32;
 
-/// 設定（`/api/me/prefs`）の JSON の最大バイト数。
 pub(crate) const MAX_PREFS_BYTES: usize = 64 * 1024;
 
 pub(crate) async fn me(CurrentUser(user): CurrentUser<User>) -> Json<User> {
@@ -137,7 +135,6 @@ pub(crate) async fn upload_avatar(
     ))
 }
 
-/// 自分で設定したアバターを消し、Tailscale のプロフィール画像に戻す。
 pub(crate) async fn delete_avatar(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
@@ -145,7 +142,6 @@ pub(crate) async fn delete_avatar(
     Ok(Json(avatars::clear(&state, &user).await?))
 }
 
-/// アバターの画像（WebP）。ID は設定し直すたびに変わるので、長くキャッシュしてよい。
 pub(crate) async fn avatar(
     State(state): State<SharedState>,
     Path(id): Path<String>,

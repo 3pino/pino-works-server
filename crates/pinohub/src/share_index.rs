@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::SharedState;
 use crate::error::{AppError, AppResult};
 
-/// Whether the directory is the share (its marker), as Disnans and Pinohub Sync ask.
+/// Whether the directory is the share (its marker).
 pub type MarkerCheck = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
 
 const REMAKE_AFTER: Duration = Duration::from_secs(5 * 60);

@@ -122,10 +122,6 @@ fn served_from_tailnet(addr: SocketAddr, headers: &HeaderMap) -> bool {
             .is_some_and(is_tailnet_addr)
 }
 
-/// A CORS preflight or other `OPTIONS` request. offsave and pinohub let them through without a
-/// user; disnans does not (its `/dav` answers `OPTIONS` as the signed-in user, for WebDAV
-/// clients). In apps with CORS (disnans and offsave), the CORS layer outside the middleware
-/// answers preflights from allowed origins; disallowed origins are rejected before it.
 pub fn is_options(req: &Request) -> bool {
     req.method() == Method::OPTIONS
 }

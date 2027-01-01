@@ -18,7 +18,6 @@ use crate::error::{AppError, AppResult};
 use crate::hub::{ConnId, Hub};
 use crate::state::SharedState;
 
-/// 参加者の生存を見回る間隔。
 const SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 /// この時間、参加の印（call.join / call.alive / call.update / call.emit）が無ければ通話から外す。
 /// クライアントは約 5 秒ごとに call.alive を送るので、取りこぼしに余裕を持たせる。
@@ -31,7 +30,7 @@ const MAX_PEER_CHARS: usize = 64;
 const MAX_DEVICE_CHARS: usize = 32;
 
 /// 送信者ごとの制限（トークンバケット）。1回の `call.emit` の重さは `1 + payload の KB`。
-/// 音声（50ms ごと・約 1KB）は毎秒 40 ほどなので十分余る。超えた分は黙って捨てる。
+/// 音声（50ms ごと・約 1KB）は毎秒 40 ほどなので十分余る。
 /// 画面共有の映像（base64 の JSON）が毎秒 2〜3MB 相当まで流れるように、Tailscale 内の少人数向けに広めにしている。
 /// 受け手の送信待ちが詰まったときの間引きは、これとは別に `send_lossy_to_conns` が行う。
 const BUCKET_CAPACITY: f64 = 4000.0;
@@ -69,7 +68,6 @@ struct Member {
     peer: String,
     user_id: String,
     status: CallStatus,
-    /// 最後に参加の印を受け取った時刻（見回りで使う）。
     last_alive: Instant,
 }
 
@@ -101,7 +99,7 @@ impl Calls {
         ServerEvent::CallState { members: list }
     }
 
-    /// 接続した直後に送る一覧。通話に誰もいなければ `None`。
+    /// 通話に誰もいなければ `None`。
     pub fn state_for_new_conn(&self) -> Option<ServerEvent> {
         let members = self.lock();
         if members.is_empty() {
@@ -287,7 +285,6 @@ impl Calls {
             payload,
         };
         let targets: Vec<ConnId> = members.keys().copied().filter(|c| *c != conn).collect();
-        // 音声は映像より後まで残す（同じ受け手が詰まっても、映像の大きなかけらより先に捨てない）
         if name_is_audio {
             hub.send_audio_to_conns(&targets, &event);
         } else {

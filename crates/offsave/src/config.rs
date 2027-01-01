@@ -1,5 +1,5 @@
 //! Settings. The host (pino-works-server) decides the data directory and dev mode (and who sent a
-//! request: its `Identify`); the offsave-only settings still come from `OFFSAVE_*` variables.
+//! request: its `Identify`); the offsave-only settings come from `OFFSAVE_*` variables.
 
 use std::path::PathBuf;
 

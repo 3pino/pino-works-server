@@ -34,7 +34,6 @@ const PLUGIN_FILES: (&[&str], &[&str]) =
     (&["manifest.json", "main.js"], &["styles.css", "icon.svg"]);
 /// テーマのファイル（必須, 任意）。JS は置けない。
 const THEME_FILES: (&[&str], &[&str]) = (&["manifest.json", "theme.css"], &["icon.svg"]);
-/// アイコン（`icon.svg`）の上限。
 const MAX_ICON_BYTES: usize = 64 * 1024;
 
 /// manifest の各項目の最大文字数。
@@ -74,10 +73,8 @@ pub fn content_type(file_name: &str) -> Option<&'static str> {
     }
 }
 
-/// 配布できるファイルの説明（エラーの文言に使う）。
 pub const ALLOWED_FILES_TEXT: &str = "manifest.json / main.js / styles.css / theme.css / icon.svg";
 
-/// `user_id` に見えるか（みんなのものか、自分だけのものの持ち主か）。
 pub fn is_visible(info: &PluginInfo, user_id: &str) -> bool {
     match info.visibility {
         PluginVisibility::Public => true,
@@ -85,7 +82,6 @@ pub fn is_visible(info: &PluginInfo, user_id: &str) -> bool {
     }
 }
 
-/// multipart の `visibility`（`public` / `private`）を読む。
 pub fn parse_visibility(value: &str) -> AppResult<PluginVisibility> {
     match value.trim() {
         "public" => Ok(PluginVisibility::Public),
@@ -137,7 +133,7 @@ impl Package {
         Ok(())
     }
 
-    /// あと何バイト足せるか（読み込み中に上限を確認するのに使う）。
+    /// あと何バイト足せるか。
     pub fn remaining(&self) -> usize {
         MAX_PLUGIN_PACKAGE_BYTES - self.total
     }
@@ -219,7 +215,6 @@ impl Package {
     }
 }
 
-/// `icon.svg` の中身を確認する（64 KB まで、UTF-8、`<svg` を含む）。
 fn validate_icon_svg(data: &[u8]) -> AppResult<()> {
     let invalid = |message: String| AppError::bad_request_with("invalid_icon", message);
     if data.len() > MAX_ICON_BYTES {
@@ -358,7 +353,7 @@ fn hash(files: &[(&str, Vec<u8>)]) -> String {
 /// 配布・更新する。ファイルは一時ディレクトリに書いてから入れ替え、途中で失敗しても前のものが残るようにする。
 ///
 /// 同じ ID のものがあれば上書きする。ただし、他の人の自分だけのものは上書きできない（`409 plugin_id_taken`）。
-/// 範囲は配布し直すたびに選び直せる（みんなのものを自分だけにすると、他の人からは削除されたように見える）。
+/// 範囲は配布し直すたびに選び直せる。
 pub async fn install(
     state: &AppState,
     user: &User,

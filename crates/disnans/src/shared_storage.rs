@@ -43,7 +43,6 @@ impl SharedStorage {
         }
     }
 
-    /// Creates the local share.
     pub(crate) fn create_local(&self) -> io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let marker = self.dir.join(MARKER);

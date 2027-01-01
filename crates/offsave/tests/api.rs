@@ -712,7 +712,7 @@ async fn anyone_changes_the_shared_apps_that_pause_protection_and_pausing_is_not
     };
     assert_eq!(alice.post("/pause-apps", json!({ "add": ["android:jp.ne.paypay.android.app"] })).await.0, 200);
     assert_eq!(count(bob.get("/events").await.1), 1);
-    // ほかのアプリ（Widfull など）向けの読み口
+    // ほかのアプリ向けの読み口
     let (code, shared) = carol.get("/shared-settings").await;
     assert_eq!(code, 200);
     assert_eq!(shared["pause_apps"], json!(["android:jp.ne.paypay.android.app"]));

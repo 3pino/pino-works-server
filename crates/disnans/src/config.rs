@@ -31,9 +31,9 @@ fn smb_group(value: Option<String>, share: bool) -> Result<Option<String>, Strin
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// DB とアップロードされたファイルを置くディレクトリ（ホストの `<データ>/disnans`）。
+    /// DB とアップロードされたファイルを置くディレクトリ。
     pub data_dir: PathBuf,
-    /// 開発モード（ホストの `PINO_DEV=1`）。whois を使わず、ヘッダーかクエリでユーザーを指定する。
+    /// 開発モード。whois を使わず、ヘッダーかクエリでユーザーを指定する。
     pub dev: bool,
     /// 保存する画像の長辺の最大（`DISNANS_IMAGE_MAX_EDGE`、既定 800px）。
     pub image_max_edge: u32,
@@ -44,8 +44,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// `data_dir` and `dev` are given by the host; the rest is read from `DISNANS_*` environment
-    /// variables.
     pub fn from_env(data_dir: PathBuf, dev: bool) -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
 
@@ -75,7 +73,6 @@ impl Config {
             .unwrap_or_else(|| SharedStorage::local(self.data_dir.join(LOCAL_SHARE)))
     }
 
-    /// The state of Pinohub Share, for the health check.
     pub async fn shared_storage_status(&self) -> StorageStatus {
         SharedStorage::status(self.shared_storage.as_ref()).await
     }
@@ -94,12 +91,10 @@ impl Config {
         self.data_dir.join("thumbs")
     }
 
-    /// 配布されたプラグインのファイル（`plugins/<id>/`）。
     pub fn plugins_dir(&self) -> PathBuf {
         self.data_dir.join("plugins")
     }
 
-    /// 自分で設定したアバター（`avatars/<id>.webp`）。
     pub fn avatars_dir(&self) -> PathBuf {
         self.data_dir.join("avatars")
     }
@@ -129,7 +124,6 @@ impl Config {
         self.share_root().join(crate::trash::NAMESPACE)
     }
 
-    /// アップロード中の一時ファイル。
     pub fn tmp_dir(&self) -> PathBuf {
         self.data_dir.join("tmp")
     }
