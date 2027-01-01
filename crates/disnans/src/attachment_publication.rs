@@ -132,6 +132,8 @@ pub async fn recover(state: &AppState) -> AppResult<()> {
 }
 
 async fn finish(state: &AppState, id: &str) -> AppResult<()> {
+    // A pending edit may be giving this name to another attachment
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     let io_guard = state.publication_io().await;
     #[derive(sqlx::FromRow)]
     struct Job {

@@ -32,8 +32,10 @@ pub(crate) async fn mapped_body(
     state: &SharedState,
     id: &str,
 ) -> crate::error::AppResult<Option<PathBuf>> {
+    // The attachment which a pending edit replaces counts too: its name may hold the other's content
     let (storage_path, editing): (Option<String>, bool) = sqlx::query_as(
-        "SELECT path, EXISTS(SELECT 1 FROM attachment_change j WHERE j.file_id = files.id)
+        "SELECT path, EXISTS(SELECT 1 FROM attachment_change j
+             WHERE j.file_id = files.id OR json_extract(j.plan, '$.replaced.id') = files.id)
          FROM files WHERE id = ?",
     )
     .bind(id)

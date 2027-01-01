@@ -22,11 +22,14 @@ pub(crate) struct Body {
 
 /// `None` when nothing of this attachment can be on the share. A pending publication counts: the
 /// copy may have finished without the database commit.
+///
+/// Refused while an edit is pending: the names in the database may not hold their own contents.
 pub(crate) async fn locate(
     state: &AppState,
     conn: &mut SqliteConnection,
     id: &str,
 ) -> AppResult<Option<Body>> {
+    crate::attachment_change::ensure_idle(&mut *conn).await?;
     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT f.path, j.name FROM files f
          LEFT JOIN attachment_publication j ON j.file_id = f.id WHERE f.id = ?",
@@ -72,6 +75,13 @@ pub(crate) async fn record(conn: &mut SqliteConnection, body: &Body) -> sqlx::Re
 
 /// Delete the recorded bodies. The caller holds the write lock, or no route is open yet.
 pub(crate) async fn recover(state: &AppState) -> AppResult<()> {
+    // A rename or a restore can take a name once its file is gone: nothing is left to delete there
+    sqlx::query(
+        "DELETE FROM attachment_removal WHERE EXISTS(SELECT 1 FROM files
+         WHERE path = 'attachments/' || attachment_removal.name AND deleted_at IS NULL)",
+    )
+    .execute(&state.pool)
+    .await?;
     let entries: Vec<(String, Vec<u8>)> =
         sqlx::query_as("SELECT name, digest FROM attachment_removal ORDER BY name")
             .fetch_all(&state.pool)
@@ -79,6 +89,8 @@ pub(crate) async fn recover(state: &AppState) -> AppResult<()> {
     if entries.is_empty() {
         return Ok(());
     }
+    // A pending edit has put files on the share which the database does not show yet
+    crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     crate::shared_storage::require_ready(&state.config).await?;
     let storage = state.config.storage();
     for (name, expected) in entries {
@@ -196,7 +208,7 @@ mod tests {
             name: "kept.txt".into(),
             digest: digest(&path, None).unwrap(),
         };
-        record(&mut *state.pool.acquire().await.unwrap(), &left)
+        record(&mut state.pool.acquire().await.unwrap(), &left)
             .await
             .unwrap();
         recover(&state).await.unwrap();

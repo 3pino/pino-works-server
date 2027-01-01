@@ -121,6 +121,19 @@
    ```
 
 2. `systemctl --user stop pino-works-server` で停止する。
+
+   停止したら、Disnans の添付の名前変更・上書きが、途中で残っていないことを確認する。次の結果が `0` 以外の間は、前の版に戻さない（戻すと添付の中身が失われることがある）。`systemctl --user start pino-works-server` で今の版を起動すると、サーバーが続きを行う（失敗する場合は、1 分ごとに再試行し、理由をログに残す）。
+
+   ```sh
+   sqlite3 "<PINO_DATA_DIR>/disnans/disnans.db" 'SELECT count(*) FROM attachment_change;'
+   ```
+
+   `sqlite3` コマンドが無い場合は、代わりに次を実行する。
+
+   ```sh
+   python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("SELECT count(*) FROM attachment_change").fetchone()[0])' "<PINO_DATA_DIR>/disnans/disnans.db"
+   ```
+
 3. **v0.3.14 以前へ戻す場合のみ**: Pinohub の DB から、診断ログの表を追加した移行の記録を削除する。削除しないと、サーバー全体（Disnans・Offsave を含む）が起動しない。`reports` の表と `reports/` は、残しても古い版に影響しない（古い版の実行中は、30 日を過ぎたレポートも削除されない）。
 
    ```sh
