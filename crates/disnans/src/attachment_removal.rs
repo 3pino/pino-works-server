@@ -183,6 +183,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_removal_left_over_does_not_delete_a_name_in_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, share) = prepare(temp.path()).await;
+        let (user, _) = users::get_or_create(&state.pool, "del@test", "Del", None)
+            .await
+            .unwrap();
+        post(&state, &user, "kept.txt").await;
+        let path = share.join("disnans-attachments/kept.txt");
+        // A removal of an earlier file of that name, which was not cleared
+        let left = super::Body {
+            name: "kept.txt".into(),
+            digest: digest(&path, None).unwrap(),
+        };
+        record(&mut *state.pool.acquire().await.unwrap(), &left)
+            .await
+            .unwrap();
+        recover(&state).await.unwrap();
+        assert!(path.is_file());
+        assert_eq!(journaled(&state).await, 0);
+        state.pool.close().await;
+    }
+
+    #[tokio::test]
     async fn deleting_a_message_removes_only_its_own_body_and_writes_survive_a_restart() {
         let temp = tempfile::tempdir().unwrap();
         let (state, share) = prepare(temp.path()).await;

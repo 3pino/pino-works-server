@@ -476,6 +476,8 @@ mod tests {
     use super::*;
     use crate::attachment_publication::tests::prepare as test_storage;
     use crate::attachments::{Naming, create, rename, replace};
+    use crate::chat::{self, Actor, SendMessage};
+    use crate::state::SharedState;
     use crate::store::users;
 
     #[tokio::test]
@@ -653,5 +655,190 @@ mod tests {
             .execute(&state.pool)
             .await
             .unwrap();
+    }
+
+    struct Stopped {
+        state: SharedState,
+        bodies: PathBuf,
+        user: disnans_shared::User,
+        source: String,
+        replaced: String,
+        message: String,
+    }
+
+    /// A rename of "One.txt" (abc) over the posted "Two.txt" (other), stopped after the replaced
+    /// body made way, or (`moved`) after both bodies moved. Without `published`, the copy of
+    /// "Two.txt" is on the share but its publication is not committed yet.
+    async fn stopped_replacing_rename(root: &Path, published: bool, moved: bool) -> Stopped {
+        let (state, share) = test_storage(root).await;
+        let (user, _) = users::get_or_create(&state.pool, "edit@test", "Edit", None)
+            .await
+            .unwrap();
+        let bodies = share.join("disnans-attachments");
+        let mut ids = Vec::new();
+        for (name, body, library) in [("One.txt", "abc", true), ("Two.txt", "other", false)] {
+            let upload = state.config.tmp_dir().join("input");
+            fs::write(&upload, body).unwrap();
+            let row = create(
+                &state,
+                &user.id,
+                upload,
+                name,
+                "text/plain".into(),
+                Naming::Exact,
+                library,
+            )
+            .await
+            .unwrap();
+            ids.push(row.id);
+        }
+        let [source, replaced]: [String; 2] = ids.try_into().unwrap();
+        if !published {
+            // Another file in the way keeps the publication pending
+            fs::write(bodies.join("Two.txt"), "bad").unwrap();
+        }
+        let actor = Actor {
+            user: &user,
+            conn: None,
+        };
+        let post = SendMessage {
+            client_id: "1".into(),
+            body: "post".into(),
+            attachment_ids: vec![replaced.clone()],
+            reply_to: None,
+            silent: true,
+        };
+        chat::send_message(&state, &actor, post).await.unwrap();
+        if !published {
+            fs::write(bodies.join("Two.txt"), "other").unwrap();
+        }
+        let message: String = sqlx::query_scalar("SELECT message_id FROM files WHERE id = ?")
+            .bind(&replaced)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+
+        let storage = state.config.shared_storage.as_ref().unwrap();
+        let body = digest(&bodies.join("Two.txt"), None).unwrap();
+        let plan = Replaced {
+            id: replaced.clone(),
+            body: Some(("Two.txt".into(), body)),
+        };
+        let edit = prepare(
+            storage,
+            "One.txt".into(),
+            "Two.txt".into(),
+            3,
+            None,
+            Some(plan),
+        )
+        .unwrap();
+        record(&state, &source, &edit).await;
+        if moved {
+            apply(storage, &edit).unwrap();
+        } else {
+            let kept = scratch(&share, &edit.work).join("replaced");
+            rename_no_replace(&bodies.join("Two.txt"), &kept).unwrap();
+        }
+        Stopped {
+            state,
+            bodies,
+            user,
+            source,
+            replaced,
+            message,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_replaced_message_cannot_be_deleted_in_the_middle_of_an_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let stopped = stopped_replacing_rename(temp.path(), true, true).await;
+        let actor = Actor {
+            user: &stopped.user,
+            conn: None,
+        };
+        let to = stopped.bodies.join("Two.txt");
+        let deleted = chat::delete_message(&stopped.state, &actor, &stopped.message).await;
+        assert_eq!(fs::read(&to).unwrap(), b"abc");
+        assert_eq!(deleted.unwrap_err().status, 503);
+        recover(&stopped.state).await.unwrap();
+        chat::delete_message(&stopped.state, &actor, &stopped.message)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"abc");
+        assert_eq!(
+            crate::files::read_path(&stopped.state, &stopped.source)
+                .await
+                .unwrap(),
+            to
+        );
+        stopped.state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn the_replaced_attachment_is_not_served_in_the_middle_of_an_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let stopped = stopped_replacing_rename(temp.path(), true, true).await;
+        // Its name already holds the source's content
+        let read = crate::files::read_path(&stopped.state, &stopped.replaced).await;
+        assert_eq!(read.unwrap_err().status, 503);
+        stopped.state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_pending_publication_waits_for_the_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let stopped = stopped_replacing_rename(temp.path(), false, false).await;
+        let to = stopped.bodies.join("Two.txt");
+        let retried = crate::attachment_publication::recover(&stopped.state).await;
+        assert!(!to.exists());
+        assert!(retried.is_err());
+        recover(&stopped.state).await.unwrap();
+        crate::attachment_publication::recover(&stopped.state)
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"abc");
+        stopped.state.pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_removal_waits_for_the_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let (state, share) = test_storage(temp.path()).await;
+        let (user, _) = users::get_or_create(&state.pool, "edit@test", "Edit", None)
+            .await
+            .unwrap();
+        let upload = state.config.tmp_dir().join("input");
+        fs::write(&upload, b"abc").unwrap();
+        let row = create(
+            &state,
+            &user.id,
+            upload,
+            "One.txt",
+            "text/plain".into(),
+            Naming::Exact,
+            true,
+        )
+        .await
+        .unwrap();
+        let storage = state.config.shared_storage.as_ref().unwrap();
+        let edit = prepare(storage, "One.txt".into(), "New.txt".into(), 3, None, None).unwrap();
+        record(&state, &row.id, &edit).await;
+        apply(storage, &edit).unwrap();
+        // A removal of an earlier file of that name, which was not cleared
+        let to = share.join("disnans-attachments/New.txt");
+        sqlx::query("INSERT INTO attachment_removal (name, digest) VALUES ('New.txt', ?)")
+            .bind(digest(&to, None).unwrap().as_slice())
+            .execute(&state.pool)
+            .await
+            .unwrap();
+        let removed = crate::attachment_removal::recover(&state).await;
+        assert!(to.exists());
+        assert!(removed.is_err());
+        recover(&state).await.unwrap();
+        crate::attachment_removal::recover(&state).await.unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"abc");
+        state.pool.close().await;
     }
 }
