@@ -460,23 +460,38 @@ async fn a_peer_message_reaches_only_a_connected_device_of_the_same_user() {
         .send(peer(PHONE, json!("x".repeat(20_000))))
         .await
         .unwrap();
-    assert_eq!(next(&mut laptop).await["type"], "error");
+    let error = next(&mut laptop).await;
+    assert_eq!((&error["type"], &error["to"]), (&json!("error"), &json!(PHONE)));
     nothing(&mut phone).await;
+
+    // A device which does not read takes only so much: the rest goes back
+    let large = json!("x".repeat(16_000));
+    for _ in 0..2_000 {
+        laptop.send(peer(PHONE, large.clone())).await.unwrap();
+    }
+    let gone = json!({ "type": "peer_gone", "to": PHONE });
+    assert_eq!(next(&mut laptop).await, gone);
 
     // Nothing is kept for a device that is away
     drop(phone);
-    let gone = json!({ "type": "peer_gone", "to": PHONE });
-    for _ in 0..50 {
-        laptop.send(peer(PHONE, json!({ "later": 1 }))).await.unwrap();
-        if tokio::time::timeout(Duration::from_millis(100), next(&mut laptop))
-            .await
-            .is_ok_and(|m| m == gone)
-        {
-            break;
-        }
-    }
     let mut phone = connect(&s, ALICE, PHONE).await;
     nothing(&mut phone).await;
+}
+
+#[tokio::test]
+async fn tagged_devices_are_not_one_users() {
+    let s = DevServer::start().await;
+    let _phone = connect(&s, "tagged-devices", PHONE).await;
+    let mut laptop = connect(&s, "tagged-devices", LAPTOP).await;
+    let hello = json!({ "type": "peer", "to": PHONE, "data": {} });
+    laptop
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut laptop).await,
+        json!({ "type": "peer_gone", "to": PHONE })
+    );
 }
 
 #[tokio::test]

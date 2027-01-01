@@ -8,24 +8,19 @@ use tokio::sync::mpsc;
 
 use crate::push::Delivered;
 
-/// What a connection sends to its device.
-#[derive(Debug, Clone)]
-pub enum Out {
-    /// A kept message ([`crate::push`]).
-    Msg(Delivered),
-    /// What another device of the same user sends to this one now ([`Hub::relay`]).
-    Peer {
-        from: String,
-        name: String,
-        data: serde_json::Value,
-    },
-}
+/// How many `peer` messages may wait for a connection. Its devices send it a few of them for each
+/// of the user's other devices (a request, its answer, a state), so this covers them many times
+/// over, and a connection that does not read holds about 1 MiB of them at most.
+pub const PEER_QUEUE: usize = 64;
+
+/// Tailscale's login name of every tagged device, whoever owns it.
+const TAGGED_LOGIN: &str = "tagged-devices";
 
 struct Conn {
     conn_id: u64,
     login_name: String,
-    name: String,
-    tx: mpsc::UnboundedSender<Out>,
+    tx: mpsc::UnboundedSender<Delivered>,
+    peer: mpsc::Sender<String>,
 }
 
 #[derive(Default)]
@@ -45,8 +40,8 @@ impl Hub {
         &self,
         device: &str,
         login_name: &str,
-        name: &str,
-        tx: mpsc::UnboundedSender<Out>,
+        tx: mpsc::UnboundedSender<Delivered>,
+        peer: mpsc::Sender<String>,
     ) -> u64 {
         let conn_id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lock().insert(
@@ -54,8 +49,8 @@ impl Hub {
             Conn {
                 conn_id,
                 login_name: login_name.to_owned(),
-                name: name.to_owned(),
                 tx,
+                peer,
             },
         );
         conn_id
@@ -72,30 +67,39 @@ impl Hub {
     pub fn deliver(&self, login_name: &str, device: Option<&str>, msg: &Delivered) {
         for (id, c) in self.lock().iter() {
             if c.login_name == login_name && device.is_none_or(|d| d == id) {
-                let _ = c.tx.send(Out::Msg(msg.clone()));
+                let _ = c.tx.send(msg.clone());
             }
         }
     }
 
-    /// Hands `data` to another connected device of the same user, saying which device it is from.
-    /// Nothing is kept. False when `to` is not such a device: offline, unknown, someone else's or
-    /// the sender itself, which the sender is not told apart.
-    pub fn relay(&self, login_name: &str, from: &str, to: &str, data: serde_json::Value) -> bool {
+    /// Hands `text` (a `peer` message) from the connection `conn_id` of the device `from` to
+    /// another connected device of the same user. Nothing is kept. False when it does not go: `to`
+    /// is offline, unknown, someone else's, the sender itself or not reading what waits for it,
+    /// which the sender is not told apart; or the sending connection was replaced by a newer one.
+    /// Tagged devices have no user of their own, so nothing goes between them.
+    pub fn relay(
+        &self,
+        login_name: &str,
+        from: &str,
+        conn_id: u64,
+        to: &str,
+        text: String,
+    ) -> bool {
+        if login_name == TAGGED_LOGIN {
+            return false;
+        }
         let conns = self.lock();
         let (Some(sender), Some(target)) = (conns.get(from), conns.get(to)) else {
             return false;
         };
-        if from == to || sender.login_name != login_name || target.login_name != login_name {
+        if from == to
+            || sender.conn_id != conn_id
+            || sender.login_name != login_name
+            || target.login_name != login_name
+        {
             return false;
         }
-        target
-            .tx
-            .send(Out::Peer {
-                from: from.to_owned(),
-                name: sender.name.clone(),
-                data,
-            })
-            .is_ok()
+        target.peer.try_send(text).is_ok()
     }
 
     pub fn is_connected(&self, device: &str) -> bool {
@@ -105,5 +109,31 @@ impl Hub {
     /// Ends every connection (the devices connect again by themselves).
     pub fn close_all(&self) {
         self.lock().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn register(hub: &Hub, device: &str) -> (u64, mpsc::Receiver<String>) {
+        let (tx, _) = mpsc::unbounded_channel();
+        let (peer, waiting) = mpsc::channel(PEER_QUEUE);
+        (hub.register(device, "alice", tx, peer), waiting)
+    }
+
+    #[test]
+    fn a_replaced_connection_and_a_full_queue_relay_nothing() {
+        let hub = Hub::default();
+        let (old, _) = register(&hub, "a");
+        let (_, mut waiting) = register(&hub, "b");
+        let (new, _keep) = register(&hub, "a");
+        assert!(!hub.relay("alice", "a", old, "b", "late".into()));
+        for i in 0..PEER_QUEUE {
+            assert!(hub.relay("alice", "a", new, "b", i.to_string()));
+        }
+        assert!(!hub.relay("alice", "a", new, "b", "one too many".into()));
+        assert_eq!(waiting.try_recv().unwrap(), "0");
+        assert!(hub.relay("alice", "a", new, "b", "again".into()));
     }
 }

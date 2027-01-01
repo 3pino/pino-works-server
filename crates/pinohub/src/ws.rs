@@ -25,11 +25,12 @@ use std::time::Duration;
 use axum::extract::State;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::hub::Out;
+use crate::hub::PEER_QUEUE;
 use crate::push::{self, Delivered, DeviceError};
 use crate::up::{MAX_APP_LEN, UpRequest};
 use crate::{Profile, SharedState, versions};
@@ -94,6 +95,9 @@ pub enum ServerMsg<'a> {
     },
     Error {
         message: &'a str,
+        /// The device of the `peer` the error is about.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        to: Option<&'a str>,
     },
 }
 
@@ -141,8 +145,20 @@ pub fn valid_device_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn json(msg: &ServerMsg<'_>) -> String {
+    serde_json::to_string(msg).unwrap_or_default()
+}
+
 fn text(msg: &ServerMsg<'_>) -> WsMessage {
-    WsMessage::Text(serde_json::to_string(msg).unwrap_or_default().into())
+    WsMessage::Text(json(msg).into())
+}
+
+/// False when the message did not go: the device is gone, or takes nothing for as long as a silent
+/// one is kept.
+async fn send(sink: &mut SplitSink<WebSocket, WsMessage>, msg: WsMessage) -> bool {
+    tokio::time::timeout(IDLE_TIMEOUT, sink.send(msg))
+        .await
+        .is_ok_and(|sent| sent.is_ok())
 }
 
 async fn run(state: SharedState, user: Profile, socket: WebSocket) {
@@ -169,6 +185,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
         let _ = sink
             .send(text(&ServerMsg::Error {
                 message: "hello が必要です",
+                to: None,
             }))
             .await;
         return;
@@ -177,6 +194,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
         let _ = sink
             .send(text(&ServerMsg::Error {
                 message: "デバイスの ID が不正です",
+                to: None,
             }))
             .await;
         return;
@@ -191,6 +209,7 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                 let _ = sink
                     .send(text(&ServerMsg::Error {
                         message: "このデバイスの ID は、他の利用者のものです",
+                        to: None,
                     }))
                     .await;
                 return;
@@ -207,8 +226,9 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
 
     // Register before reading the kept messages, so nothing sent in between is lost; what comes
     // through both ways is sent once (by number)
-    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
-    let conn_id = state.hub.register(&device, &user.login_name, &name, tx);
+    let (tx, mut rx) = mpsc::unbounded_channel::<Delivered>();
+    let (peer_tx, mut peer_rx) = mpsc::channel::<String>(PEER_QUEUE);
+    let conn_id = state.hub.register(&device, &user.login_name, tx, peer_tx);
     tracing::debug!(device = %device, user = %user.login_name, "pinohub: device connected");
 
     let mut last = acked;
@@ -255,14 +275,24 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                             }
                             Ok(ClientMsg::Peer { to, data }) => {
                                 let reply = if data.to_string().len() > MAX_PEER_BYTES {
-                                    Some(ServerMsg::Error { message: "データが大きすぎます" })
-                                } else if !state.hub.relay(&user.login_name, &device, &to, data) {
-                                    Some(ServerMsg::PeerGone { to: &to })
+                                    Some(ServerMsg::Error {
+                                        message: "データが大きすぎます",
+                                        to: Some(&to),
+                                    })
                                 } else {
-                                    None
+                                    // Queued as it goes out: a value takes many times its size
+                                    let out = json(&ServerMsg::Peer {
+                                        from: &device,
+                                        name: &name,
+                                        data: &data,
+                                    });
+                                    let sent = state
+                                        .hub
+                                        .relay(&user.login_name, &device, conn_id, &to, out);
+                                    (!sent).then_some(ServerMsg::PeerGone { to: &to })
                                 };
                                 if let Some(reply) = reply
-                                    && sink.send(text(&reply)).await.is_err()
+                                    && !send(&mut sink, text(&reply)).await
                                 {
                                     break;
                                 }
@@ -280,23 +310,22 @@ async fn run(state: SharedState, user: Profile, socket: WebSocket) {
                 }
                 out = rx.recv() => {
                     // None: replaced by a newer connection of the same device, or closed by the host
+                    let Some(m) = out else { break };
+                    if m.seq > last {
+                        if !send(&mut sink, text(&ServerMsg::Msg(&m))).await {
+                            break;
+                        }
+                        last = m.seq;
+                    }
+                }
+                out = peer_rx.recv() => {
                     let Some(out) = out else { break };
-                    let sent = match &out {
-                        Out::Msg(m) if m.seq > last => {
-                            last = m.seq;
-                            sink.send(text(&ServerMsg::Msg(m))).await
-                        }
-                        Out::Msg(_) => Ok(()),
-                        Out::Peer { from, name, data } => {
-                            sink.send(text(&ServerMsg::Peer { from, name, data })).await
-                        }
-                    };
-                    if sent.is_err() {
+                    if !send(&mut sink, WsMessage::Text(out.into())).await {
                         break;
                     }
                 }
                 _ = ping.tick() => {
-                    if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+                    if !send(&mut sink, WsMessage::Ping(Vec::new().into())).await {
                         break;
                     }
                 }
