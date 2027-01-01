@@ -23,7 +23,7 @@ use crate::store::users;
 
 pub type PushFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// pinohub の push への口。
+/// pinohub の push に送るインターフェース。
 /// ログイン名のユーザーのすべてのデバイスに、`data` を `ttl` の間だけ保持して送る。
 pub trait PushSink: Send + Sync {
     fn send(&self, login_name: String, data: Value, ttl: Duration) -> PushFuture;
