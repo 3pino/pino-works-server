@@ -1410,6 +1410,11 @@ async fn a_reached_limit_is_reported_once_for_all_devices() {
     // 前の版のアプリはキーを送らないので、毎回通知する
     reached(&mut phone, "e", None).await;
     reached(&mut tablet, "f", None).await;
+    // Android のアプリは pinohub 経由（`up`）で送る
+    for (pinohub, token) in [("pinohub-phone-0123456789", &phone.token), ("pinohub-tablet-0123456789", &tablet.token)] {
+        let msg = json!({ "type": "report", "kind": "limit_reached", "message": "g", "key": "r|1@2026-11-25|0" });
+        offsave_server::up::handle(&s.state, "alice@t", pinohub, json!({ "token": token, "msg": msg })).await;
+    }
 
     let events: Vec<Event> = serde_json::from_value(bob.get("/events").await.1).unwrap();
     let mut got: Vec<_> = events
@@ -1418,7 +1423,7 @@ async fn a_reached_limit_is_reported_once_for_all_devices() {
         .map(|e| (e.message.as_str(), e.device_name.as_deref().unwrap()))
         .collect();
     got.sort();
-    assert_eq!(got, vec![("a", "phone"), ("c", "tablet"), ("e", "phone"), ("f", "tablet")]);
+    assert_eq!(got, vec![("a", "phone"), ("c", "tablet"), ("e", "phone"), ("f", "tablet"), ("g", "phone")]);
 }
 
 #[tokio::test]
