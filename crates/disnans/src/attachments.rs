@@ -239,7 +239,8 @@ pub async fn replace(
     let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name, mime).await?;
     let result = {
         let _guard = state.write_lock().await;
-        crate::attachment_change::edit(state, id, new_name, Some((blob_tmp.clone(), stored))).await
+        let input = Some((blob_tmp.clone(), stored));
+        crate::attachment_change::edit(state, id, new_name, input, None).await
     };
     let _ = tokio::fs::remove_file(&blob_tmp).await;
     let _ = tokio::fs::remove_file(&thumb_tmp).await;
@@ -291,7 +292,7 @@ pub async fn copy_in(
     put(state, uploader_id, tmp, name, mime, mode).await
 }
 
-/// 別名を変える（`attachments/` の中だけ）。宛先が同じ別名なら `overwrite` のときだけ、その添付を消して入れる。
+/// 別名を変える（`attachments/` の中だけ）。同じ別名の添付があれば、`overwrite` のときだけ、その添付と入れ替える。
 pub async fn rename(
     state: &SharedState,
     id: &str,
@@ -302,38 +303,18 @@ pub async fn rename(
     let other = store::live_by_key(&state.pool, &key(new_name))
         .await?
         .filter(|other| other.id != id);
-    if let Some(other) = other {
-        if !overwrite {
-            return Err(exists());
-        }
-        // Check the source before destroying the target.
-        store::get(&state.pool, id)
-            .await?
-            .filter(|r| r.deleted_at.is_none())
-            .ok_or_else(not_found)?;
-        files::mapped_body(state, id)
-            .await?
-            .ok_or_else(crate::shared_storage::unavailable)?;
-        if portable(new_name) != new_name {
-            return Err(AppError::bad_request_with(
-                "invalid_name",
-                "この名前は使用できません",
-            ));
-        }
-        remove_locked(state, &other.id).await?;
+    if other.is_some() && !overwrite {
+        return Err(exists());
     }
-    crate::attachment_change::edit(state, id, Some(new_name), None).await
+    // 先に消すと、名前の変更に失敗したときに宛先が失われるので、入れ替えは 1 つの記録で行う
+    let replacing = other.as_ref().map(|other| other.id.as_str());
+    crate::attachment_change::edit(state, id, Some(new_name), None, replacing).await
 }
 
 /// `attachments/` から消す。投稿されていた添付は、行を残して「削除された」にする（本体は消す）。
 /// 投稿されていない直接の添付は、行ごと消す。
 pub async fn remove(state: &SharedState, id: &str) -> AppResult<()> {
     let _guard = state.write_lock().await;
-    remove_locked(state, id).await
-}
-
-/// [`remove`] for a caller which holds the write lock. The body is deleted for good.
-async fn remove_locked(state: &SharedState, id: &str) -> AppResult<()> {
     crate::attachment_change::ensure_idle(&mut *state.pool.acquire().await?).await?;
     let current = store::get(&state.pool, id)
         .await?
@@ -341,16 +322,7 @@ async fn remove_locked(state: &SharedState, id: &str) -> AppResult<()> {
         .ok_or_else(not_found)?;
     let mut tx = state.pool.begin().await?;
     let body = crate::attachment_removal::locate(state, &mut tx, id).await?;
-    sqlx::query("DELETE FROM attachment_publication WHERE file_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    remove_row(&mut tx, &current).await?;
-    // A row kept for the message must not keep the name.
-    sqlx::query("UPDATE files SET path = NULL WHERE id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    remove_row(&mut tx, id).await?;
     if let Some(body) = body {
         crate::attachment_removal::record(&mut tx, &body).await?;
     }
@@ -397,14 +369,23 @@ pub async fn discard(state: &SharedState, user_id: &str, id: &str) -> AppResult<
 }
 
 /// 行を消す（どこかの本文が参照していれば印を付けるだけ）。本体は呼び出し側で消す。
-async fn remove_row(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, row: &FileRow) -> AppResult<()> {
-    if store::referencing_message(tx, &row.id, None)
-        .await?
-        .is_some()
-    {
-        store::mark_deleted(tx, &row.id, db::now_ms()).await?;
+pub(crate) async fn remove_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+) -> AppResult<()> {
+    sqlx::query("DELETE FROM attachment_publication WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    if store::referencing_message(tx, id, None).await?.is_some() {
+        store::mark_deleted(tx, id, db::now_ms()).await?;
     } else {
-        store::purge(tx, &row.id).await?;
+        store::purge(tx, id).await?;
     }
+    // A row kept for the message must not keep the name.
+    sqlx::query("UPDATE files SET path = NULL WHERE id = ?")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }

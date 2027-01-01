@@ -1,10 +1,12 @@
 //! `/api/files`（アップロードと配信）。
 
+use std::time::UNIX_EPOCH;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use disnans_shared::Attachment;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::io::AsyncWriteExt;
@@ -120,21 +122,17 @@ pub(crate) async fn thumb(
     if !row.has_thumb {
         return Err(AppError::not_found("サムネイルがありません"));
     }
-    if let Some(source) = files::mapped_body(&state, &row.id).await? {
-        let path = crate::thumb_cache::cached(
-            state.config.thumbs_dir(),
-            source,
-            crate::thumb_cache::Preview::Attachment,
-        )
-        .await?;
-        let mut res = serve(path, "image/webp", HeaderValue::from_static("inline"), req).await?;
-        res.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
-        return Ok(res);
-    }
-    let path = files::thumb_path(&state.config, &row.id);
+    let path = match files::mapped_body(&state, &row.id).await? {
+        Some(source) => {
+            crate::thumb_cache::cached(
+                state.config.thumbs_dir(),
+                source,
+                crate::thumb_cache::Preview::Attachment,
+            )
+            .await?
+        }
+        None => files::thumb_path(&state.config, &row.id),
+    };
     serve(path, "image/webp", HeaderValue::from_static("inline"), req).await
 }
 
@@ -152,18 +150,47 @@ async fn find(state: &SharedState, id: &str) -> AppResult<FileRow> {
     Ok(row)
 }
 
+/// ファイルを配信する（GET・HEAD）。添付も共有フォルダのファイルも、同じ URL のまま中身が上書きされる
+/// ので、受け取った側には保存させたうえで、毎回確認させる。変わっていなければ、本体の無い 304 を返す。
 pub(crate) async fn serve(
     path: std::path::PathBuf,
     mime: &str,
     disposition: HeaderValue,
-    req: Request,
+    mut req: Request,
 ) -> AppResult<Response> {
-    if !tokio::fs::try_exists(&path).await? {
-        return Err(AppError::not_found("ファイルが見つかりません"));
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::not_found("ファイルが見つかりません"));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    // 中身より先に読む。あとで上書きされても、返す中身がタグより古くなることはない
+    let tag = entity_tag(&meta);
+    let asked = req.headers_mut();
+    let unchanged = asked
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == tag);
+    // ServeFile は日時を秒の単位で比べるので、同じ秒のうちの上書きを見落とす
+    asked.remove(header::IF_MODIFIED_SINCE);
+    // 前の中身の一部に、今の中身の続きをつなげさせない
+    if asked
+        .get(header::IF_RANGE)
+        .is_some_and(|value| value != tag.as_str())
+    {
+        asked.remove(header::RANGE);
     }
-    let mime: mime::Mime = mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
-    let Ok(res) = ServeFile::new_with_mime(path, &mime).oneshot(req).await;
-    let mut res = res.map(Body::new);
+    let mut res = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        let mime: mime::Mime = mime.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+        let Ok(res) = ServeFile::new_with_mime(path, &mime).oneshot(req).await;
+        res.map(Body::new)
+    };
 
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_DISPOSITION, disposition);
@@ -171,12 +198,31 @@ pub(crate) async fn serve(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    // ファイルの中身は変わらない（ID ごとに作り直す）ので、長くキャッシュしてよい
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=31536000, immutable"),
+        HeaderValue::from_static("private, no-cache"),
+    );
+    headers.insert(
+        header::ETAG,
+        HeaderValue::from_str(&tag).map_err(AppError::internal)?,
     );
     Ok(res)
+}
+
+/// 同じ URL の版どうしを見分けるタグ。中身を読むと大きなファイルで遅いので、ファイルの情報から作る。
+/// 上書きは新しいファイルへの差し替えなので、大きさと時刻が同じでもファイルの番号が変わる。名前の
+/// 変更では変わらない。
+fn entity_tag(meta: &std::fs::Metadata) -> String {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let file = 0;
+    format!("\"{:x}-{modified:x}-{file:x}\"", meta.len())
 }
 
 /// 画像・動画・音声はその場で表示し、それ以外はダウンロードさせる。

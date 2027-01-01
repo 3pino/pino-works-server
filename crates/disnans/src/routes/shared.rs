@@ -12,7 +12,7 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use dav_server::fs::{DavFile, FsError, OpenOptions};
 use disnans_shared::{SharedEntry, SharedKind, SharedListing, SharedOp, SharedSize};
@@ -151,14 +151,7 @@ async fn thumbnail(
     req: Request,
 ) -> AppResult<Response> {
     let cache = thumb_cache::cached(state.config.thumbs_dir(), real, preview).await?;
-    let mut res =
-        files::serve(cache, "image/webp", HeaderValue::from_static("inline"), req).await?;
-    // URL はファイルで決まる（中身では決まらない）ので、毎回確認させる（変わっていなければ 304）
-    res.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
-    Ok(res)
+    files::serve(cache, "image/webp", HeaderValue::from_static("inline"), req).await
 }
 
 pub(crate) async fn put(
