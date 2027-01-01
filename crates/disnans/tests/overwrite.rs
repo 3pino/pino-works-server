@@ -162,6 +162,169 @@ async fn content_which_can_be_overwritten_is_checked_each_time() {
     }
 }
 
+/// What the listing of `dir` says about the file of this name.
+async fn listed(server: &TestServer, dir: &str, name: &str) -> serde_json::Value {
+    let path = match dir {
+        "" => "/api/shared".to_owned(),
+        dir => format!("/api/shared/{dir}"),
+    };
+    let listing: serde_json::Value = send(server, "GET", &path).await.json().await.unwrap();
+    let entries = listing["entries"].as_array().unwrap();
+    entries.iter().find(|e| e["name"] == name).unwrap().clone()
+}
+
+async fn version(server: &TestServer, dir: &str, name: &str) -> String {
+    let entry = listed(server, dir, name).await;
+    entry["version"].as_str().unwrap().to_owned()
+}
+
+/// What a client puts into the URL of a file when the listing says no version.
+async fn by_time_and_size(server: &TestServer, dir: &str, name: &str) -> String {
+    let entry = listed(server, dir, name).await;
+    format!("{}-{}", entry["modified"], entry["size"])
+}
+
+/// Whether the receiver may use what it got from this URL without asking again, and what it got.
+async fn fetched(server: &TestServer, path: &str) -> (bool, Vec<u8>) {
+    let res = send(server, "GET", path).await;
+    assert_eq!(res.status(), 200, "{path}");
+    let cache = res.headers()["cache-control"].to_str().unwrap().to_owned();
+    let kept = cache == "private, max-age=31536000, immutable";
+    assert!(kept || cache == "private, no-cache", "{path}: {cache}");
+    (kept, res.bytes().await.unwrap().to_vec())
+}
+
+fn kept(data: &str) -> (bool, Vec<u8>) {
+    (true, data.into())
+}
+
+fn checked(data: &str) -> (bool, Vec<u8>) {
+    (false, data.into())
+}
+
+#[tokio::test]
+async fn a_url_which_names_the_content_is_kept() {
+    let server = TestServer::start().await;
+    let a = post_attachment(&server, "a.txt", "old").await;
+    put(&server, "/api/shared/new.txt", "newer").await;
+    put(&server, "/api/shared/s.txt", "first").await;
+    let by_id = format!("/api/files/{}", a.id);
+    let by_name = "/api/shared/attachments/a.txt";
+    let file = "/api/shared/s.txt";
+    let old = version(&server, "attachments", "a.txt").await;
+    let first = version(&server, "", "s.txt").await;
+    let first_time = by_time_and_size(&server, "", "s.txt").await;
+    let posted = by_time_and_size(&server, "attachments", "a.txt").await;
+
+    for path in [&by_id, by_name] {
+        let url = format!("{path}?v={old}");
+        assert_eq!(fetched(&server, &url).await, kept("old"));
+        // Without a version, or with only the size, the URL stays the same through an overwrite
+        assert_eq!(fetched(&server, path).await, checked("old"));
+        let sized = format!("{path}?v=3");
+        assert_eq!(fetched(&server, &sized).await, checked("old"));
+    }
+    // An overwrite keeps the time an attachment was posted, so the time names no content of it
+    let timed = format!("{by_name}?v={posted}");
+    assert_eq!(fetched(&server, &timed).await, checked("old"));
+    let url = format!("{file}?x=1&v={first}");
+    assert_eq!(fetched(&server, &url).await, kept("first"));
+    // The time and size are no version: an overwrite in place can keep both
+    let timed = format!("{file}?v={first_time}");
+    assert_eq!(fetched(&server, &timed).await, checked("first"));
+
+    // The answer that it did not change says the same, and a failure is not kept
+    let url = format!("{by_id}?v={old}");
+    let tag = send(&server, "GET", &url).await.headers()["etag"].clone();
+    let res = request(&server, "GET", &url)
+        .header("If-None-Match", tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 304);
+    let cache = res.headers()["cache-control"].to_str().unwrap();
+    assert!(cache.contains("immutable"), "{cache}");
+    let res = request(&server, "GET", &url)
+        .header("Range", "bytes=100-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 416);
+    assert_eq!(res.headers()["cache-control"], "private, no-cache");
+
+    let copied = operate(&server, "copy", "new.txt", "attachments/a.txt").await;
+    assert_eq!(copied, 200);
+    put(&server, file, "second").await;
+    let new = version(&server, "attachments", "a.txt").await;
+    let second = version(&server, "", "s.txt").await;
+    assert_ne!(new, old);
+    assert_ne!(second, first);
+
+    for path in [&by_id, by_name] {
+        let stale = format!("{path}?v={old}");
+        assert_eq!(fetched(&server, &stale).await, checked("newer"));
+        let url = format!("{path}?v={new}");
+        assert_eq!(fetched(&server, &url).await, kept("newer"));
+    }
+    let stale = format!("{file}?v={first}");
+    assert_eq!(fetched(&server, &stale).await, checked("second"));
+    let url = format!("{file}?v={second}");
+    assert_eq!(fetched(&server, &url).await, kept("second"));
+}
+
+fn png(red: u8) -> Vec<u8> {
+    let pixels = image::RgbImage::from_pixel(64, 64, image::Rgb([red, 0, 0]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn a_thumbnail_is_kept_under_the_version_of_its_attachment() {
+    let server = TestServer::start().await;
+    let part = reqwest::multipart::Part::bytes(png(10))
+        .file_name("pic.png")
+        .mime_str("image/png")
+        .unwrap();
+    let res = request(&server, "POST", "/api/files")
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .unwrap();
+    let att: Attachment = res.json().await.unwrap();
+    assert!(att.has_thumb);
+    let mut ws = server.ws(ALICE).await;
+    ws.post_with(ClientEvent::MessageSend {
+        client_id: "c-pic".into(),
+        body: String::new(),
+        attachment_ids: vec![att.id.clone()],
+        reply_to: None,
+        silent: false,
+    })
+    .await;
+    let thumb = format!("/api/files/{}/thumb", att.id);
+    let old = version(&server, "attachments", &att.file_name).await;
+    let before = fetched(&server, &format!("{thumb}?v={old}")).await;
+    assert!(before.0);
+
+    let res = request(&server, "PUT", "/api/shared/other.png")
+        .body(png(250))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    let to = format!("attachments/{}", att.file_name);
+    assert_eq!(operate(&server, "copy", "other.png", &to).await, 200);
+    let new = version(&server, "attachments", &att.file_name).await;
+    assert_ne!(new, old);
+
+    let stale = fetched(&server, &format!("{thumb}?v={old}")).await;
+    assert!(!stale.0);
+    assert_ne!(stale.1, before.1);
+    let after = fetched(&server, &format!("{thumb}?v={new}")).await;
+    assert_eq!(after, (true, stale.1));
+}
+
 #[tokio::test]
 async fn a_rename_which_fails_keeps_the_attachment_it_would_replace() {
     let server = TestServer::start().await;
@@ -269,10 +432,7 @@ async fn an_overwrite_over_webdav_puts_the_source_at_the_destination() {
     .await;
     assert_eq!(moved, 204);
     assert_eq!(content(&server, &a_url).await, ok("aaa"));
-    assert_eq!(
-        content(&server, "/dav/attachments/b.txt").await,
-        ok("aaa")
-    );
+    assert_eq!(content(&server, "/dav/attachments/b.txt").await, ok("aaa"));
     assert!(!body_of(&server, "a.txt").exists());
     let gone = send(&server, "GET", &format!("/api/files/{}", b.id)).await;
     assert_eq!(gone.status(), 410);

@@ -113,11 +113,11 @@ fn run(src: &Path, out: &Path) -> Result<(), String> {
     }
 }
 
-/// 置き場の中の、このファイルのサムネイルの名前（場所と、更新日時・大きさで決まる）。
+/// 置き場の中の、このファイルのサムネイルの名前（場所と、中身の版で決まる）。
 ///
 /// 同じ場所のファイルが変わると名前も変わるので、古いサムネイルを返すことはない。
-pub fn cache_path(dir: &Path, real: &Path, modified_ns: i128, size: u64) -> PathBuf {
-    dir.join(format!("{}-{modified_ns}-{size}.webp", key_of(real)))
+pub fn cache_path(dir: &Path, real: &Path, version: &str) -> PathBuf {
+    dir.join(format!("{}-{version}.webp", key_of(real)))
 }
 
 /// 場所から決まる名前の前半（古い版を消すときの目印にもなる）。
@@ -238,16 +238,11 @@ mod tests {
     fn cache_name_follows_the_file() {
         let dir = Path::new("/c");
         let a = Path::new("/data/shared/a.pdf");
-        assert_eq!(cache_path(dir, a, 1, 2), cache_path(dir, a, 1, 2));
+        assert_eq!(cache_path(dir, a, "1"), cache_path(dir, a, "1"));
+        assert_ne!(cache_path(dir, a, "1"), cache_path(dir, a, "2"), "版");
         assert_ne!(
-            cache_path(dir, a, 1, 2),
-            cache_path(dir, a, 3, 2),
-            "更新日時"
-        );
-        assert_ne!(cache_path(dir, a, 1, 2), cache_path(dir, a, 1, 3), "大きさ");
-        assert_ne!(
-            cache_path(dir, a, 1, 2),
-            cache_path(dir, Path::new("/data/shared/b.pdf"), 1, 2),
+            cache_path(dir, a, "1"),
+            cache_path(dir, Path::new("/data/shared/b.pdf"), "1"),
             "場所"
         );
     }

@@ -1,7 +1,5 @@
 //! `/api/files`（アップロードと配信）。
 
-use std::time::UNIX_EPOCH;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, Request, State};
@@ -100,7 +98,8 @@ pub(crate) async fn get(
     let row = find(&state, &id).await?;
     let path = files::read_path(&state, &row.id).await?;
     let disposition = content_disposition(&row.mime, &row.file_name);
-    serve(path, &row.mime, disposition, req).await
+    let source = Source::of(&path);
+    serve(path, &row.mime, disposition, req, source).await
 }
 
 /// 投稿前のアップロードを取り消す（本人のもので、まだどの本文にも投稿されていないもの。それ以外は 403）。
@@ -122,7 +121,13 @@ pub(crate) async fn thumb(
     if !row.has_thumb {
         return Err(AppError::not_found("サムネイルがありません"));
     }
-    let path = match files::mapped_body(&state, &row.id).await? {
+    let mapped = files::mapped_body(&state, &row.id).await?;
+    // サムネイルより先に読む。作る間に上書きされても、返すものが版より古くなることはない
+    let source = match &mapped {
+        Some(body) => Source::of(body),
+        None => Source::of(&files::file_path(&state.config, &row.id)),
+    };
+    let path = match mapped {
         Some(source) => {
             crate::thumb_cache::cached(
                 state.config.thumbs_dir(),
@@ -133,7 +138,8 @@ pub(crate) async fn thumb(
         }
         None => files::thumb_path(&state.config, &row.id),
     };
-    serve(path, "image/webp", HeaderValue::from_static("inline"), req).await
+    let disposition = HeaderValue::from_static("inline");
+    serve(path, "image/webp", disposition, req, source).await
 }
 
 async fn find(state: &SharedState, id: &str) -> AppResult<FileRow> {
@@ -150,14 +156,41 @@ async fn find(state: &SharedState, id: &str) -> AppResult<FileRow> {
     Ok(row)
 }
 
-/// ファイルを配信する（GET・HEAD）。添付も共有フォルダのファイルも、同じ URL のまま中身が上書きされる
-/// ので、受け取った側には保存させたうえで、毎回確認させる。変わっていなければ、本体の無い 304 を返す。
+/// The content an answer is made from, and its version as read before the content was
+pub(crate) struct Source {
+    path: std::path::PathBuf,
+    version: Option<String>,
+}
+
+impl Source {
+    pub(crate) fn of(path: &std::path::Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            version: files::version_at(path),
+        }
+    }
+}
+
+/// ファイルを配信する（GET・HEAD）。添付も共有フォルダのファイルも、中身は上書きされる。URL の `v` が
+/// 今の中身の版なら、その URL の中身は変わらないので、確認なしで使わせる。それ以外は、
+/// 保存させたうえで毎回確認させ、変わっていなければ本体の無い 304 を返す。
+///
+/// `source` は返すものの元の中身（サムネイルなら、作る元のファイル）。
 pub(crate) async fn serve(
     path: std::path::PathBuf,
     mime: &str,
     disposition: HeaderValue,
     mut req: Request,
+    source: Source,
 ) -> AppResult<Response> {
+    let named = source.version.as_deref().is_some_and(|version| {
+        req.uri().query().is_some_and(|query| {
+            query
+                .split('&')
+                .filter_map(|pair| pair.strip_prefix("v="))
+                .any(|v| v == version)
+        })
+    });
     let meta = match tokio::fs::metadata(&path).await {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -166,7 +199,7 @@ pub(crate) async fn serve(
         Err(err) => return Err(err.into()),
     };
     // 中身より先に読む。あとで上書きされても、返す中身がタグより古くなることはない
-    let tag = entity_tag(&meta);
+    let tag = format!("\"{}\"", files::content_version(&meta));
     let asked = req.headers_mut();
     let unchanged = asked
         .get_all(header::IF_NONE_MATCH)
@@ -192,6 +225,11 @@ pub(crate) async fn serve(
         res.map(Body::new)
     };
 
+    // 範囲の指定の誤りなどの失敗は、持たせない。版を読んでから中身を開くまでに上書きされたときも、
+    // 返すのはその版の中身ではない。開いたあとの今、もう一度読んで比べる
+    let keep = named
+        && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED)
+        && files::version_at(&source.path) == source.version;
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_DISPOSITION, disposition);
     headers.insert(
@@ -200,29 +238,17 @@ pub(crate) async fn serve(
     );
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
+        HeaderValue::from_static(if keep {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-cache"
+        }),
     );
     headers.insert(
         header::ETAG,
         HeaderValue::from_str(&tag).map_err(AppError::internal)?,
     );
     Ok(res)
-}
-
-/// 同じ URL の版どうしを見分けるタグ。中身を読むと大きなファイルで遅いので、ファイルの情報から作る。
-/// 上書きは新しいファイルへの差し替えなので、大きさと時刻が同じでもファイルの番号が変わる。名前の
-/// 変更では変わらない。
-fn entity_tag(meta: &std::fs::Metadata) -> String {
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    #[cfg(unix)]
-    let file = std::os::unix::fs::MetadataExt::ino(meta);
-    #[cfg(not(unix))]
-    let file = 0;
-    format!("\"{:x}-{modified:x}-{file:x}\"", meta.len())
 }
 
 /// 画像・動画・音声はその場で表示し、それ以外はダウンロードさせる。
@@ -260,6 +286,32 @@ fn bad_multipart(err: axum::extract::multipart::MultipartError) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn kept(path: &std::path::Path, source: Source) -> bool {
+        let uri = format!("/a?v={}", source.version.as_deref().unwrap());
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let disposition = HeaderValue::from_static("inline");
+        let res = serve(path.to_owned(), "text/plain", disposition, req, source)
+            .await
+            .unwrap();
+        let cache = res.headers()[header::CACHE_CONTROL].to_str().unwrap();
+        cache.contains("immutable")
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_not_kept_when_the_content_changed_after_its_version_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "old").unwrap();
+        let before = Source::of(&path);
+        assert!(kept(&path, Source::of(&path)).await);
+
+        // Overwritten as the server does it, by putting a new file in its place
+        let next = dir.path().join("next");
+        std::fs::write(&next, "newer").unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        assert!(!kept(&path, before).await);
+    }
 
     #[test]
     fn builds_content_disposition() {

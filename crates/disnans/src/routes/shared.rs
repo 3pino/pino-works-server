@@ -15,11 +15,12 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use dav_server::fs::{DavFile, FsError, OpenOptions};
-use disnans_shared::{SharedEntry, SharedKind, SharedListing, SharedOp, SharedSize};
+use disnans_shared::{SharedEntry, SharedKind, SharedOp, SharedSize};
 use futures_util::StreamExt;
 
 use super::files;
 use crate::error::{AppError, AppResult};
+use crate::files::version_at;
 use crate::state::SharedState;
 use crate::thumb_cache::{self, Preview};
 use crate::webdav::fs::{Listed, SharedFs, rel};
@@ -34,8 +35,27 @@ fn segments(path: &str) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn entry(path: &str, l: &Listed) -> SharedEntry {
-    SharedEntry {
+/// [`SharedEntry`] and what this server says beside it. Kept apart from the shared type, so that a server
+/// built with an earlier version of the shared crate can add the field on its own. A client that does not know
+/// it ignores it.
+#[derive(serde::Serialize)]
+pub(crate) struct Entry {
+    #[serde(flatten)]
+    entry: SharedEntry,
+    /// For a file: what the `v` of its URL is for the receiver to keep the content without asking again
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+}
+
+/// `SharedListing` of [`Entry`]
+#[derive(serde::Serialize)]
+pub(crate) struct Listing {
+    path: String,
+    entries: Vec<Entry>,
+}
+
+pub(super) fn entry(path: &str, l: &Listed) -> Entry {
+    let entry = SharedEntry {
         name: l.name.clone(),
         path: path.to_owned(),
         kind: if l.meta.dir {
@@ -49,6 +69,10 @@ pub(super) fn entry(path: &str, l: &Listed) -> SharedEntry {
         message_id: l.message_id.clone(),
         file_id: l.file_id.clone(),
         trash: l.trash.clone(),
+    };
+    Entry {
+        entry,
+        version: l.body.as_deref().and_then(version_at),
     }
 }
 
@@ -86,9 +110,9 @@ fn map_err(e: FsError) -> AppError {
     }
 }
 
-async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<SharedListing> {
+async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<Listing> {
     let items = fs.list(segs).await.map_err(map_err)?;
-    Ok(SharedListing {
+    Ok(Listing {
         path: rel(segs),
         entries: items
             .iter()
@@ -100,7 +124,7 @@ async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<SharedListing> {
 pub(crate) async fn list_root(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
-) -> AppResult<Json<SharedListing>> {
+) -> AppResult<Json<Listing>> {
     let fs = SharedFs::new(&state, &user.id);
     Ok(Json(listing(&fs, &[]).await?))
 }
@@ -125,13 +149,15 @@ pub(crate) async fn get(
         return Ok(Json(listing(&fs, &segs).await?).into_response());
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
+    // 中身やサムネイルより先に読む
+    let source = files::Source::of(&target.path);
     if query.thumb.is_some() {
         let preview = if found.file_id.is_some() {
             Preview::Attachment
         } else {
             Preview::Pdf
         };
-        return thumbnail(&state, target.path, preview, req).await;
+        return thumbnail(&state, target.path, preview, source, req).await;
     }
     let (mime, disposition) = match &target.mime {
         Some(m) => (m.clone(), files::content_disposition(m, &found.name)),
@@ -140,7 +166,7 @@ pub(crate) async fn get(
             (m.to_owned(), files::content_disposition(m, &found.name))
         }
     };
-    files::serve(target.path, &mime, disposition, req).await
+    files::serve(target.path, &mime, disposition, req, source).await
 }
 
 /// 共有の実体からサムネイルを作り、`thumbs/` に再利用できる形で置く。
@@ -148,10 +174,12 @@ async fn thumbnail(
     state: &SharedState,
     real: std::path::PathBuf,
     preview: Preview,
+    source: files::Source,
     req: Request,
 ) -> AppResult<Response> {
     let cache = thumb_cache::cached(state.config.thumbs_dir(), real, preview).await?;
-    files::serve(cache, "image/webp", HeaderValue::from_static("inline"), req).await
+    let disposition = HeaderValue::from_static("inline");
+    files::serve(cache, "image/webp", disposition, req, source).await
 }
 
 pub(crate) async fn put(
@@ -159,7 +187,7 @@ pub(crate) async fn put(
     CurrentUser(user): CurrentUser<User>,
     Path(path): Path<String>,
     body: Body,
-) -> AppResult<Json<SharedEntry>> {
+) -> AppResult<Json<Entry>> {
     let fs = SharedFs::new(&state, &user.id);
     let segs = segments(&path);
     refuse_reserved(&segs)?;
@@ -205,7 +233,7 @@ pub(crate) async fn ops(
     State(state): State<SharedState>,
     CurrentUser(user): CurrentUser<User>,
     Json(op): Json<SharedOp>,
-) -> AppResult<Json<SharedEntry>> {
+) -> AppResult<Json<Entry>> {
     let fs = SharedFs::new(&state, &user.id);
     let to = match op {
         SharedOp::Mkdir { path } => {

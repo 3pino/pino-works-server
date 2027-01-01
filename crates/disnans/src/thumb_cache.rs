@@ -2,9 +2,9 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{AppError, AppResult};
+use crate::files::content_version;
 use crate::image_proc::{self, Kind};
 use crate::{noreplace, pdf_thumb};
 
@@ -28,9 +28,8 @@ pub(crate) async fn cached(dir: PathBuf, source: PathBuf, preview: Preview) -> A
     if !before.is_file() {
         return Err(not_found());
     }
-    let modified = before.modified()?;
-    let size = before.len();
-    let cache = pdf_thumb::cache_path(&dir, &source, stamp(modified), size);
+    let version = content_version(&before);
+    let cache = pdf_thumb::cache_path(&dir, &source, &version);
     if tokio::fs::symlink_metadata(&cache)
         .await
         .is_ok_and(|meta| meta.is_file())
@@ -41,7 +40,7 @@ pub(crate) async fn cached(dir: PathBuf, source: PathBuf, preview: Preview) -> A
     tokio::task::spawn_blocking(move || {
         // Cancellation of the HTTP request does not cancel the blocking work.
         let _guards = (_path, _slot);
-        generate(&dir, &source, &cache, preview, modified, size).map(|()| cache)
+        generate(&dir, &source, &cache, preview, &version).map(|()| cache)
     })
     .await
     .map_err(AppError::internal)?
@@ -55,24 +54,16 @@ fn not_found() -> AppError {
     AppError::not_found("サムネイルがありません")
 }
 
-fn stamp(time: SystemTime) -> i128 {
-    match time.duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => elapsed.as_nanos() as i128,
-        Err(before) => -(before.duration().as_nanos() as i128),
-    }
-}
-
 fn generate(
     dir: &Path,
     source: &Path,
     cache: &Path,
     preview: Preview,
-    modified: SystemTime,
-    size: u64,
+    version: &str,
 ) -> Result<(), String> {
     let check = || {
         let meta = std::fs::symlink_metadata(source).map_err(|err| err.to_string())?;
-        if meta.is_file() && meta.len() == size && meta.modified().ok() == Some(modified) {
+        if meta.is_file() && content_version(&meta) == version {
             Ok(())
         } else {
             Err("Source changed while generating a thumbnail".to_owned())
@@ -117,7 +108,41 @@ fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// A rename can put another file of the same size and time in place of one with a thumbnail
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_file_of_the_same_size_and_time_gets_its_own_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.bmp");
+        let other = tmp.path().join("other.bmp");
+        let cache = tmp.path().join("thumbs");
+        std::fs::create_dir(&cache).unwrap();
+        image::RgbImage::new(8, 8).save(&source).unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+            .save(&other)
+            .unwrap();
+        let t = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        for path in [&source, &other] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(t))
+                .unwrap();
+        }
+        let size = |path: &Path| std::fs::metadata(path).unwrap().len();
+        assert_eq!(size(&source), size(&other));
+
+        let first = cached(cache.clone(), source.clone(), Preview::Attachment)
+            .await
+            .unwrap();
+        let black = std::fs::read(first).unwrap();
+        std::fs::rename(&other, &source).unwrap();
+        let second = cached(cache, source, Preview::Attachment).await.unwrap();
+        assert_ne!(std::fs::read(second).unwrap(), black);
+    }
 
     #[tokio::test]
     async fn caches_by_full_modification_time_and_can_rebuild() {

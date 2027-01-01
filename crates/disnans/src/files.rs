@@ -4,7 +4,7 @@
 //! アップロード中は `<data_dir>/tmp/` に書き、終わったら移す。
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use crate::config::Config;
 use crate::db;
@@ -19,6 +19,30 @@ const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 pub fn file_path(config: &Config, id: &str) -> PathBuf {
     config.files_dir().join(id)
+}
+
+/// 中身の版。同じ URL の中身が替わったことを見分ける。中身を読むと大きなファイルで遅いので、ファイルの
+/// 情報から作る。上書きは新しいファイルへの差し替えなので、大きさと時刻が同じでもファイルの番号が
+/// 変わる。名前の変更では変わらない。
+pub(crate) fn content_version(meta: &std::fs::Metadata) -> String {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    #[cfg(unix)]
+    let file = std::os::unix::fs::MetadataExt::ino(meta);
+    #[cfg(not(unix))]
+    let file = 0;
+    format!("{:x}-{modified:x}-{file:x}", meta.len())
+}
+
+/// `path` のファイルの版。ファイルが無ければ None。
+pub(crate) fn version_at(path: &Path) -> Option<String> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| content_version(&meta))
 }
 
 /// Resolve a public attachment's bytes without changing its HTTP name or ID.
