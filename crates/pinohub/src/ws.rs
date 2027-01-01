@@ -106,7 +106,10 @@ pub async fn handler(
     CurrentUser(user): CurrentUser<Profile>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.on_upgrade(move |socket| run(state, user, socket))
+    // What a message takes in memory is many times its size. The largest a device sends is an `up`,
+    // which pinohub keeps to 256 KiB.
+    ws.max_message_size(1 << 20)
+        .on_upgrade(move |socket| run(state, user, socket))
 }
 
 /// Hands an `up` to its app's handler and sends the replies to this device.

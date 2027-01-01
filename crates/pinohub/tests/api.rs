@@ -479,6 +479,23 @@ async fn a_peer_message_reaches_only_a_connected_device_of_the_same_user() {
 }
 
 #[tokio::test]
+async fn a_message_over_the_limit_ends_the_connection() {
+    let s = DevServer::start().await;
+    let mut laptop = connect(&s, ALICE, LAPTOP).await;
+    let large = json!({ "type": "up", "app": "offsave", "data": "x".repeat(2 << 20) });
+    // The server may close before all of it is sent
+    let _ = laptop.send(Message::Text(large.to_string().into())).await;
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(m)) = laptop.next().await {
+            if matches!(m, Message::Close(_)) {
+                break;
+            }
+        }
+    });
+    end.await.expect("the connection ends");
+}
+
+#[tokio::test]
 async fn tagged_devices_are_not_one_users() {
     let s = DevServer::start().await;
     let _phone = connect(&s, "tagged-devices", PHONE).await;
