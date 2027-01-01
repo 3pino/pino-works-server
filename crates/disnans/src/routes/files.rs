@@ -1,7 +1,5 @@
 //! `/api/files`（アップロードと配信）。
 
-use std::time::UNIX_EPOCH;
-
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query, Request, State};
@@ -100,7 +98,8 @@ pub(crate) async fn get(
     let row = find(&state, &id).await?;
     let path = files::read_path(&state, &row.id).await?;
     let disposition = content_disposition(&row.mime, &row.file_name);
-    serve(path, &row.mime, disposition, req).await
+    let version = files::version_at(&path);
+    serve(path, &row.mime, disposition, req, version.as_slice()).await
 }
 
 /// 投稿前のアップロードを取り消す（本人のもので、まだどの本文にも投稿されていないもの。それ以外は 403）。
@@ -122,7 +121,13 @@ pub(crate) async fn thumb(
     if !row.has_thumb {
         return Err(AppError::not_found("サムネイルがありません"));
     }
-    let path = match files::mapped_body(&state, &row.id).await? {
+    let mapped = files::mapped_body(&state, &row.id).await?;
+    // サムネイルより先に読む。作る間に上書きされても、返すものが版より古くなることはない
+    let version = match &mapped {
+        Some(source) => files::version_at(source),
+        None => files::version_at(&files::file_path(&state.config, &row.id)),
+    };
+    let path = match mapped {
         Some(source) => {
             crate::thumb_cache::cached(
                 state.config.thumbs_dir(),
@@ -133,7 +138,8 @@ pub(crate) async fn thumb(
         }
         None => files::thumb_path(&state.config, &row.id),
     };
-    serve(path, "image/webp", HeaderValue::from_static("inline"), req).await
+    let disposition = HeaderValue::from_static("inline");
+    serve(path, "image/webp", disposition, req, version.as_slice()).await
 }
 
 async fn find(state: &SharedState, id: &str) -> AppResult<FileRow> {
@@ -150,14 +156,24 @@ async fn find(state: &SharedState, id: &str) -> AppResult<FileRow> {
     Ok(row)
 }
 
-/// ファイルを配信する（GET・HEAD）。添付も共有フォルダのファイルも、同じ URL のまま中身が上書きされる
-/// ので、受け取った側には保存させたうえで、毎回確認させる。変わっていなければ、本体の無い 304 を返す。
+/// ファイルを配信する（GET・HEAD）。添付も共有フォルダのファイルも、中身は上書きされる。URL の `v` が
+/// 今の中身を指すとき（`names` のどれか）は、その URL の中身は変わらないので、確認なしで使わせる。
+/// それ以外は、保存させたうえで毎回確認させ、変わっていなければ本体の無い 304 を返す。
+///
+/// `names` は、返すものの元の中身を指す値。元の中身より先に読んでおく。
 pub(crate) async fn serve(
     path: std::path::PathBuf,
     mime: &str,
     disposition: HeaderValue,
     mut req: Request,
+    names: &[String],
 ) -> AppResult<Response> {
+    let named = req.uri().query().is_some_and(|query| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.strip_prefix("v="))
+            .any(|v| names.iter().any(|name| name == v))
+    });
     let meta = match tokio::fs::metadata(&path).await {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -166,7 +182,7 @@ pub(crate) async fn serve(
         Err(err) => return Err(err.into()),
     };
     // 中身より先に読む。あとで上書きされても、返す中身がタグより古くなることはない
-    let tag = entity_tag(&meta);
+    let tag = format!("\"{}\"", files::content_version(&meta));
     let asked = req.headers_mut();
     let unchanged = asked
         .get_all(header::IF_NONE_MATCH)
@@ -192,6 +208,8 @@ pub(crate) async fn serve(
         res.map(Body::new)
     };
 
+    // 範囲の指定の誤りなどの失敗は、持たせない
+    let keep = named && (res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED);
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_DISPOSITION, disposition);
     headers.insert(
@@ -200,29 +218,17 @@ pub(crate) async fn serve(
     );
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
+        HeaderValue::from_static(if keep {
+            "private, max-age=31536000, immutable"
+        } else {
+            "private, no-cache"
+        }),
     );
     headers.insert(
         header::ETAG,
         HeaderValue::from_str(&tag).map_err(AppError::internal)?,
     );
     Ok(res)
-}
-
-/// 同じ URL の版どうしを見分けるタグ。中身を読むと大きなファイルで遅いので、ファイルの情報から作る。
-/// 上書きは新しいファイルへの差し替えなので、大きさと時刻が同じでもファイルの番号が変わる。名前の
-/// 変更では変わらない。
-fn entity_tag(meta: &std::fs::Metadata) -> String {
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    #[cfg(unix)]
-    let file = std::os::unix::fs::MetadataExt::ino(meta);
-    #[cfg(not(unix))]
-    let file = 0;
-    format!("\"{:x}-{modified:x}-{file:x}\"", meta.len())
 }
 
 /// 画像・動画・音声はその場で表示し、それ以外はダウンロードさせる。

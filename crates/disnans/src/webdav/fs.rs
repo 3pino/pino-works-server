@@ -126,6 +126,8 @@ pub struct Listed {
     pub mime: Option<String>,
     /// ゴミ箱の仮想の名前空間の中の位置（ゴミ箱の中のものだけ）。
     pub trash: Option<SharedTrashNode>,
+    /// ファイルの本体の場所（版を作るため。ゴミ箱の直下の項目とフォルダには無い）。
+    pub body: Option<PathBuf>,
 }
 
 impl Listed {
@@ -144,6 +146,7 @@ impl Listed {
             message_id: None,
             mime,
             trash: Some(trash),
+            body: None,
         }
     }
 
@@ -155,6 +158,7 @@ impl Listed {
             message_id: None,
             mime: None,
             trash: None,
+            body: None,
         }
     }
 }
@@ -353,6 +357,7 @@ impl SharedFs {
                 message_id: None,
                 mime: None,
                 trash: None,
+                body: m.is_file().then(|| entry.path()),
             });
         }
         Ok(out)
@@ -403,6 +408,9 @@ impl SharedFs {
                             ),
                             Entry::Dir => (None, None, None, Meta::dir()),
                         };
+                        let body = file_id
+                            .is_some()
+                            .then(|| self.state.config.attachments_dir().join(&c.name));
                         Listed {
                             name: c.name,
                             meta,
@@ -410,6 +418,7 @@ impl SharedFs {
                             message_id,
                             mime,
                             trash: None,
+                            body,
                         }
                     })
                     .collect())
