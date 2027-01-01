@@ -326,7 +326,23 @@ pub(crate) async fn handle(
                 return Err(AppError::bad_request("このイベントは送れません"));
             }
             let message: String = message.chars().take(300).collect();
-            emit(state, &user.id, Some(device_id), kind, &message).await?;
+            // 上限は全デバイスの合計で決まるので、同じ制限の到達は、人ごとに 1 回だけ通知する。前の版のアプリは key を送らない
+            let limit = extra
+                .key
+                .filter(|_| kind == EventKind::LimitReached)
+                .map(|key| (user.id.clone(), key));
+            if let Some(limit) = &limit
+                && !state.reported_limits.lock().unwrap().insert(limit.clone())
+            {
+                return Ok(vec![]);
+            }
+            if let Err(e) = emit(state, &user.id, Some(device_id), kind, &message).await {
+                // 通知できていないので、次の報告で通知する
+                if let Some(limit) = &limit {
+                    state.reported_limits.lock().unwrap().remove(limit);
+                }
+                return Err(e);
+            }
             Ok(vec![])
         }
         DeviceMsg::Bye => {

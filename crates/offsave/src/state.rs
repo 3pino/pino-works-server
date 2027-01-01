@@ -19,6 +19,8 @@ pub struct AppState {
     pub auth: Auth,
     /// 監視が外れたが、まだ友達に通知していない（猶予中の）デバイス。
     pub pending_loss: Mutex<HashSet<String>>,
+    /// 友達に通知した「制限に達しました」の（利用者, 制限のキー）。メモリのみなので、再起動の直後は、もう一度通知することがある。
+    pub reported_limits: Mutex<HashSet<(String, String)>>,
     /// pinohub の push（ホストがつなぐ）。無ければ WebSocket だけで送る。
     pub push: Option<Arc<dyn PushSink>>,
     /// pinohub 経由（`up`）のデバイスへの道。
@@ -37,6 +39,7 @@ impl AppState {
             hub: Hub::default(),
             auth,
             pending_loss: Mutex::default(),
+            reported_limits: Mutex::default(),
             push: None,
             up_routes: UpRoutes::default(),
         }
