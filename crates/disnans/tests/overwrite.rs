@@ -178,7 +178,7 @@ async fn version(server: &TestServer, dir: &str, name: &str) -> String {
     entry["version"].as_str().unwrap().to_owned()
 }
 
-/// The URL a client makes for a file of the share when the listing says no version.
+/// What a client puts into the URL of a file when the listing says no version.
 async fn by_time_and_size(server: &TestServer, dir: &str, name: &str) -> String {
     let entry = listed(server, dir, name).await;
     format!("{}-{}", entry["modified"], entry["size"])
@@ -227,10 +227,11 @@ async fn a_url_which_names_the_content_is_kept() {
     // An overwrite keeps the time an attachment was posted, so the time names no content of it
     let timed = format!("{by_name}?v={posted}");
     assert_eq!(fetched(&server, &timed).await, checked("old"));
-    for v in [&first, &first_time] {
-        let url = format!("{file}?x=1&v={v}");
-        assert_eq!(fetched(&server, &url).await, kept("first"));
-    }
+    let url = format!("{file}?x=1&v={first}");
+    assert_eq!(fetched(&server, &url).await, kept("first"));
+    // The time and size are no version: an overwrite in place can keep both
+    let timed = format!("{file}?v={first_time}");
+    assert_eq!(fetched(&server, &timed).await, checked("first"));
 
     // The answer that it did not change says the same, and a failure is not kept
     let url = format!("{by_id}?v={old}");
@@ -265,10 +266,8 @@ async fn a_url_which_names_the_content_is_kept() {
         let url = format!("{path}?v={new}");
         assert_eq!(fetched(&server, &url).await, kept("newer"));
     }
-    for v in [&first, &first_time] {
-        let url = format!("{file}?v={v}");
-        assert_eq!(fetched(&server, &url).await, checked("second"));
-    }
+    let stale = format!("{file}?v={first}");
+    assert_eq!(fetched(&server, &stale).await, checked("second"));
     let url = format!("{file}?v={second}");
     assert_eq!(fetched(&server, &url).await, kept("second"));
 }
@@ -276,9 +275,7 @@ async fn a_url_which_names_the_content_is_kept() {
 fn png(red: u8) -> Vec<u8> {
     let pixels = image::RgbImage::from_pixel(64, 64, image::Rgb([red, 0, 0]));
     let mut out = std::io::Cursor::new(Vec::new());
-    pixels
-        .write_to(&mut out, image::ImageFormat::Png)
-        .unwrap();
+    pixels.write_to(&mut out, image::ImageFormat::Png).unwrap();
     out.into_inner()
 }
 
@@ -435,10 +432,7 @@ async fn an_overwrite_over_webdav_puts_the_source_at_the_destination() {
     .await;
     assert_eq!(moved, 204);
     assert_eq!(content(&server, &a_url).await, ok("aaa"));
-    assert_eq!(
-        content(&server, "/dav/attachments/b.txt").await,
-        ok("aaa")
-    );
+    assert_eq!(content(&server, "/dav/attachments/b.txt").await, ok("aaa"));
     assert!(!body_of(&server, "a.txt").exists());
     let gone = send(&server, "GET", &format!("/api/files/{}", b.id)).await;
     assert_eq!(gone.status(), 410);

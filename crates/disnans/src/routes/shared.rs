@@ -150,19 +150,14 @@ pub(crate) async fn get(
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
     // 中身やサムネイルより先に読む
-    let mut names: Vec<String> = version_at(&target.path).into_iter().collect();
-    // アプリは、版が無ければ更新時刻と大きさを URL に入れる。添付の更新時刻は投稿の時刻で、上書きで
-    // 変わらないので、添付では中身を指さない
-    if found.file_id.is_none() {
-        names.push(format!("{}-{}", found.meta.modified_ms(), found.meta.len));
-    }
+    let source = files::Source::of(&target.path);
     if query.thumb.is_some() {
         let preview = if found.file_id.is_some() {
             Preview::Attachment
         } else {
             Preview::Pdf
         };
-        return thumbnail(&state, target.path, preview, &names, req).await;
+        return thumbnail(&state, target.path, preview, source, req).await;
     }
     let (mime, disposition) = match &target.mime {
         Some(m) => (m.clone(), files::content_disposition(m, &found.name)),
@@ -171,7 +166,7 @@ pub(crate) async fn get(
             (m.to_owned(), files::content_disposition(m, &found.name))
         }
     };
-    files::serve(target.path, &mime, disposition, req, &names).await
+    files::serve(target.path, &mime, disposition, req, source).await
 }
 
 /// 共有の実体からサムネイルを作り、`thumbs/` に再利用できる形で置く。
@@ -179,12 +174,12 @@ async fn thumbnail(
     state: &SharedState,
     real: std::path::PathBuf,
     preview: Preview,
-    names: &[String],
+    source: files::Source,
     req: Request,
 ) -> AppResult<Response> {
     let cache = thumb_cache::cached(state.config.thumbs_dir(), real, preview).await?;
     let disposition = HeaderValue::from_static("inline");
-    files::serve(cache, "image/webp", disposition, req, names).await
+    files::serve(cache, "image/webp", disposition, req, source).await
 }
 
 pub(crate) async fn put(
