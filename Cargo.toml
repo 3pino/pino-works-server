@@ -8,11 +8,11 @@ version = "0.3.24"
 
 [workspace.dependencies]
 # Protocol types shared with each app's clients. Pinned to the app's release tag.
-disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.109" }
-offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.27" }
-pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", tag = "v0.3.27" }
+disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.110" }
+offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.28" }
+pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", tag = "v0.3.28" }
 # The engine, for the tests of the server only
-pinohub-sync-core = { git = "https://github.com/3pino/pinohub", tag = "v0.3.27" }
+pinohub-sync-core = { git = "https://github.com/3pino/pinohub", tag = "v0.3.28" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
