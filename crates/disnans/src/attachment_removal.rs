@@ -281,7 +281,7 @@ mod tests {
         let read = send("GET", None, "").await.unwrap();
         assert_eq!(to_bytes(read.into_body(), 32).await.unwrap(), "library");
 
-        // A move does not replace its target, and DELETE is permanent as in the original layout.
+        // A move does not replace its target, and DELETE keeps the body in the trash.
         post(&state, &user, "other.txt").await;
         let response = app.clone().oneshot(
             Request::builder()
@@ -299,7 +299,8 @@ mod tests {
         assert_eq!(fs::read(bodies.join("other.txt")).unwrap(), b"abc");
         assert_eq!(send("DELETE", None, "").await.unwrap().status(), 204);
         assert!(!bodies.join("lib.txt").exists());
-        assert!(crate::trash::list(&state).await.unwrap().is_empty());
+        let trashed = crate::trash::list(&state).await.unwrap();
+        assert_eq!(trashed[0].original_path, "attachments/lib.txt");
         assert_eq!(journaled(&state).await, 0);
         assert_eq!(send("PUT", None, "LIbrary").await.unwrap().status(), 201);
 

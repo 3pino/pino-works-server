@@ -4,7 +4,7 @@
 mod common;
 
 use common::TestServer;
-use disnans_shared::{Attachment, ClientEvent};
+use disnans_shared::{Attachment, ClientEvent, SharedTrashListing};
 
 const ALICE: &str = "alice@test";
 
@@ -229,6 +229,138 @@ async fn lock_and_unlock_are_available_for_windows_clients() {
         .await
         .unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
+}
+
+const LOCKINFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>tester</D:owner></D:lockinfo>"#;
+
+/// LOCKs the file and gives the `If` header which a holder of the lock sends.
+async fn lock(server: &TestServer, path: &str) -> String {
+    let res = dav(server, "LOCK", path)
+        .header("Timeout", "Second-3600")
+        .body(LOCKINFO)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let token = res.headers().get("lock-token").unwrap().to_str().unwrap();
+    format!("({token})")
+}
+
+async fn status(request: reqwest::RequestBuilder) -> u16 {
+    request.send().await.unwrap().status().as_u16()
+}
+
+async fn rename(server: &TestServer, from: &str, to: &str) -> u16 {
+    status(dav(server, "MOVE", from).header("Destination", server.url(to))).await
+}
+
+async fn text(server: &TestServer, path: &str) -> (u16, String) {
+    let res = dav(server, "GET", path).send().await.unwrap();
+    (res.status().as_u16(), res.text().await.unwrap())
+}
+
+/// Windows sends this DELETE by itself after a copy over a file was refused.
+#[tokio::test]
+async fn a_delete_under_the_lock_of_a_refused_put_keeps_the_attachment() {
+    let server = TestServer::start().await;
+    post_attachment(&server, "kept.txt", b"original").await;
+    let path = "/dav/attachments/kept.txt";
+    let held = lock(&server, path).await;
+    let put = dav(&server, "PUT", path)
+        .header("If", &held)
+        .body("changed");
+    assert_eq!(status(put).await, 409);
+    let delete = dav(&server, "DELETE", path).header("If", &held);
+    assert_eq!(status(delete).await, 423);
+    assert_eq!(text(&server, path).await, (200, "original".to_owned()));
+
+    // The lock is gone, so the file can be renamed and deleted although no UNLOCK came
+    let renamed = "/dav/attachments/renamed.txt";
+    assert_eq!(rename(&server, path, renamed).await, 201);
+    assert_eq!(status(dav(&server, "DELETE", renamed)).await, 204);
+}
+
+#[tokio::test]
+async fn other_deletes_under_a_lock_are_not_refused() {
+    let server = TestServer::start().await;
+    // Without a refused PUT
+    post_attachment(&server, "mine.txt", b"mine").await;
+    let path = "/dav/attachments/mine.txt";
+    let held = lock(&server, path).await;
+    let delete = dav(&server, "DELETE", path).header("If", &held);
+    assert_eq!(status(delete).await, 204);
+
+    // A new file is sent empty, and its content next
+    let path = "/dav/attachments/new.txt";
+    assert_eq!(status(dav(&server, "PUT", path).body("")).await, 201);
+    let held = lock(&server, path).await;
+    let put = dav(&server, "PUT", path).header("If", &held).body("new");
+    assert!(status(put).await < 300);
+    let delete = dav(&server, "DELETE", path).header("If", &held);
+    assert_eq!(status(delete).await, 204);
+}
+
+#[tokio::test]
+async fn an_attachment_deleted_over_webdav_can_be_restored() {
+    let server = TestServer::start().await;
+    let a = upload(&server, "gone.txt", b"original").await;
+    let mut ws = server.ws(ALICE).await;
+    ws.post_with(ClientEvent::MessageSend {
+        client_id: "c".into(),
+        body: String::new(),
+        attachment_ids: vec![a.id.clone()],
+        reply_to: None,
+        silent: false,
+    })
+    .await;
+    let path = "/dav/attachments/gone.txt";
+    // rclone: a refused PUT without a lock, then DELETE
+    assert_eq!(status(dav(&server, "PUT", path).body("changed")).await, 409);
+    assert_eq!(status(dav(&server, "DELETE", path)).await, 204);
+    let file = format!("/api/files/{}", a.id);
+    assert_eq!(text(&server, &file).await.0, 410);
+    assert!(server.messages("").await[0].attachments[0].deleted);
+
+    let trash: SharedTrashListing = server.get_json(ALICE, "/api/shared-trash").await;
+    let [entry] = trash.entries.as_slice() else {
+        panic!("{:?}", trash.entries);
+    };
+    assert_eq!(entry.original_path, "attachments/gone.txt");
+    let restore = server
+        .post_json(
+            ALICE,
+            "/api/shared-trash",
+            &serde_json::json!({"op": "restore", "id": entry.id}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restore.status(), 200);
+    assert_eq!(text(&server, &file).await, (200, "original".to_owned()));
+    assert!(!server.messages("").await[0].attachments[0].deleted);
+}
+
+/// The letters of a name can be composed (NFC) or not (NFD). Names on disk are composed.
+#[tokio::test]
+async fn a_decomposed_name_is_taken_by_the_composed_one() {
+    let server = TestServer::start().await;
+    // ガ-é.txt
+    let composed = "\u{30ac}-\u{e9}.txt";
+    let decomposed = "\u{30ab}\u{3099}-e\u{301}.txt";
+    let dav_path = format!("/dav/attachments/{composed}");
+    let put = dav(&server, "PUT", &dav_path).body("first");
+    assert_eq!(status(put).await, 201);
+    let other = format!("/dav/attachments/{decomposed}");
+    let put = dav(&server, "PUT", &other).body("second");
+    assert_eq!(status(put).await, 409);
+    let rest = format!("/api/shared/attachments/{decomposed}");
+    assert_eq!(status(dav(&server, "PUT", &rest).body("second")).await, 409);
+    assert_eq!(text(&server, &dav_path).await, (200, "first".to_owned()));
+
+    // A name which cannot be taken as it is
+    let unusable = "/dav/attachments/e\u{301}.txt";
+    assert_eq!(status(dav(&server, "PUT", unusable).body("x")).await, 403);
 }
 
 #[tokio::test]

@@ -46,6 +46,11 @@ pub fn path_of(name: &str) -> String {
     format!("attachments/{name}")
 }
 
+/// The attachment which holds `name` against a new one. Neither case nor the composition of letters tells names apart.
+pub(crate) async fn holder(pool: &SqlitePool, name: &str) -> sqlx::Result<Option<FileRow>> {
+    store::live_by_key(pool, &name_key(name)).await
+}
+
 pub(crate) fn exists() -> AppError {
     AppError::new(StatusCode::CONFLICT, "exists", "同じ名前の添付があります")
 }
@@ -267,7 +272,7 @@ pub async fn put(
     mime: String,
     mode: Put,
 ) -> AppResult<FileRow> {
-    if let Some(existing) = store::live_by_key(&state.pool, &key(name)).await? {
+    if let Some(existing) = holder(&state.pool, name).await? {
         if mode == Put::CreateOnly || !takes_content(&existing) {
             let _ = tokio::fs::remove_file(&tmp).await;
             return Err(exists());

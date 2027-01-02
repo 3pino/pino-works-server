@@ -33,9 +33,7 @@ use crate::db;
 use crate::state::SharedState;
 use crate::store::files as store_files;
 use crate::trash;
-use crate::webdav::names::{
-    TMP_PREFIX, is_internal, reserved_root, valid_name,
-};
+use crate::webdav::names::{TMP_PREFIX, is_internal, reserved_root, valid_name};
 use crate::webdav::tree::{self, ATTACHMENTS_DIR, Entry, Item};
 
 /// 共有フォルダへのアクセス。利用者（REST では本人、WebDAV では認証された本人）ごとに作る。
@@ -241,7 +239,8 @@ fn app_err(e: crate::error::AppError) -> FsError {
     match e.status.as_u16() {
         404 => FsError::NotFound,
         409 => FsError::Exists,
-        403 => FsError::Forbidden,
+        // 400 is a name which an attachment cannot have
+        400 | 403 => FsError::Forbidden,
         _ => FsError::GeneralFailure,
     }
 }
@@ -565,12 +564,9 @@ impl SharedFs {
             Area::Attachments(segs) => {
                 let name = attachment_name(&segs).ok_or(FsError::Forbidden)?.to_owned();
                 // 置き換えられないものは、本文を受け取る前に断る（書き終わりにも、もう一度確認する）
-                let existing = store_files::live_by_key(
-                    &self.state.pool,
-                    &crate::attachment_names::key(&name),
-                )
-                .await
-                .map_err(|_| FsError::GeneralFailure)?;
+                let existing = attachments::holder(&self.state.pool, &name)
+                    .await
+                    .map_err(|_| FsError::GeneralFailure)?;
                 if existing
                     .is_some_and(|row| options.create_new || !attachments::takes_content(&row))
                 {
@@ -695,6 +691,17 @@ impl SharedFs {
                 Ok(())
             }
         }
+    }
+
+    /// A WebDAV client also deletes on its own account (Windows after a copy which was refused, rclone before it
+    /// sends a file again), so an attachment deleted over WebDAV goes to the trash and can be restored.
+    async fn trash_attachment(&self, segs: &[String]) -> FsResult<()> {
+        let name = attachment_name(segs).ok_or(FsError::Forbidden)?;
+        let item = self.attachment(name).await?.ok_or(FsError::NotFound)?;
+        trash::trash_attachment(&self.state, &item.file_id)
+            .await
+            .map(|_| ())
+            .map_err(app_err)
     }
 
     /// 移動（名前の変更も）。`attachments/` の中どうし（別名だけ変わる）か、共有フォルダの中どうし。
@@ -1124,14 +1131,18 @@ impl DavFileSystem for SharedFs {
                 return Ok(());
             }
             let segs = segments(path).ok_or(FsError::Forbidden)?;
-            if let Area::Shared(s) = area(&segs) {
-                let p = self.real_path(&s, true)?;
-                if std::fs::symlink_metadata(&p)
-                    .map_err(|e| io_err(&e))?
-                    .is_dir()
-                {
-                    return Err(FsError::Forbidden);
+            match area(&segs) {
+                Area::Attachments(segs) => return self.trash_attachment(&segs).await,
+                Area::Shared(s) => {
+                    let p = self.real_path(&s, true)?;
+                    if std::fs::symlink_metadata(&p)
+                        .map_err(|e| io_err(&e))?
+                        .is_dir()
+                    {
+                        return Err(FsError::Forbidden);
+                    }
                 }
+                _ => {}
             }
             self.remove(&segs, false).await
         })
