@@ -14,15 +14,17 @@
 //!
 //! 公開の関数は、パスを「区切りの列」で受け取る（WebDAV の DavPath も REST のパスも、ここで区切りにする）。
 
+use std::fs::FileTimes;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
 use bytes::{Buf, Bytes};
 use dav_server::davpath::DavPath;
 use dav_server::fs::{
-    DavDirEntry, DavFile, DavFileSystem, DavMetaData, FsError, FsFuture, FsResult, FsStream,
-    OpenOptions, ReadDirMeta,
+    DavDirEntry, DavFile, DavFileSystem, DavMetaData, DavProp, FsError, FsFuture, FsResult,
+    FsStream, OpenOptions, ReadDirMeta,
 };
 use disnans_shared::{ServerEvent, SharedTrashNode};
 use futures_util::stream;
@@ -693,6 +695,26 @@ impl SharedFs {
         }
     }
 
+    /// Keeps the modification time which a client set on an item of the shared folder. An attachment shows the
+    /// time it was first posted.
+    pub(crate) async fn set_modified(&self, segs: &[String], modified: SystemTime) {
+        let Area::Shared(segs) = area(segs) else {
+            return;
+        };
+        let Ok(path) = self.real_path(&segs, true) else {
+            return;
+        };
+        // Not while a backup checks that the files it copies stay as they were
+        let _guard = self.state.write_lock().await;
+        let times = FileTimes::new().set_modified(modified);
+        match std::fs::File::open(&path).and_then(|file| file.set_times(times)) {
+            Ok(()) => self.notify(&segs),
+            Err(err) => {
+                tracing::warn!(path = %rel(&segs), "Cannot set the modification time: {err}")
+            }
+        }
+    }
+
     /// A WebDAV client also deletes on its own account (Windows after a copy which was refused, rclone before it
     /// sends a file again), so an attachment deleted over WebDAV goes to the trash and can be restored.
     async fn trash_attachment(&self, segs: &[String]) -> FsResult<()> {
@@ -1104,6 +1126,20 @@ impl DavFileSystem for SharedFs {
             let segs = segments(path).ok_or(FsError::NotFound)?;
             let listed = self.stat(&segs).await?;
             Ok(Box::new(listed.meta) as Box<dyn DavMetaData>)
+        })
+    }
+
+    /// Properties of a client's own are not kept.
+    fn patch_props<'a>(
+        &'a self,
+        _path: &'a DavPath,
+        patch: Vec<(bool, DavProp)>,
+    ) -> FsFuture<'a, Vec<(StatusCode, DavProp)>> {
+        Box::pin(async move {
+            Ok(patch
+                .into_iter()
+                .map(|(_, prop)| (StatusCode::FORBIDDEN, prop))
+                .collect())
         })
     }
 
