@@ -12,6 +12,7 @@ use crate::image_proc::{self, Kind};
 use crate::pdf_thumb;
 use crate::state::SharedState;
 use crate::store::files as file_store;
+use crate::thumb_cache;
 
 /// 投稿されないまま、この時間が過ぎたファイルは消す。
 pub const ORPHAN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -251,8 +252,33 @@ pub async fn cleanup_orphans(state: &SharedState) -> Result<usize, sqlx::Error> 
     Ok(ids.len())
 }
 
-/// 共有フォルダの PDF のサムネイルの置き場で、これより古いものは捨てる（要るものは、次に頼まれたとき作り直す）。
+/// A thumbnail of a shared file older than this is removed; it is made again when asked.
 const THUMB_CACHE_TTL: Duration = Duration::from_secs(180 * 24 * 60 * 60);
+
+/// Removes the thumbnails of the share which are not needed: old ones, and those of files gone or changed.
+async fn sweep_thumbs(state: &SharedState) {
+    let config = state.config.clone();
+    let swept = tokio::task::spawn_blocking(move || {
+        let dir = config.thumbs_dir();
+        pdf_thumb::sweep(&dir, THUMB_CACHE_TTL);
+        // An unmounted share would look as if every file were gone
+        if config.storage().check() {
+            // Every folder whose files get a thumbnail here: the share's three, and the uploads
+            let share = config.share_root();
+            let roots = [
+                config.shared_dir(),
+                config.attachments_dir(),
+                share.join(crate::trash::NAMESPACE),
+                config.files_dir(),
+            ];
+            thumb_cache::remove_orphans(&dir, &roots);
+        }
+    })
+    .await;
+    if let Err(err) = swept {
+        tracing::warn!("Could not sweep the thumbnails: {err}");
+    }
+}
 
 pub fn spawn_cleanup_task(state: SharedState) {
     tokio::spawn(async move {
@@ -264,9 +290,7 @@ pub fn spawn_cleanup_task(state: SharedState) {
                 Ok(n) => tracing::info!("投稿されなかったファイルを {n} 件削除しました"),
                 Err(err) => tracing::error!("投稿されなかったファイルの削除に失敗しました: {err}"),
             }
-            let dir = state.config.thumbs_dir();
-            let _ =
-                tokio::task::spawn_blocking(move || pdf_thumb::sweep(&dir, THUMB_CACHE_TTL)).await;
+            sweep_thumbs(&state).await;
         }
     });
 }
@@ -274,6 +298,37 @@ pub fn spawn_cleanup_task(state: SharedState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unmounted share would look as if every file were gone
+    #[tokio::test]
+    async fn the_sweep_keeps_the_copies_while_the_share_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            data_dir: dir.path().to_owned(),
+            dev: true,
+            image_max_edge: image_proc::DEFAULT_MAX_EDGE,
+            shared_storage: None,
+            smb_group: None,
+        };
+        let (_, state) = crate::build(config, None).await.unwrap();
+        let marker = state
+            .config
+            .storage()
+            .dir()
+            .join(crate::shared_storage::MARKER);
+        let id = std::fs::read(&marker).unwrap();
+        // before the first sweep of the cleanup task runs: nothing is awaited since `build`
+        std::fs::remove_file(&marker).unwrap();
+        // a copy of no file
+        let copy = state.config.thumbs_dir().join("0123-1-1-1.webp");
+        std::fs::write(&copy, b"copy").unwrap();
+        sweep_thumbs(&state).await;
+        assert!(copy.exists());
+        std::fs::write(&marker, id).unwrap();
+        sweep_thumbs(&state).await;
+        assert!(!copy.exists());
+        state.pool.close().await;
+    }
 
     #[test]
     fn sanitizes_file_names() {

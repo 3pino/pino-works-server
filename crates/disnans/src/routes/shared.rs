@@ -22,7 +22,7 @@ use super::files;
 use crate::error::{AppError, AppResult};
 use crate::files::version_at;
 use crate::state::SharedState;
-use crate::thumb_cache::{self, Preview};
+use crate::thumb_cache;
 use crate::webdav::fs::{Listed, SharedFs, rel};
 use crate::webdav::tree::ATTACHMENTS_DIR;
 use disnans_shared::User;
@@ -145,7 +145,8 @@ pub(crate) async fn list_root(
 
 #[derive(serde::Deserialize)]
 pub(crate) struct GetQuery {
-    /// あれば、中身の代わりに、PDF の 1 ページ目のサムネイル（WebP）。PDF でない・作れないなら 404。
+    /// If there, a thumbnail (WebP) instead of the content: of an image, or of the first page of a PDF. 404 when
+    /// none can be made.
     thumb: Option<String>,
 }
 
@@ -158,21 +159,22 @@ pub(crate) async fn get(
 ) -> AppResult<Response> {
     let fs = SharedFs::new(&state, &user.id);
     let segs = segments(&path);
+    if query.thumb.is_some() {
+        // Not through `stat`, which reads the whole folder: a grid asks for many thumbnails of one folder
+        let target = fs.read_target(&segs).await.map_err(|e| match e {
+            FsError::Forbidden => map_err(FsError::NotFound),
+            e => map_err(e),
+        })?;
+        let source = files::Source::of(&target.path);
+        return thumbnail(&state, target.path, source, req).await;
+    }
     let found = fs.stat(&segs).await.map_err(map_err)?;
     if found.meta.dir {
         return Ok(Json(listing(&fs, &segs).await?).into_response());
     }
     let target = fs.read_target(&segs).await.map_err(map_err)?;
-    // 中身やサムネイルより先に読む
+    // Read before the content
     let source = files::Source::of(&target.path);
-    if query.thumb.is_some() {
-        let preview = if found.file_id.is_some() {
-            Preview::Attachment
-        } else {
-            Preview::Pdf
-        };
-        return thumbnail(&state, target.path, preview, source, req).await;
-    }
     let (mime, disposition) = match &target.mime {
         Some(m) => (m.clone(), files::content_disposition(m, &found.name)),
         None => {
@@ -187,11 +189,10 @@ pub(crate) async fn get(
 async fn thumbnail(
     state: &SharedState,
     real: std::path::PathBuf,
-    preview: Preview,
     source: files::Source,
     req: Request,
 ) -> AppResult<Response> {
-    let cache = thumb_cache::cached(state.config.thumbs_dir(), real, preview).await?;
+    let cache = thumb_cache::cached(state.config.thumbs_dir(), real).await?;
     let disposition = HeaderValue::from_static("inline");
     files::serve(cache, "image/webp", disposition, req, source).await
 }

@@ -75,7 +75,6 @@ async fn require_room(state: &SharedState, root: &Path) -> Result<(), String> {
             state.config.files_dir(),
             state.config.avatars_dir(),
             state.config.plugins_dir(),
-            state.config.thumbs_dir(),
         ];
         let database = state.config.db_path();
         let root = root.to_owned();

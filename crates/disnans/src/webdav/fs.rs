@@ -365,11 +365,17 @@ impl SharedFs {
     }
 
     async fn attachment(&self, name: &str) -> FsResult<Option<Item>> {
-        Ok(self
-            .items()
-            .await?
-            .into_iter()
-            .find(|i| i.name.to_lowercase() == name.to_lowercase()))
+        let named = |i: &Item| i.name.to_lowercase() == name.to_lowercase();
+        // Through the index first: a grid of thumbnails asks for one attachment after another
+        let keys = [crate::attachment_names::name_key(name), name.to_lowercase()];
+        let found = store_files::attachment_item(&self.state.pool, [&keys[0], &keys[1]])
+            .await
+            .map_err(|_| FsError::GeneralFailure)?;
+        if let Some(item) = found.filter(|i| named(i)) {
+            return Ok(Some(item));
+        }
+        // An alias written before the keys were made this way is found by its name
+        Ok(self.items().await?.into_iter().find(|i| named(i)))
     }
 
     /// 項目の一覧（フォルダの中身）。フォルダでなければ NotFound。

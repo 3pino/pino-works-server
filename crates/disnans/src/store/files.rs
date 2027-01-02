@@ -320,37 +320,51 @@ pub async fn delete_orphans(pool: &SqlitePool, before: i64) -> sqlx::Result<Vec<
 
 /// `attachments/` に見える添付（投稿されたもの・直接作ったもの。消されていないもの）。
 /// 並びは投稿の時刻（直接作ったものは作成の時刻）と ID。
-pub async fn attachment_items(pool: &SqlitePool) -> sqlx::Result<Vec<Item>> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        id: String,
-        file_name: String,
-        size: i64,
-        at: i64,
-        message_id: Option<String>,
-        mime: String,
-    }
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT f.id AS id, COALESCE(substr(f.path, length('attachments/') + 1), f.file_name) AS file_name, f.size AS size,
-                COALESCE(f.first_posted_at, f.created_at) AS at, f.message_id AS message_id, f.mime AS mime
-         FROM files f
-         WHERE f.deleted_at IS NULL AND (f.message_id IS NOT NULL OR f.library = 1)
-           AND NOT EXISTS (SELECT 1 FROM attachment_publication j WHERE j.file_id = f.id)
-         ORDER BY at, f.id",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Item {
+/// The files which `attachments/` shows
+const ITEMS: &str = "SELECT f.id AS id, COALESCE(substr(f.path, length('attachments/') + 1), f.file_name) AS file_name, f.size AS size,
+            COALESCE(f.first_posted_at, f.created_at) AS at, f.message_id AS message_id, f.mime AS mime
+     FROM files f
+     WHERE f.deleted_at IS NULL AND (f.message_id IS NOT NULL OR f.library = 1)
+       AND NOT EXISTS (SELECT 1 FROM attachment_publication j WHERE j.file_id = f.id)";
+
+#[derive(sqlx::FromRow)]
+struct ItemRow {
+    id: String,
+    file_name: String,
+    size: i64,
+    at: i64,
+    message_id: Option<String>,
+    mime: String,
+}
+
+impl From<ItemRow> for Item {
+    fn from(r: ItemRow) -> Self {
+        Item {
             file_id: r.id,
             name: r.file_name,
             size: r.size.max(0) as u64,
             posted_at_ms: r.at,
             message_id: r.message_id,
             mime: r.mime,
-        })
-        .collect())
+        }
+    }
+}
+
+pub async fn attachment_items(pool: &SqlitePool) -> sqlx::Result<Vec<Item>> {
+    let rows: Vec<ItemRow> = sqlx::query_as(&format!("{ITEMS} ORDER BY at, f.id"))
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(Item::from).collect())
+}
+
+/// The one of [`attachment_items`] whose alias key is `keys`, found through the index of the live aliases.
+pub async fn attachment_item(pool: &SqlitePool, keys: [&str; 2]) -> sqlx::Result<Option<Item>> {
+    let row: Option<ItemRow> = sqlx::query_as(&format!("{ITEMS} AND f.alias_key IN (?, ?)"))
+        .bind(keys[0])
+        .bind(keys[1])
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(Item::from))
 }
 
 /// 新しい中身（画像の変換後の種類と大きさ）と、今の別名を入れる。
