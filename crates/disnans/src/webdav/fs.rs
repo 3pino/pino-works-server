@@ -17,6 +17,7 @@
 use std::fs::FileTimes;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
@@ -36,6 +37,7 @@ use crate::state::SharedState;
 use crate::store::files as store_files;
 use crate::trash;
 use crate::webdav::names::{TMP_PREFIX, is_internal, reserved_root, valid_name};
+use crate::webdav::conditions::Conditions;
 use crate::webdav::tree::{self, ATTACHMENTS_DIR, Entry, Item};
 
 /// 共有フォルダへのアクセス。利用者（REST では本人、WebDAV では認証された本人）ごとに作る。
@@ -47,6 +49,8 @@ pub struct SharedFs {
     /// どちらも、先に宛先を消してから移動・コピーする。そのあとで失敗すると宛先が失われるので、この間の
     /// 削除は何もせず、移動・コピーのほうで宛先を 1 回で置き換える（添付は置き換えないので、そのまま残る）。
     pub(super) transfer: Option<bool>,
+    /// The conditions of a WebDAV `PUT`, looked at again when its content takes the place of the file.
+    pub(super) conditions: Option<Arc<Conditions>>,
 }
 
 #[derive(Debug, Clone)]
@@ -261,6 +265,7 @@ impl SharedFs {
             state: state.clone(),
             user_id: user_id.to_owned(),
             transfer: None,
+            conditions: None,
         }
     }
 
@@ -591,6 +596,7 @@ impl SharedFs {
                     file,
                     tmp,
                     dest: Dest::Attachment { name, mode },
+                    conditions: None,
                     committed: false,
                     state: self.state.clone(),
                     user_id: self.user_id.clone(),
@@ -645,7 +651,9 @@ impl SharedFs {
             dest: Dest::Shared {
                 target,
                 path: rel(segs),
+                create_new: options.create_new,
             },
+            conditions: self.conditions.clone(),
             committed: false,
             state: self.state.clone(),
             user_id: self.user_id.clone(),
@@ -687,6 +695,7 @@ impl SharedFs {
                         std::fs::remove_dir(&p).map_err(|e| io_err(&e))?;
                     }
                 } else {
+                    let _replacing = self.state.replace_lock().await;
                     std::fs::remove_file(&p).map_err(|e| io_err(&e))?;
                 }
                 self.notify(&segs);
@@ -765,11 +774,13 @@ impl SharedFs {
                     dst
                 };
                 // 同名があれば失敗する（上書きは overwrite のファイルだけ）。確認と移動は一度に行う
+                let replacing = self.state.replace_lock().await;
                 if src_meta.is_dir() || !overwrite {
                     crate::noreplace::rename_no_replace(&src, &dst).map_err(|e| io_err(&e))?;
                 } else {
                     std::fs::rename(&src, &dst).map_err(|e| io_err(&e))?;
                 }
+                drop(replacing);
                 self.notify(&from);
                 self.notify(&to);
                 Ok(())
@@ -864,11 +875,13 @@ impl SharedFs {
                     return Err(io_err(&e));
                 }
                 // 一時ファイルを作ってから名前を付ける（overwrite でなければ、同名があれば失敗する）
+                let replacing = self.state.replace_lock().await;
                 let placed = if overwrite {
                     std::fs::rename(&tmp, &dst)
                 } else {
                     crate::noreplace::rename_no_replace(&tmp, &dst)
                 };
+                drop(replacing);
                 placed.map_err(|e| {
                     let _ = std::fs::remove_file(&tmp);
                     io_err(&e)
@@ -975,8 +988,13 @@ impl DavFile for ReadFile {
 /// 書き込みの行き先。
 #[derive(Debug)]
 enum Dest {
-    /// 共有フォルダのファイル（`target` に rename する。`path` は通知の相対パス）。
-    Shared { target: PathBuf, path: String },
+    /// 共有フォルダのファイル（`target` に rename する。`path` は通知の相対パス）。`create_new` は、
+    /// 今あるファイルを置き換えない。
+    Shared {
+        target: PathBuf,
+        path: String,
+        create_new: bool,
+    },
     /// 添付（別名 `name`。新しく作るか、`mode` の指定に従って空の添付に入れる）。
     Attachment { name: String, mode: Put },
 }
@@ -987,6 +1005,7 @@ struct WriteFile {
     file: tokio::fs::File,
     tmp: PathBuf,
     dest: Dest,
+    conditions: Option<Arc<Conditions>>,
     committed: bool,
     state: SharedState,
     user_id: String,
@@ -1052,9 +1071,39 @@ impl DavFile for WriteFile {
             self.file.flush().await.map_err(|e| io_err(&e))?;
             self.file.sync_all().await.map_err(|e| io_err(&e))?;
             match &self.dest {
-                Dest::Shared { target, path } => {
+                Dest::Shared {
+                    target,
+                    path,
+                    create_new,
+                } => {
+                    // No other write of this server between the last look at the file and the rename
+                    let replacing = self.state.replace_lock().await;
+                    if let Some(conditions) = &self.conditions
+                        && !conditions.check(target).map_err(|e| io_err(&e))?
+                    {
+                        return Err(FsError::Exists);
+                    }
                     // An overwrite replaces the name and never rewrites the old file in place
-                    std::fs::rename(&self.tmp, target).map_err(|e| io_err(&e))?;
+                    let placed = if *create_new {
+                        // Samba and other programs do not take the lock
+                        match crate::noreplace::rename_no_replace(&self.tmp, target) {
+                            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                                std::fs::rename(&self.tmp, target)
+                            }
+                            placed => placed,
+                        }
+                    } else {
+                        std::fs::rename(&self.tmp, target)
+                    };
+                    drop(replacing);
+                    if let Err(e) = placed {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists
+                            && let Some(conditions) = &self.conditions
+                        {
+                            conditions.refuse();
+                        }
+                        return Err(io_err(&e));
+                    }
                     self.committed = true;
                     self.state
                         .hub
