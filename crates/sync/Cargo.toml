@@ -36,6 +36,9 @@ sync-server = { path = ".", features = ["test-support"] }
 pinohub-sync-core = { workspace = true, features = ["test-support"] }
 # The engine of a released app, to test that it still synchronises with this server
 pinohub-sync-core-beta = { package = "pinohub-sync-core", git = "https://github.com/3pino/pinohub", tag = "v0.3.19-beta.1", features = ["test-support"] }
+# The engine of the last app which synchronises no permission but the execute one: for the update
+# from it, and for both at once
+pinohub-sync-core-execute-only = { package = "pinohub-sync-core", git = "https://github.com/3pino/pinohub", tag = "v0.3.28", features = ["test-support"] } # check-pins:ignore
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 tracing-subscriber = "0.3"
 tempfile = "3"

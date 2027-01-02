@@ -13,6 +13,7 @@ use pinohub_sync_protocol::Content;
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::hash;
 use pinohub_sync_protocol::path as names;
+use pinohub_sync_protocol::rules;
 
 /// The part of the share which the users and the apps see.
 pub const PUBLIC: &str = "public";
@@ -178,6 +179,54 @@ impl Stat {
             signature: format!("{}:{modified_ms}", meta.len()),
         }
     }
+}
+
+impl Stat {
+    /// The execute permission of a file which the index has as `was`, read before as `read` (the
+    /// signature of then).
+    pub(crate) fn executable_after(&self, was: bool, read: Option<&str>) -> bool {
+        let read = read.and_then(inode_and_execute);
+        match read.zip(inode_and_execute(&self.signature)) {
+            // Another file at the path, as of an app which saves by writing a new one: that one
+            // lacks the permission though nobody took it away.
+            Some(((old, _), (new, _))) if old != new => was || self.executable,
+            // The same file, not chmod-ed since: also where the permission could not be set on it.
+            Some(((_, read), _)) if read == self.executable => was,
+            _ => self.executable,
+        }
+    }
+
+    /// Whether this is another file than the one of the signature `read`.
+    pub(crate) fn is_another_file(&self, read: Option<&str>) -> bool {
+        read.and_then(inode_and_execute)
+            .zip(inode_and_execute(&self.signature))
+            .is_some_and(|((old, _), (new, _))| old != new)
+    }
+}
+
+/// Of a [`Stat::signature`]; None where it tells neither.
+fn inode_and_execute(signature: &str) -> Option<(&str, bool)> {
+    let mut parts = signature.split(':').skip(3);
+    Some((parts.next()?, parts.next()? == "1"))
+}
+
+/// Lets those who can read a file of the share execute it. Not of a link which took its place.
+/// Fails for a file of another user, as one written over SMB.
+pub(crate) fn add_execute(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let seen = fs::symlink_metadata(path)?;
+        let file = File::open(path)?;
+        let opened = file.metadata()?;
+        if seen.is_file() && (seen.dev(), seen.ino()) == (opened.dev(), opened.ino()) {
+            let mode = rules::with_execute(opened.mode(), true);
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, rules::with_execute);
+    Ok(())
 }
 
 /// What is at a path of a sync folder.
@@ -630,6 +679,7 @@ mod tests {
             hash: hash::hash_bytes(bytes),
             size: bytes.len() as u64,
             executable: false,
+            mode: None,
             modified_ms: 1_000_000,
             edited_ms: None,
         }

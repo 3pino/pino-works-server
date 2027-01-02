@@ -105,6 +105,7 @@ impl App {
             hash,
             size,
             executable: false,
+            mode: None,
             modified_ms: 1_700_000_000_000,
             edit_age_ms: Some(0),
         }

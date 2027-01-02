@@ -149,6 +149,7 @@ impl App {
             hash: hash::hash_bytes(&bytes),
             size: bytes.len() as u64,
             executable,
+            mode: None,
             modified_ms: 1_700_000_000_000,
             edit_age_ms: Some(0),
         };

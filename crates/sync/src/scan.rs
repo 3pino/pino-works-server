@@ -33,10 +33,45 @@ fn share_content(hash: String, stat: &Stat, synced_ms: Option<i64>) -> Content {
         hash,
         size: stat.size,
         executable: stat.executable,
+        // the share does not tell it: see [`keep_permissions`]
+        mode: None,
         modified_ms: stat.modified_ms,
         edited_ms: rules::edit_age(stat.modified_ms, synced_ms, now, now)
             .map(|age| now.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))),
     }
+}
+
+/// The permissions of a file of the share which was changed: of the permissions, only the
+/// execute one is taken from the share.
+fn keep_permissions(content: &mut Content, stat: &Stat, from: Option<&Indexed>) {
+    let Some((from, was)) = from.and_then(|i| Some((i, i.entry.content.as_ref()?))) else {
+        return;
+    };
+    content.executable = stat.executable_after(was.executable, from.disk.as_deref());
+    content.mode = was
+        .mode
+        .map(|mode| rules::with_execute(mode, content.executable));
+}
+
+/// The entry which a new file of the share was moved from: a deleted one with its content,
+/// rather one of its name.
+fn moved_from<'a>(
+    index: &'a BTreeMap<String, Indexed>,
+    gone: &[(String, Option<String>)],
+    path: &str,
+    content: &str,
+) -> Option<&'a Indexed> {
+    // empty files are not taken for one another
+    if content == hash::EMPTY_HASH {
+        return None;
+    }
+    let mut same = gone
+        .iter()
+        .filter(|(_, hash)| hash.as_deref() == Some(content))
+        .map(|(path, _)| path.as_str());
+    let named = |old: &&str| names::file_name(old) == names::file_name(path);
+    let from = same.clone().find(named).or_else(|| same.next())?;
+    index.get(from)
 }
 
 /// The numbers of a change, and whether it waits for a person: it leaves the folder without a
@@ -479,21 +514,31 @@ fn compare(input: Input) -> io::Result<Reading> {
             continue;
         }
         let file = share::join(&root, path);
+        let mut looks = looks.clone();
+        let was = known.and_then(|i| Some((i, i.entry.content.as_ref()?)));
+        // another file which lacks what the one before it had: it is given that again
+        if let Some((known, was)) = was
+            && was.executable
+            && !looks.executable
+            && looks.is_another_file(known.disk.as_deref())
+        {
+            let again = share::add_execute(&file).and_then(|()| fs::symlink_metadata(&file));
+            match again {
+                Ok(meta) => looks = Stat::of(&meta),
+                Err(e) => tracing::debug!("sync: cannot keep a file of the share executable: {e}"),
+            }
+        }
         // Read only to see that nothing changed, without copying it again.
-        if let Some(known) = known
+        if let Some((known, was)) = was
             && let Some(old) = known.file_hash()
-            && known
-                .entry
-                .content
-                .as_ref()
-                .is_some_and(|c| c.executable == looks.executable)
+            && was.executable == looks.executable_after(was.executable, known.disk.as_deref())
             && objects::size(&sync_dir, old) == Some(looks.size)
             && share::hash_file(&file).is_ok_and(|h| h == old)
-            && fs::symlink_metadata(&file).is_ok_and(|m| Stat::of(&m) == *looks)
+            && fs::symlink_metadata(&file).is_ok_and(|m| Stat::of(&m) == looks)
         {
             files.push(Change::Same {
                 path: path.clone(),
-                stat: looks.clone(),
+                stat: looks,
             });
             continue;
         }
@@ -506,9 +551,20 @@ fn compare(input: Input) -> io::Result<Reading> {
         match objects::store(&sync_dir, &file) {
             Ok(Some((hash, stat))) => {
                 room = room.saturating_sub(stat.size);
+                let from = known.or_else(|| moved_from(&index, &gone, path, &hash));
+                let mut content = share_content(hash, &stat, known.map(|i| i.entry.at_ms));
+                if known.is_some() {
+                    keep_permissions(&mut content, &stat, from);
+                } else {
+                    // a moved file has its execute permission with it
+                    let was = from.and_then(|i| i.entry.content.as_ref());
+                    content.mode = was
+                        .and_then(|c| c.mode)
+                        .map(|mode| rules::with_execute(mode, content.executable));
+                }
                 files.push(Change::File {
                     path: path.clone(),
-                    content: share_content(hash, &stat, known.map(|i| i.entry.at_ms)),
+                    content,
                     replaces: known.and_then(Indexed::file_hash).map(str::to_owned),
                     stat,
                 });
@@ -928,6 +984,7 @@ mod tests {
                     hash: hash::hash_bytes(b"old"),
                     size: 3,
                     executable: false,
+                    mode: None,
                     modified_ms: 0,
                     edited_ms: None,
                 }),

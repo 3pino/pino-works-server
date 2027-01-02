@@ -115,6 +115,7 @@ async fn check_one(
                     hash,
                     size: stat.size,
                     executable: stat.executable,
+                    mode: None,
                     modified_ms: stat.modified_ms,
                     edited_ms: None,
                 };
