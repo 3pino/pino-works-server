@@ -1867,7 +1867,7 @@ dependencies = [
 [[package]]
 name = "pinohub-sync-core"
 version = "0.3.28-beta.2"
-source = "git+https://github.com/3pino/pinohub?rev=0fa42ccbc27bc16744efb970dae5d67f0cb8fd53#0fa42ccbc27bc16744efb970dae5d67f0cb8fd53"
+source = "git+https://github.com/3pino/pinohub?rev=4afa513afffe10293a4578ca0ae4112b51ca3927#4afa513afffe10293a4578ca0ae4112b51ca3927"
 dependencies = [
  "app-paths",
  "jiff",
@@ -1914,7 +1914,7 @@ dependencies = [
 [[package]]
 name = "pinohub-sync-protocol"
 version = "0.3.28-beta.2"
-source = "git+https://github.com/3pino/pinohub?rev=0fa42ccbc27bc16744efb970dae5d67f0cb8fd53#0fa42ccbc27bc16744efb970dae5d67f0cb8fd53"
+source = "git+https://github.com/3pino/pinohub?rev=4afa513afffe10293a4578ca0ae4112b51ca3927#4afa513afffe10293a4578ca0ae4112b51ca3927"
 dependencies = [
  "conditions",
  "ignore",
