@@ -48,7 +48,7 @@ dependencies = [
 [[package]]
 name = "app-paths"
 version = "0.1.0"
-source = "git+https://github.com/3pino/tauri-kit?tag=v0.25.4#eaadecefef490437815eeab82475234c5e61e9eb"
+source = "git+https://github.com/3pino/tauri-kit?tag=v0.25.5#d3f007b9b2a1425d596d43718466d8dc4e27fc17"
 dependencies = [
  "serde",
  "serde_json",
@@ -505,7 +505,7 @@ dependencies = [
 [[package]]
 name = "disnans-shared"
 version = "0.1.0"
-source = "git+https://github.com/3pino/disnans?tag=v0.2.109#4bf66daee5859b3714bde0e728582c8b4ec366ad"
+source = "git+https://github.com/3pino/disnans?tag=v0.2.110#fc8e387e2525b8d5de88f646e9bfa0d7604d6b76"
 dependencies = [
  "semver",
  "serde",
@@ -1700,8 +1700,8 @@ dependencies = [
 
 [[package]]
 name = "offsave-core"
-version = "0.3.27"
-source = "git+https://github.com/3pino/offsave?tag=v0.3.27#26737d1d3da9434eb148dec3db15b53cb6297f73"
+version = "0.3.28"
+source = "git+https://github.com/3pino/offsave?tag=v0.3.28#e7b4703441aa9d56241f442b18bd463e436f835b"
 dependencies = [
  "serde",
  "serde_json",
@@ -1804,8 +1804,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.27",
- "pinohub-sync-protocol 0.3.27",
+ "pinohub-sync-core 0.3.28",
+ "pinohub-sync-protocol 0.3.28",
  "reqwest",
  "semver",
  "serde",
@@ -1866,14 +1866,14 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
-version = "0.3.27"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.27#744c24bfae73286a08a8ce60f3b57056f9f2023d"
+version = "0.3.28"
+source = "git+https://github.com/3pino/pinohub?tag=v0.3.28#43e2e19964526612927f7e669c8cdbabeecd0d23"
 dependencies = [
  "app-paths",
  "jiff",
  "libc",
  "notify 8.2.2",
- "pinohub-sync-protocol 0.3.27",
+ "pinohub-sync-protocol 0.3.28",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1895,8 +1895,8 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-protocol"
-version = "0.3.27"
-source = "git+https://github.com/3pino/pinohub?tag=v0.3.27#744c24bfae73286a08a8ce60f3b57056f9f2023d"
+version = "0.3.28"
+source = "git+https://github.com/3pino/pinohub?tag=v0.3.28#43e2e19964526612927f7e669c8cdbabeecd0d23"
 dependencies = [
  "conditions",
  "ignore",
@@ -2855,8 +2855,8 @@ dependencies = [
  "notify 9.0.1",
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
- "pinohub-sync-core 0.3.27",
- "pinohub-sync-protocol 0.3.27",
+ "pinohub-sync-core 0.3.28",
+ "pinohub-sync-protocol 0.3.28",
  "reqwest",
  "rustix",
  "serde",
