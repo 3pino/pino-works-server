@@ -5,7 +5,7 @@ mod common;
 use std::io::Cursor;
 
 use common::TestServer;
-use disnans_shared::{Attachment, ClientEvent};
+use disnans_shared::{Attachment, ClientEvent, SharedTrashEntry};
 use image::{ImageFormat, RgbImage};
 use serde_json::json;
 
@@ -87,6 +87,54 @@ async fn a_shared_image_gets_a_thumbnail_when_asked_and_it_follows_the_file() {
     assert_eq!(thumb_files(&server), 1);
 }
 
+/// A thumbnail is asked without listing the folder: what the content request hides stays hidden from it too
+#[tokio::test]
+async fn no_thumbnail_of_what_is_not_shown() {
+    let server = TestServer::start().await;
+    put(&server, "/api/shared/a.png", png(64, 64)).await;
+    let public = server.dir.path().join("share/public");
+    std::fs::copy(public.join("a.png"), public.join(".disnans-part.png")).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = server.dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("b.png"), png(64, 64)).unwrap();
+        std::os::unix::fs::symlink(outside.join("b.png"), public.join("link.png")).unwrap();
+        std::os::unix::fs::symlink(&outside, public.join("linked")).unwrap();
+    }
+    for path in [
+        ".disnans-part.png",
+        "link.png",
+        "linked/b.png",
+        ".pino-shared-id",
+        ".trash",
+        "attachments/none.png",
+    ] {
+        let res = get(&server, &format!("/api/shared/{path}?thumb=1")).await;
+        assert_eq!(res.status(), 404, "{path}");
+    }
+    assert_eq!(thumb_files(&server), 0);
+
+    // in the trash, by the name the trash shows, until it is removed for good
+    let entry: SharedTrashEntry = request(&server, reqwest::Method::POST, "/api/shared-trash")
+        .json(&json!({"op": "trash", "path": "a.png"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let trashed = format!("/api/shared/{}?thumb=1", entry.trash_path.unwrap());
+    assert_eq!(size(get(&server, &trashed).await).await, (64, 64));
+    let removed = format!("/api/shared-trash/{}", entry.id);
+    let res = request(&server, reqwest::Method::DELETE, &removed)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 204);
+    assert_eq!(get(&server, &trashed).await.status(), 404);
+}
+
 /// Disnans asks by the attachment's ID and Fixplor by its place in the share: one copy serves both
 #[tokio::test]
 async fn an_attachment_has_one_thumbnail_by_its_id_and_by_its_path() {
@@ -115,5 +163,8 @@ async fn an_attachment_has_one_thumbnail_by_its_id_and_by_its_path() {
     assert_eq!(size(by_id).await, (480, 240));
     let by_path = format!("/api/shared/attachments/{}?thumb=1", att.file_name);
     assert_eq!(size(get(&server, &by_path).await).await, (480, 240));
+    // names of attachments are told apart without case
+    let upper = by_path.replace(&att.file_name, &att.file_name.to_uppercase());
+    assert_eq!(size(get(&server, &upper).await).await, (480, 240));
     assert_eq!(thumb_files(&server), 1);
 }

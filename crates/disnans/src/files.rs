@@ -299,6 +299,37 @@ pub fn spawn_cleanup_task(state: SharedState) {
 mod tests {
     use super::*;
 
+    /// An unmounted share would look as if every file were gone
+    #[tokio::test]
+    async fn the_sweep_keeps_the_copies_while_the_share_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config {
+            data_dir: dir.path().to_owned(),
+            dev: true,
+            image_max_edge: image_proc::DEFAULT_MAX_EDGE,
+            shared_storage: None,
+            smb_group: None,
+        };
+        let (_, state) = crate::build(config, None).await.unwrap();
+        let marker = state
+            .config
+            .storage()
+            .dir()
+            .join(crate::shared_storage::MARKER);
+        let id = std::fs::read(&marker).unwrap();
+        // before the first sweep of the cleanup task runs: nothing is awaited since `build`
+        std::fs::remove_file(&marker).unwrap();
+        // a copy of no file
+        let copy = state.config.thumbs_dir().join("0123-1-1-1.webp");
+        std::fs::write(&copy, b"copy").unwrap();
+        sweep_thumbs(&state).await;
+        assert!(copy.exists());
+        std::fs::write(&marker, id).unwrap();
+        sweep_thumbs(&state).await;
+        assert!(!copy.exists());
+        state.pool.close().await;
+    }
+
     #[test]
     fn sanitizes_file_names() {
         assert_eq!(sanitize_file_name(Some("../../etc/passwd")), "passwd");

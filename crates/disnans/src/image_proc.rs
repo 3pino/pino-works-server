@@ -7,7 +7,7 @@
 //! - アバター: 中央を正方形に切り抜き、256px の WebP
 
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use image::codecs::gif::GifDecoder;
@@ -104,12 +104,21 @@ pub fn thumbnail(image: &DynamicImage) -> Result<Encoded, String> {
 }
 
 /// [`thumbnail`] of an image file, upright and with its color profile. An animation gives its first frame.
-/// An error for what is not an image, or is too large to hold in memory.
+/// An error for what is not an image, or takes too much memory.
 pub fn thumbnail_file(path: &Path) -> Result<Encoded, String> {
+    thumbnail_within(path, Limits::default().max_alloc.unwrap_or(u64::MAX))
+}
+
+const TOO_LARGE: &str = "Too large for a thumbnail";
+
+/// [`thumbnail_file`] which holds at most `budget` bytes of the file and its pixels: a file of the share can be
+/// or claim any size, and the server machine is small
+fn thumbnail_within(path: &Path, budget: u64) -> Result<Encoded, String> {
     let reader = ImageReader::open(path)
         .and_then(|r| r.with_guessed_format())
         .map_err(|e| e.to_string())?;
-    match reader.format() {
+    let format = reader.format();
+    match format {
         Some(
             ImageFormat::Jpeg
             | ImageFormat::Png
@@ -120,11 +129,25 @@ pub fn thumbnail_file(path: &Path) -> Result<Encoded, String> {
         ) => {}
         _ => return Err("Not an image".into()),
     }
+    let jpeg = format == Some(ImageFormat::Jpeg);
+    // The JPEG decoder reads the whole file before it says anything about it
+    let file = if jpeg {
+        std::fs::metadata(path).map_err(|e| e.to_string())?.len()
+    } else {
+        0
+    };
+    if file > budget {
+        return Err(TOO_LARGE.into());
+    }
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    // A file of the share can claim any size: refuse before allocating it
-    Limits::default()
-        .reserve(decoder.total_bytes())
-        .map_err(|e| e.to_string())?;
+    let mut pixels = decoder.total_bytes();
+    // Unless the JPEG is sequential, each of its samples is also held as a 16-bit coefficient
+    if jpeg && !jpeg_is_sequential(path).unwrap_or(false) {
+        pixels = pixels.saturating_mul(3);
+    }
+    if pixels.saturating_add(file) > budget {
+        return Err(TOO_LARGE.into());
+    }
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let profile = decoder.icc_profile().ok().flatten();
     let mut image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
@@ -139,6 +162,38 @@ pub fn thumbnail_file(path: &Path) -> Result<Encoded, String> {
         thumb.data = with_icc(&thumb, &profile).ok_or("Unexpected WebP from the encoder")?;
     }
     Ok(thumb)
+}
+
+/// Whether the frame header says that the JPEG is sequential (not progressive or lossless)
+fn jpeg_is_sequential(path: &Path) -> io::Result<bool> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut pair = [0; 2];
+    // the start of the image
+    reader.read_exact(&mut pair)?;
+    loop {
+        reader.read_exact(&mut pair)?;
+        // fill bytes may come before a marker
+        while pair == [0xFF, 0xFF] {
+            reader.read_exact(&mut pair[1..])?;
+        }
+        match pair {
+            [0xFF, 0xC0 | 0xC1] => return Ok(true),
+            // markers without a length
+            [0xFF, 0x01 | 0xD0..=0xD8] => {}
+            // another kind of frame, or the data with no frame header before it
+            [
+                0xFF,
+                0xC2 | 0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF | 0xD9 | 0xDA,
+            ] => {
+                return Ok(false);
+            }
+            [0xFF, _] => {
+                reader.read_exact(&mut pair)?;
+                reader.seek_relative(i64::from(u16::from_be_bytes(pair)) - 2)?;
+            }
+            _ => return Ok(false),
+        }
+    }
 }
 
 /// Puts a color profile into a WebP file (the extended format of the WebP container): libwebp's encoder does
@@ -239,10 +294,14 @@ mod tests {
     }
 
     fn made(data: &[u8]) -> Result<Encoded, String> {
+        within(data, u64::MAX)
+    }
+
+    fn within(data: &[u8], budget: u64) -> Result<Encoded, String> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source");
         std::fs::write(&path, data).unwrap();
-        thumbnail_file(&path)
+        thumbnail_within(&path, budget)
     }
 
     fn png(image: &DynamicImage, icc: Option<Vec<u8>>) -> Vec<u8> {
@@ -343,6 +402,23 @@ mod tests {
         // what was on the left is now on top
         let pixels = image.to_rgb8();
         assert!(pixels[(100, 20)][0] > 150 && pixels[(100, 380)][2] > 150);
+    }
+
+    #[test]
+    fn a_jpeg_counts_its_file_and_its_coefficients() {
+        let mut data = Cursor::new(Vec::new());
+        // 60,000 bytes of pixels in a file of a few thousand
+        DynamicImage::ImageRgb8(halves(200, 100))
+            .write_to(&mut data, ImageFormat::Jpeg)
+            .unwrap();
+        let mut jpeg = data.into_inner();
+        assert!(within(&jpeg, 100_000).is_ok());
+        assert_eq!(within(&jpeg, 60_000).err().as_deref(), Some(TOO_LARGE));
+        assert_eq!(within(&jpeg, 100).err().as_deref(), Some(TOO_LARGE));
+        // the same headers, said to be of a progressive one
+        let frame = jpeg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        jpeg[frame + 1] = 0xC2;
+        assert_eq!(within(&jpeg, 100_000).err().as_deref(), Some(TOO_LARGE));
     }
 
     #[test]

@@ -14,7 +14,9 @@ use crate::shared_storage::SharedStorage;
 use crate::webdav::names::{is_internal, valid_name};
 
 type BackupError = Box<dyn std::error::Error + Send + Sync>;
-const FOLDERS: [&str; 4] = ["files", "avatars", "plugins", "thumbs"];
+/// `thumbs/` is left out: it is made again when asked, and one thumbnail made or removed while it is copied would
+/// fail the whole backup
+const FOLDERS: [&str; 3] = ["files", "avatars", "plugins"];
 
 /// `output` must not exist. Its parent must be private and outside both source trees.
 /// No automatic pruning or publication to the share is performed.
@@ -398,6 +400,8 @@ mod tests {
         fs::write(share.join(".pino-shared-id"), "disk-test").unwrap();
         let ordinary = share.join("public/notes.txt");
         fs::write(&ordinary, b"old").unwrap();
+        fs::create_dir(data.join("thumbs")).unwrap();
+        fs::write(data.join("thumbs/a-1.webp"), b"made again").unwrap();
         let st = SharedStorage::from_vars(
             Some(share.to_str().unwrap().into()),
             Some("disk-test".into()),
@@ -410,6 +414,7 @@ mod tests {
             .unwrap();
         assert!(dest.join("data/disnans.db").is_file());
         assert!(dest.join("share/.trash").is_dir());
+        assert!(!dest.join("data/thumbs").exists());
         assert!(!dest.join("share/.pino-shared-id").exists());
         fs::write(&ordinary, b"new").unwrap();
         assert_eq!(
