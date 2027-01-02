@@ -4,6 +4,7 @@
 //! 共有フォルダ（`public/`）の中身がある。
 //! 設計は `docs/api/shared-folder.md`。プロトコルの処理は dav-server クレートに任せる。
 
+pub mod conditions;
 pub mod fs;
 pub mod names;
 pub mod props;
@@ -31,6 +32,7 @@ use crate::attachments;
 use crate::auth;
 use crate::state::SharedState;
 use crate::trash;
+use crate::webdav::conditions::Conditions;
 
 /// dav-server に許可するメソッド。書き込みは fs.rs の規則で守る。
 const METHODS: &[&str] = &[
@@ -53,10 +55,17 @@ const MAX_XML: usize = 64 * 1024;
 const PREFIX: &str = "/dav";
 
 /// dav-server のハンドラーを作る。利用者（`user_id`）ごと・要求ごとに作る。ロックの表は `locks` で共有する。
-/// `transfer` は [`fs::SharedFs::transfer`]。
-fn handler(state: &SharedState, user_id: &str, locks: MemLs, transfer: Option<bool>) -> DavHandler {
+/// `transfer` は [`fs::SharedFs::transfer`]、`conditions` は [`fs::SharedFs::conditions`]。
+fn handler(
+    state: &SharedState,
+    user_id: &str,
+    locks: MemLs,
+    transfer: Option<bool>,
+    conditions: Option<Arc<Conditions>>,
+) -> DavHandler {
     let mut fs = fs::SharedFs::new(state, user_id);
     fs.transfer = transfer;
+    fs.conditions = conditions;
     DavHandler::builder()
         .filesystem(Box::new(fs))
         .locksystem(Box::new(locks))
@@ -331,8 +340,16 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             }
             let transfer = matches!(req.method().as_str(), "MOVE" | "COPY")
                 .then(|| req.headers().get("overwrite").is_none_or(|v| v != "F"));
-            let dav = handler(&state, &user.id, locks, transfer);
+            let conditions = (req.method() == axum::http::Method::PUT)
+                .then(|| Conditions::of(req.headers()))
+                .flatten()
+                .map(Arc::new);
+            let dav = handler(&state, &user.id, locks, transfer, conditions.clone());
             let mut res: Response<dav_server::body::Body> = dav.handle(req).await;
+            // The file changed while the body arrived: the same answer as when it had changed before
+            if conditions.is_some_and(|c| c.refused()) {
+                *res.status_mut() = StatusCode::PRECONDITION_FAILED;
+            }
             if let Some((name, tokens)) = put
                 && !tokens.is_empty()
                 && !res.status().is_success()

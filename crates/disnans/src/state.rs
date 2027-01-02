@@ -25,6 +25,9 @@ pub struct AppState {
     /// 少人数なので並列に書く必要はない。直列にすると SQLite のロックの競合を避けられ、
     /// さらに配信の順番も DB に書いた順番と一致する（ロックを持ったまま配信する）。
     write_lock: Arc<Mutex<()>>,
+    // A lock of its own for replacing a file of the shared folder: the backup holds `write_lock` for minutes,
+    // longer than a client waits for the answer to its PUT
+    replace_lock: Arc<Mutex<()>>,
     // A cancelled request must not let a second publish race its in-flight blocking copy.
     publication_io: Arc<Mutex<()>>,
 }
@@ -50,12 +53,19 @@ impl AppState {
             auth,
             started: Instant::now(),
             write_lock: Arc::new(Mutex::new(())),
+            replace_lock: Arc::new(Mutex::new(())),
             publication_io: Arc::new(Mutex::new(())),
         }
     }
 
     pub(crate) async fn publication_io(&self) -> tokio::sync::OwnedMutexGuard<()> {
         self.publication_io.clone().lock_owned().await
+    }
+
+    /// Held while a file of the shared folder is replaced, moved or removed, so that a conditional write can
+    /// check the file and replace it without another write of this server in between.
+    pub(crate) async fn replace_lock(&self) -> MutexGuard<'_, ()> {
+        self.replace_lock.lock().await
     }
 
     pub async fn write_lock(&self) -> MutexGuard<'_, ()> {
