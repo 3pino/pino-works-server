@@ -128,14 +128,7 @@ pub(crate) async fn thumb(
         None => Source::of(&files::file_path(&state.config, &row.id)),
     };
     let path = match mapped {
-        Some(source) => {
-            crate::thumb_cache::cached(
-                state.config.thumbs_dir(),
-                source,
-                crate::thumb_cache::Preview::Attachment,
-            )
-            .await?
-        }
+        Some(source) => crate::thumb_cache::cached(state.config.thumbs_dir(), source).await?,
         None => files::thumb_path(&state.config, &row.id),
     };
     let disposition = HeaderValue::from_static("inline");

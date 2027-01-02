@@ -121,7 +121,7 @@ pub fn cache_path(dir: &Path, real: &Path, version: &str) -> PathBuf {
 }
 
 /// 場所から決まる名前の前半（古い版を消すときの目印にもなる）。
-fn key_of(real: &Path) -> String {
+pub(crate) fn key_of(real: &Path) -> String {
     let digest = Sha256::digest(real.to_string_lossy().as_bytes());
     digest[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
