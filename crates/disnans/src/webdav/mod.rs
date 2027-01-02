@@ -1,6 +1,7 @@
 //! WebDAV（共有フォルダを、ネットワークドライブとしてエクスプローラー等からつなぐ）。
 //!
-//! `/dav/` の直下に `attachments/`（添付の仮想フォルダ。中のファイルは変更可能）と、共有フォルダ（`public/`）の中身がある。
+//! `/dav/` の直下に `attachments/`（添付の仮想フォルダ。中のファイルは、名前の変更と削除ができ、中身は置き換えない）と、
+//! 共有フォルダ（`public/`）の中身がある。
 //! 設計は `docs/api/shared-folder.md`。プロトコルの処理は dav-server クレートに任せる。
 
 pub mod fs;
@@ -129,6 +130,11 @@ fn mount_relative(segs: &[String]) -> Option<&[String]> {
     }
 }
 
+/// `attachments/` の中の名前を指すパスか。
+fn in_attachments(rel: &[String]) -> bool {
+    matches!(rel, [first, _, ..] if first == tree::ATTACHMENTS_DIR)
+}
+
 /// 仮想のゴミ箱（`.trash`）の中のパスか。
 fn in_trash(rel: &[String]) -> bool {
     rel.first()
@@ -174,8 +180,11 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                 return forbidden_response();
             }
             let segs = canonical_segments(req.uri().path());
+            // `attachments/` の中の名前へ書く要求か
+            let mut writes_attachment = false;
             if let Some(rel) = mount_relative(&segs) {
                 match req.method().as_str() {
+                    "PUT" => writes_attachment = in_attachments(rel),
                     "DELETE" => match trash_delete(rel) {
                         TrashRequest::Forbidden => return forbidden_response(),
                         TrashRequest::Purge(alias) => {
@@ -199,6 +208,7 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                         if mount_relative(&dest).is_some_and(is_reserved_destination) {
                             return forbidden_response();
                         }
+                        writes_attachment = mount_relative(&dest).is_some_and(in_attachments);
                         // ゴミ箱の中が元でも先でも、今あるものは置き換えない: Overwrite を F にして、
                         // 同名があれば 412 で止める
                         if [mount_relative(&segs), mount_relative(&dest)]
@@ -216,7 +226,11 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             let transfer = matches!(req.method().as_str(), "MOVE" | "COPY")
                 .then(|| req.headers().get("overwrite").is_none_or(|v| v != "F"));
             let dav = handler(&state, &user.id, locks, transfer);
-            let res: Response<dav_server::body::Body> = dav.handle(req).await;
+            let mut res: Response<dav_server::body::Body> = dav.handle(req).await;
+            // dav-server answers a taken name with 405, which a client reads as "there is no such method"
+            if writes_attachment && res.status() == StatusCode::METHOD_NOT_ALLOWED {
+                *res.status_mut() = StatusCode::CONFLICT;
+            }
             res.map(axum::body::Body::new)
         }
     };

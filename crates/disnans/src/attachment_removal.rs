@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(journaled(&state).await, 0);
         assert!(!crate::files::file_path(&state.config, &id).exists());
 
-        // Writes through HTTP, including a partial PUT that reads the current body on the share.
+        // Writes through HTTP. A partial PUT, which would change the current body on the share, is refused.
         let app = crate::routes::router(state.clone());
         let send = |method: &'static str, range: Option<&'static str>, body: &'static str| {
             let mut request = Request::builder()
@@ -276,12 +276,12 @@ mod tests {
         };
         assert_eq!(send("PUT", None, "library").await.unwrap().status(), 201);
         let partial = send("PUT", Some("bytes 0-1/7"), "LI").await.unwrap();
-        assert!(partial.status().is_success(), "{}", partial.status());
-        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"LIbrary");
+        assert_eq!(partial.status(), 409);
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"library");
         let read = send("GET", None, "").await.unwrap();
-        assert_eq!(to_bytes(read.into_body(), 32).await.unwrap(), "LIbrary");
+        assert_eq!(to_bytes(read.into_body(), 32).await.unwrap(), "library");
 
-        // As in the original layout, DELETE is permanent and a move may replace its target.
+        // A move does not replace its target, and DELETE is permanent as in the original layout.
         post(&state, &user, "other.txt").await;
         let response = app.clone().oneshot(
             Request::builder()
@@ -294,9 +294,9 @@ mod tests {
                 .unwrap(),
         );
         let moved = response.await.unwrap();
-        assert!(moved.status().is_success(), "{}", moved.status());
-        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"abc");
-        assert!(!bodies.join("other.txt").exists());
+        assert_eq!(moved.status(), 409);
+        assert_eq!(fs::read(bodies.join("lib.txt")).unwrap(), b"library");
+        assert_eq!(fs::read(bodies.join("other.txt")).unwrap(), b"abc");
         assert_eq!(send("DELETE", None, "").await.unwrap().status(), 204);
         assert!(!bodies.join("lib.txt").exists());
         assert!(crate::trash::list(&state).await.unwrap().is_empty());

@@ -1,6 +1,7 @@
 //! 添付（`attachments/` の中身と、投稿されたアップロード）の操作。
 //!
 //! 投稿前の本体は `data/files/<ID>` に置き、投稿されたら共有の `disnans-attachments/` に置く。
+//! 添付の中身は置き換えない（投稿したものが、後から別のものにならないように。[`takes_content`]）。
 //! 書き込みは `AppState::write_lock` の中で行う（別名の一意性を守るため）。
 //! 変更は `files.changed`（`attachments/<別名>`）で通知する。
 
@@ -31,8 +32,14 @@ pub enum Naming {
 pub enum Put {
     /// 同じ名前があれば `exists`。
     CreateOnly,
-    /// 同じ名前があれば、その添付（同じ ID）の中身を差し替える。
-    Overwrite,
+    /// 中身を入れられる空の添付（[`takes_content`]）には入れる。他は `exists`。
+    FillEmpty,
+}
+
+/// Windows and macOS WebDAV clients start a new file by sending it empty and send the content next, so an empty
+/// attachment made here, which no message has, still takes one. Nothing is lost by that.
+pub(crate) fn takes_content(row: &FileRow) -> bool {
+    row.library && row.size == 0 && row.message_id.is_none()
 }
 
 pub fn path_of(name: &str) -> String {
@@ -219,29 +226,32 @@ pub async fn create_keyed(
     Ok(row)
 }
 
-/// 同じ ID の添付の中身を差し替える（別名を `new_name` にすることもある）。
-pub async fn replace(
+/// 空の添付に中身を入れる。ID は変えず、別名は今の PUT の書き方にする。
+async fn fill(
     state: &SharedState,
     id: &str,
     tmp: PathBuf,
-    new_name: Option<&str>,
+    name: &str,
     mime: String,
 ) -> AppResult<FileRow> {
-    let current = store::get(&state.pool, id)
-        .await?
-        .filter(|r| r.deleted_at.is_none())
-        .ok_or_else(not_found)?;
-    let name = new_name.unwrap_or(&current.file_name).to_owned();
-
     let work = db::new_ulid().to_string();
     let blob_tmp = state.config.tmp_dir().join(format!("{work}.blob"));
     let thumb_tmp = state.config.tmp_dir().join(format!("{work}.thumb"));
-    let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name, mime).await?;
-    let result = {
+    let stored = process(state, tmp, &blob_tmp, &thumb_tmp, name.to_owned(), mime).await?;
+    let result = async {
         let _guard = state.write_lock().await;
+        // Asked again under the lock: another PUT may have filled it while this one was converting
+        let current = store::get(&state.pool, id)
+            .await?
+            .filter(|r| r.deleted_at.is_none())
+            .ok_or_else(not_found)?;
+        if !takes_content(&current) {
+            return Err(exists());
+        }
         let input = Some((blob_tmp.clone(), stored));
-        crate::attachment_change::edit(state, id, new_name, input, None).await
-    };
+        crate::attachment_change::edit(state, id, Some(name), input).await
+    }
+    .await;
     let _ = tokio::fs::remove_file(&blob_tmp).await;
     let _ = tokio::fs::remove_file(&thumb_tmp).await;
     result?;
@@ -258,25 +268,22 @@ pub async fn put(
     mode: Put,
 ) -> AppResult<FileRow> {
     if let Some(existing) = store::live_by_key(&state.pool, &key(name)).await? {
-        return match mode {
-            Put::CreateOnly => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                Err(exists())
-            }
-            Put::Overwrite => replace(state, &existing.id, tmp, Some(name), mime).await,
-        };
+        if mode == Put::CreateOnly || !takes_content(&existing) {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(exists());
+        }
+        return fill(state, &existing.id, tmp, name, mime).await;
     }
     create(state, uploader_id, tmp, name, mime, Naming::Exact, true).await
 }
 
-/// 別の場所にあるファイルを、`attachments/` の中へコピーする（中身は複製し、変換も通す）。
+/// 別の場所にあるファイルを、`attachments/` の中へコピーする（中身は複製し、変換も通す）。同じ名前があれば `exists`。
 pub async fn copy_in(
     state: &SharedState,
     uploader_id: &str,
     src: &Path,
     name: &str,
     mime: String,
-    mode: Put,
 ) -> AppResult<FileRow> {
     let tmp = state
         .config
@@ -289,26 +296,13 @@ pub async fn copy_in(
             _ => AppError::internal(err),
         });
     }
-    put(state, uploader_id, tmp, name, mime, mode).await
+    put(state, uploader_id, tmp, name, mime, Put::CreateOnly).await
 }
 
-/// 別名を変える（`attachments/` の中だけ）。同じ別名の添付があれば、`overwrite` のときだけ、その添付と入れ替える。
-pub async fn rename(
-    state: &SharedState,
-    id: &str,
-    new_name: &str,
-    overwrite: bool,
-) -> AppResult<()> {
+/// 別名を変える（`attachments/` の中だけ）。別の添付がある名前には変えられない（`exists`）。
+pub async fn rename(state: &SharedState, id: &str, new_name: &str) -> AppResult<()> {
     let _guard = state.write_lock().await;
-    let other = store::live_by_key(&state.pool, &key(new_name))
-        .await?
-        .filter(|other| other.id != id);
-    if other.is_some() && !overwrite {
-        return Err(exists());
-    }
-    // 先に消すと、名前の変更に失敗したときに宛先が失われるので、入れ替えは 1 つの記録で行う
-    let replacing = other.as_ref().map(|other| other.id.as_str());
-    crate::attachment_change::edit(state, id, Some(new_name), None, replacing).await
+    crate::attachment_change::edit(state, id, Some(new_name), None).await
 }
 
 /// `attachments/` から消す。投稿されていた添付は、行を残して「削除された」にする（本体は消す）。

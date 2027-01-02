@@ -241,14 +241,12 @@ async fn attachments_can_be_listed_read_written_renamed_and_copied() {
     assert_eq!(res.status(), 200);
     assert_eq!(res.bytes().await.unwrap().as_ref(), b"hello");
 
-    // 中身を差し替えると、同じ ID のまま中身が変わる
+    // 中身は差し替えられない
     let res = put(&server, "/api/shared/attachments/report.txt", "changed").await;
-    assert_eq!(res.status(), 200);
-    let entry: SharedEntry = res.json().await.unwrap();
-    assert_eq!(entry.file_id.as_deref(), Some(a.id.as_str()));
+    assert_eq!(res.status(), 409);
     assert_eq!(
         read(&server, "/api/shared/attachments/report.txt").await,
-        "changed"
+        "hello"
     );
 
     // 名前を変える（attachments の中だけ）
@@ -260,7 +258,7 @@ async fn attachments_can_be_listed_read_written_renamed_and_copied() {
     assert_eq!(res.status(), 200);
     assert_eq!(
         read(&server, "/api/shared/attachments/final.txt").await,
-        "changed"
+        "hello"
     );
     // 共有フォルダへは移動できない（コピーだけ）
     let res = op(
@@ -295,7 +293,7 @@ async fn attachments_can_be_listed_read_written_renamed_and_copied() {
     assert_eq!(res.status(), 200);
     let copied: SharedEntry = res.json().await.unwrap();
     assert_eq!(copied.path, "d/copy.txt");
-    assert_eq!(read(&server, "/api/shared/d/copy.txt").await, "changed");
+    assert_eq!(read(&server, "/api/shared/d/copy.txt").await, "hello");
 }
 #[tokio::test]
 async fn names_and_paths_are_checked() {

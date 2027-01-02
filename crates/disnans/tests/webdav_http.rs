@@ -109,17 +109,17 @@ async fn range_reads_work() {
 }
 
 #[tokio::test]
-async fn attachments_accept_writes_and_keep_the_reserved_folder() {
+async fn attachments_accept_new_files_and_keep_the_reserved_folder() {
     let server = TestServer::start().await;
     post_attachment(&server, "keep.txt", b"keep").await;
 
-    // 中身の差し替え（同じ名前）と、新しい添付（直接作る）
+    // 同じ名前には書けない。新しい添付は直接作れる
     let res = dav(&server, "PUT", "/dav/attachments/keep.txt")
         .body("changed")
         .send()
         .await
         .unwrap();
-    assert!(res.status().is_success(), "{}", res.status());
+    assert_eq!(res.status(), 409);
     let res = dav(&server, "PUT", "/dav/attachments/new.txt")
         .body("fresh")
         .send()
@@ -130,7 +130,7 @@ async fn attachments_accept_writes_and_keep_the_reserved_folder() {
         .send()
         .await
         .unwrap();
-    assert_eq!(res.text().await.unwrap(), "changed");
+    assert_eq!(res.text().await.unwrap(), "keep");
 
     // 名前の変更（attachments の中だけ）
     let res = dav(&server, "MOVE", "/dav/attachments/new.txt")

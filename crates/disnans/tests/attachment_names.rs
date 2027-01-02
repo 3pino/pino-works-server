@@ -121,7 +121,7 @@ async fn an_unposted_upload_is_not_listed_until_it_is_posted() {
 }
 
 #[tokio::test]
-async fn rename_refuses_an_existing_name_unless_overwrite_is_set() {
+async fn rename_refuses_an_existing_name_even_with_overwrite() {
     let server = TestServer::start().await;
     put_attachment(&server, ALICE, "x.txt", "x-body").await;
     put_attachment(&server, ALICE, "y.txt", "y-body").await;
@@ -139,8 +139,8 @@ async fn rename_refuses_an_existing_name_unless_overwrite_is_set() {
         .send()
         .await
         .unwrap();
-    assert_eq!(res.status(), 200);
-    assert_eq!(names(&server).await, vec!["y.txt"]);
+    assert_eq!(res.status(), 409);
+    assert_eq!(names(&server).await, vec!["x.txt", "y.txt"]);
     let body = req(
         &server,
         ALICE,
@@ -153,21 +153,27 @@ async fn rename_refuses_an_existing_name_unless_overwrite_is_set() {
     .text()
     .await
     .unwrap();
-    assert_eq!(body, "x-body", "移した中身が入る");
+    assert_eq!(body, "y-body", "宛先の中身はそのまま");
 }
 
 #[tokio::test]
-async fn replacing_content_keeps_the_id_that_messages_refer_to() {
+async fn a_posted_attachment_keeps_its_content() {
     let server = TestServer::start().await;
     let a = upload(&server, ALICE, "doc.txt", b"old").await;
     post(&server, ALICE, "see", &[&a.id]).await;
 
-    let entry = put_attachment(&server, ALICE, "doc.txt", "new contents").await;
-    assert_eq!(entry.file_id.as_deref(), Some(a.id.as_str()));
-    assert_eq!(
-        file_bytes(&server, &a.id).await,
-        (200, "new contents".into())
-    );
+    let res = req(
+        &server,
+        ALICE,
+        reqwest::Method::PUT,
+        "/api/shared/attachments/doc.txt",
+    )
+    .body("new contents")
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(res.status(), 409);
+    assert_eq!(file_bytes(&server, &a.id).await, (200, "old".into()));
 
     let msg = server
         .messages("")
@@ -177,7 +183,7 @@ async fn replacing_content_keeps_the_id_that_messages_refer_to() {
         .unwrap();
     let att = &msg.attachments[0];
     assert_eq!(att.id, a.id);
-    assert_eq!(att.size, "new contents".len() as u64);
+    assert_eq!(att.size, "old".len() as u64);
     assert!(!att.deleted);
 }
 

@@ -1,7 +1,7 @@
 //! 共有フォルダのファイルシステム（WebDAV と REST `/api/shared` で共通に使う）。
 //!
 //! 場所は 2 つに分かれる:
-//! - `attachments/`（ルートの直下の名前が予約）: 添付の一覧（DB）。中身・名前・有無を変えられる
+//! - `attachments/`（ルートの直下の名前が予約）: 添付の一覧（DB）。作成・名前の変更・削除ができ、中身は置き換えない
 //!   （[`crate::attachments`] が DB とファイルをそろえる）。直下だけで、中にフォルダは作れない。
 //! - それ以外（`public/` の中）: 実際のファイル。作成・上書き・移動・コピー・削除ができる。
 //!
@@ -45,7 +45,7 @@ pub struct SharedFs {
     user_id: String,
     /// WebDAV の MOVE・COPY のときに入る。値は、宛先を置き換えてよいか（`Overwrite` ヘッダー）。dav-server は
     /// どちらも、先に宛先を消してから移動・コピーする。そのあとで失敗すると宛先が失われるので、この間の
-    /// 削除は何もせず、移動・コピーのほうで宛先を 1 回で置き換える。
+    /// 削除は何もせず、移動・コピーのほうで宛先を 1 回で置き換える（添付は置き換えないので、そのまま残る）。
     pub(super) transfer: Option<bool>,
 }
 
@@ -69,7 +69,7 @@ impl Meta {
     }
 
     fn of_item(item: &Item) -> Self {
-        // `posted_at_ms` は初回の投稿の時刻（未投稿はアップロードの時刻）。作成と更新は同じ（添付は中身を変えると更新だけ変わる）
+        // `posted_at_ms` は初回の投稿の時刻（未投稿はアップロードの時刻）。作成と更新は同じ
         let at = UNIX_EPOCH + Duration::from_millis(item.posted_at_ms.max(0) as u64);
         Meta {
             dir: false,
@@ -553,7 +553,7 @@ impl SharedFs {
 
     /// 書き込み（作成・上書き）。`options` は PUT の形。
     /// 戻り値に書き込み、最後に `flush` すると本来の場所に入り、`files.changed` が流れる。
-    /// `attachments/<名前>` は、同じ名前があれば中身を差し替え、なければ新しい添付にする。
+    /// `attachments/<名前>` は新しい添付にする。同じ名前があれば `Exists`（中身を入れられる空の添付は除く）。
     pub async fn write_file(
         &self,
         segs: &[String],
@@ -564,8 +564,16 @@ impl SharedFs {
             Area::Shared(segs) => self.write_shared(&segs, options).await,
             Area::Attachments(segs) => {
                 let name = attachment_name(&segs).ok_or(FsError::Forbidden)?.to_owned();
-                let existing = self.attachment(&name).await?;
-                if options.create_new && existing.is_some() {
+                // 置き換えられないものは、本文を受け取る前に断る（書き終わりにも、もう一度確認する）
+                let existing = store_files::live_by_key(
+                    &self.state.pool,
+                    &crate::attachment_names::key(&name),
+                )
+                .await
+                .map_err(|_| FsError::GeneralFailure)?;
+                if existing
+                    .is_some_and(|row| options.create_new || !attachments::takes_content(&row))
+                {
                     return Err(FsError::Exists);
                 }
                 let tmp = self
@@ -573,33 +581,13 @@ impl SharedFs {
                     .config
                     .tmp_dir()
                     .join(format!("{}.upload", db::new_ulid()));
-                // 一部だけ書き換える PUT（Content-Range など）は、今の中身を写してから
-                let keep = existing.as_ref().filter(|_| !options.truncate);
-                let prepared = match keep {
-                    Some(item) => {
-                        let src = crate::files::read_path(&self.state, &item.file_id)
-                            .await
-                            .map_err(trash::vfs_err)?;
-                        tokio::fs::copy(&src, &tmp).await.map(|_| ())
-                    }
-                    None => tokio::fs::File::create(&tmp).await.map(|_| ()),
-                };
-                prepared.map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    io_err(&e)
-                })?;
-                let file = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&tmp)
+                let file = tokio::fs::File::create(&tmp)
                     .await
-                    .map_err(|e| {
-                        let _ = std::fs::remove_file(&tmp);
-                        io_err(&e)
-                    })?;
+                    .map_err(|e| io_err(&e))?;
                 let mode = if options.create_new {
                     Put::CreateOnly
                 } else {
-                    Put::Overwrite
+                    Put::FillEmpty
                 };
                 Ok(Box::new(WriteFile {
                     file,
@@ -711,7 +699,7 @@ impl SharedFs {
 
     /// 移動（名前の変更も）。`attachments/` の中どうし（別名だけ変わる）か、共有フォルダの中どうし。
     /// `attachments/` と共有フォルダの間は動かせない（コピーする）。
-    /// `overwrite` が false で同名のものがあれば `Exists`。
+    /// `overwrite` が false で同名のものがあれば `Exists`。添付は、`overwrite` でも置き換えず `Exists`。
     pub async fn rename(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
         // ゴミ箱の項目は、元の場所へだけ戻せる（他の場所への移動は拒否）
         if let Area::Trash(rest) = area(from) {
@@ -722,7 +710,7 @@ impl SharedFs {
                 let from_name = attachment_name(&from).ok_or(FsError::Forbidden)?;
                 let to_name = attachment_name(&to).ok_or(FsError::Forbidden)?;
                 let item = self.attachment(from_name).await?.ok_or(FsError::NotFound)?;
-                attachments::rename(&self.state, &item.file_id, to_name, overwrite)
+                attachments::rename(&self.state, &item.file_id, to_name)
                     .await
                     .map_err(app_err)
             }
@@ -807,7 +795,7 @@ impl SharedFs {
     }
 
     /// コピー。元は共有フォルダのファイル、または添付。先は共有フォルダ、または `attachments/` の中（新しい添付）。
-    /// `overwrite` の扱いは `rename` と同じ（添付の中身を差し替える形になる）。
+    /// `overwrite` の扱いは `rename` と同じ。
     pub async fn copy(&self, from: &[String], to: &[String], overwrite: bool) -> FsResult<()> {
         match area(to) {
             Area::Shared(to) => {
@@ -866,12 +854,7 @@ impl SharedFs {
                     Some(m) => m,
                     None => guess_mime(&name),
                 };
-                let mode = if overwrite {
-                    Put::Overwrite
-                } else {
-                    Put::CreateOnly
-                };
-                attachments::copy_in(&self.state, &self.user_id, &target.path, &name, mime, mode)
+                attachments::copy_in(&self.state, &self.user_id, &target.path, &name, mime)
                     .await
                     .map_err(app_err)?;
                 Ok(())
@@ -965,7 +948,7 @@ impl DavFile for ReadFile {
 enum Dest {
     /// 共有フォルダのファイル（`target` に rename する。`path` は通知の相対パス）。
     Shared { target: PathBuf, path: String },
-    /// 添付（別名 `name`。`mode` の指定に従って作る・差し替える）。
+    /// 添付（別名 `name`。新しく作るか、`mode` の指定に従って空の添付に入れる）。
     Attachment { name: String, mode: Put },
 }
 
@@ -1049,7 +1032,7 @@ impl DavFile for WriteFile {
                         .broadcast(&ServerEvent::FilesChanged { path: path.clone() });
                 }
                 Dest::Attachment { name, mode } => {
-                    // 変換して、中身を差し替えるか新しい添付にする（一時ファイルは消費される）
+                    // 変換して、添付にする（一時ファイルは消費される）
                     let mime = guess_mime(name);
                     let tmp = self.tmp.clone();
                     attachments::put(&self.state, &self.user_id, tmp, name, mime, *mode)
