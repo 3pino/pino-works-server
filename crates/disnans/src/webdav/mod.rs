@@ -1,6 +1,7 @@
 //! WebDAV（共有フォルダを、ネットワークドライブとしてエクスプローラー等からつなぐ）。
 //!
-//! `/dav/` の直下に `attachments/`（添付の仮想フォルダ。中のファイルは変更可能）と、共有フォルダ（`public/`）の中身がある。
+//! `/dav/` の直下に `attachments/`（添付の仮想フォルダ。中のファイルは、名前の変更と削除ができ、中身は置き換えない）と、
+//! 共有フォルダ（`public/`）の中身がある。
 //! 設計は `docs/api/shared-folder.md`。プロトコルの処理は dav-server クレートに任せる。
 
 pub mod fs;
@@ -8,17 +9,23 @@ pub mod names;
 pub mod tree;
 pub mod usage;
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use axum::Router;
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use dav_server::davpath::DavPath;
+use dav_server::ls::DavLockSystem;
 use dav_server::{DavHandler, DavMethodSet, memls::MemLs};
 
 use disnans_shared::User;
 use server_kit::auth::CurrentUser;
 
+use crate::attachments;
 use crate::auth;
 use crate::state::SharedState;
 use crate::trash;
@@ -43,6 +50,50 @@ fn handler(state: &SharedState, user_id: &str, locks: MemLs, transfer: Option<bo
         .principal("disnans")
         .methods(DavMethodSet::from_vec(METHODS.to_vec()).expect("メソッドの名前"))
         .build_handler()
+}
+
+/// Lock tokens under which a write over an attachment was refused. Windows answers such a refusal with a DELETE
+/// of the same file under the same lock, which would take the original away.
+#[derive(Clone, Default)]
+struct RefusedWrites(Arc<Mutex<HashSet<String>>>);
+
+impl RefusedWrites {
+    fn tokens(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The lock tokens in a header of a request (`if`, `lock-token`).
+fn lock_tokens(req: &Request, header: &str) -> Vec<String> {
+    req.headers()
+        .get_all(header)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split('<').skip(1))
+        .filter_map(|rest| rest.split_once('>'))
+        .map(|(token, _)| token)
+        // The locks of `MemLs` have such tokens. The other `<...>` of `If` name a resource
+        .filter(|token| token.starts_with("urn:uuid:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Releases a lock of the file which `uri` names.
+async fn unlock(locks: &MemLs, uri: &Uri, token: &str) {
+    let Ok(mut path) = DavPath::new(uri.path()) else {
+        return;
+    };
+    if path.set_prefix(PREFIX).is_ok() {
+        let _ = locks.unlock(&path, token).await;
+    }
+}
+
+/// Whether a write to `attachments/<name>` would replace contents.
+async fn holds_contents(state: &SharedState, name: &str) -> bool {
+    matches!(
+        attachments::holder(&state.pool, name).await,
+        Ok(Some(row)) if !attachments::takes_content(&row)
+    )
 }
 
 /// DELETE で、共有フォルダの直下そのもの（`/dav`）か、`attachments` フォルダを指しているか。
@@ -129,6 +180,11 @@ fn mount_relative(segs: &[String]) -> Option<&[String]> {
     }
 }
 
+/// `attachments/` の中の名前を指すパスか。
+fn in_attachments(rel: &[String]) -> bool {
+    matches!(rel, [first, _, ..] if first == tree::ATTACHMENTS_DIR)
+}
+
 /// 仮想のゴミ箱（`.trash`）の中のパスか。
 fn in_trash(rel: &[String]) -> bool {
     rel.first()
@@ -160,9 +216,11 @@ fn trash_delete(rel: &[String]) -> TrashRequest {
 pub fn router(state: SharedState) -> Router<SharedState> {
     // ロックの表は全員で共有する（MemLs は複製しても中身は同じ表を指す）
     let locks = *MemLs::new();
+    let refused = RefusedWrites::default();
     let state_for_auth = state.clone();
     let serve = move |CurrentUser(user): CurrentUser<User>, mut req: Request| {
         let locks = locks.clone();
+        let refused = refused.clone();
         let state = state.clone();
         async move {
             if let Err(err) = crate::shared_storage::require_ready(&state.config).await {
@@ -174,8 +232,37 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                 return forbidden_response();
             }
             let segs = canonical_segments(req.uri().path());
+            // `attachments/` の中の名前へ書く要求か
+            let mut writes_attachment = false;
+            // For a PUT of `attachments/<name>`: the name, and the locks it was sent under
+            let mut put: Option<(String, Vec<String>)> = None;
+            if req.method().as_str() == "UNLOCK" {
+                let released = lock_tokens(&req, "lock-token");
+                refused.tokens().retain(|token| !released.contains(token));
+            }
             if let Some(rel) = mount_relative(&segs) {
+                if req.method() == axum::http::Method::DELETE {
+                    let sent = lock_tokens(&req, "if");
+                    // The token stays, so that a repeat of the DELETE is refused too
+                    let found = sent
+                        .into_iter()
+                        .find(|token| refused.tokens().contains(token));
+                    if let Some(token) = found {
+                        // Windows sends no UNLOCK after this, and the lock would keep the file from being
+                        // renamed or deleted
+                        unlock(&locks, req.uri(), &token).await;
+                        return StatusCode::LOCKED.into_response();
+                    }
+                }
                 match req.method().as_str() {
+                    "PUT" => {
+                        writes_attachment = in_attachments(rel);
+                        if let [_, name] = rel
+                            && writes_attachment
+                        {
+                            put = Some((name.clone(), lock_tokens(&req, "if")));
+                        }
+                    }
                     "DELETE" => match trash_delete(rel) {
                         TrashRequest::Forbidden => return forbidden_response(),
                         TrashRequest::Purge(alias) => {
@@ -199,6 +286,7 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                         if mount_relative(&dest).is_some_and(is_reserved_destination) {
                             return forbidden_response();
                         }
+                        writes_attachment = mount_relative(&dest).is_some_and(in_attachments);
                         // ゴミ箱の中が元でも先でも、今あるものは置き換えない: Overwrite を F にして、
                         // 同名があれば 412 で止める
                         if [mount_relative(&segs), mount_relative(&dest)]
@@ -216,7 +304,18 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             let transfer = matches!(req.method().as_str(), "MOVE" | "COPY")
                 .then(|| req.headers().get("overwrite").is_none_or(|v| v != "F"));
             let dav = handler(&state, &user.id, locks, transfer);
-            let res: Response<dav_server::body::Body> = dav.handle(req).await;
+            let mut res: Response<dav_server::body::Body> = dav.handle(req).await;
+            if let Some((name, tokens)) = put
+                && !tokens.is_empty()
+                && !res.status().is_success()
+                && holds_contents(&state, &name).await
+            {
+                refused.tokens().extend(tokens);
+            }
+            // dav-server answers a taken name with 405, which a client reads as "there is no such method"
+            if writes_attachment && res.status() == StatusCode::METHOD_NOT_ALLOWED {
+                *res.status_mut() = StatusCode::CONFLICT;
+            }
             res.map(axum::body::Body::new)
         }
     };

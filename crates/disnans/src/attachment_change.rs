@@ -1,7 +1,8 @@
-//! Edit an external attachment without changing its ID. A committed intent is replayable
-//! across the filesystem/SQLite boundary. Only the verified old body of a same-name PUT
-//! can be overwritten. A MOVE never overwrites an unrelated file: the attachment which it
-//! replaces is part of the same intent, and its body is kept until the database has changed.
+//! Edit an external attachment without changing its ID: rename it, or give an empty one its
+//! content. A committed intent is replayable across the filesystem/SQLite boundary. An edit
+//! never takes the place of another attachment. Intents of earlier versions, which replaced a
+//! content or the destination of a MOVE, are replayed as they were written: the body of the
+//! replaced attachment is kept until the database has changed.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -28,7 +29,7 @@ struct Edit {
     to: String,
     old: [u8; 32],
     replacement: Option<Replacement>,
-    /// The attachment which held `to`. An intent written without this replaces nothing.
+    /// The attachment which held `to`. Only in an intent of an earlier version: nothing writes it now.
     #[serde(default)]
     replaced: Option<Replaced>,
 }
@@ -59,13 +60,12 @@ pub(crate) async fn ensure_idle(conn: &mut SqliteConnection) -> AppResult<()> {
     if pending { Err(unavailable()) } else { Ok(()) }
 }
 
-/// `replacing` is the other attachment which holds `name`, and is removed by this edit.
+/// `input` is a new content. The caller sees to it that only an empty attachment gets one.
 pub(crate) async fn edit(
     state: &AppState,
     id: &str,
     name: Option<&str>,
     input: Option<(PathBuf, Stored)>,
-    replacing: Option<&str>,
 ) -> AppResult<()> {
     require_ready(&state.config).await?;
     let mut conn = state.pool.acquire().await?;
@@ -90,13 +90,11 @@ pub(crate) async fn edit(
     if from == to && input.is_none() {
         return Ok(());
     }
-    let others: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT file_name, path FROM files WHERE deleted_at IS NULL AND id <> ? AND id IS NOT ?",
-    )
-    .bind(id)
-    .bind(replacing)
-    .fetch_all(&mut *conn)
-    .await?;
+    let others: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT file_name, path FROM files WHERE deleted_at IS NULL AND id <> ?")
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
     let key = name_key(to);
     if others.iter().any(|(alias, path)| {
         name_key(alias) == key
@@ -109,19 +107,10 @@ pub(crate) async fn edit(
     }
     let from = from.to_owned();
     let to = to.to_owned();
-    let replaced = match replacing {
-        Some(other) => Some(Replaced {
-            id: other.to_owned(),
-            body: crate::attachment_removal::locate(state, &mut conn, other)
-                .await?
-                .map(|body| (body.name, body.digest)),
-        }),
-        None => None,
-    };
     let storage = state.config.storage();
     let io_guard = state.publication_io().await;
     let (edit, io_guard) = tokio::task::spawn_blocking(move || {
-        prepare(&storage, from, to, size, input, replaced).map(|edit| (edit, io_guard))
+        prepare(&storage, from, to, size, input).map(|edit| (edit, io_guard))
     })
     .await
     .map_err(AppError::internal)??;
@@ -255,27 +244,9 @@ fn prepare(
     to: String,
     size: i64,
     input: Option<(PathBuf, Stored)>,
-    mut replaced: Option<Replaced>,
 ) -> AppResult<Edit> {
     let (root, bodies) = storage.pin_attachments()?;
-    // Only a file which still is the body of the replaced attachment gets out of the way
-    if let Some(replaced) = &mut replaced
-        && let Some((name, expected)) = &replaced.body
-    {
-        let ours = match digest(&bodies.path().join(name), None) {
-            Ok(found) => &found == expected,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
-            Err(err) => return Err(AppError::internal(err)),
-        };
-        if !ours {
-            replaced.body = None;
-        }
-    }
-    let leaving = replaced
-        .as_ref()
-        .and_then(|replaced| replaced.body.as_ref())
-        .map(|(name, _)| name.as_str());
-    let entries = names(bodies.path(), &from, &to, leaving).map_err(edit_error)?;
+    let entries = names(bodies.path(), &from, &to).map_err(edit_error)?;
     if !entries.from {
         return Err(unavailable());
     }
@@ -316,7 +287,7 @@ fn prepare(
         to,
         old,
         replacement,
-        replaced,
+        replaced: None,
     })
 }
 
@@ -347,7 +318,7 @@ fn apply_at(bodies: &Path, work: &Path, edit: &Edit) -> io::Result<()> {
             sync_dir(bodies)?;
         }
     }
-    let listed = names(bodies, &edit.from, &edit.to, None)?;
+    let listed = names(bodies, &edit.from, &edit.to)?;
     let from = bodies.join(&edit.from);
     let to = bodies.join(&edit.to);
     let next = work.join("next");
@@ -413,15 +384,11 @@ struct Names {
 }
 
 /// Inspect exact spelling, even on Windows. Reject a third name with the same portable key.
-/// `leaving` is not looked at: it moves away before the edit.
-fn names(dir: &Path, from: &str, to: &str, leaving: Option<&str>) -> io::Result<Names> {
+fn names(dir: &Path, from: &str, to: &str) -> io::Result<Names> {
     let mut names = Names::default();
     let key = name_key(to);
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
-        if leaving.is_some_and(|leaving| name == leaving) {
-            continue;
-        }
         if name == from {
             names.from = true;
         } else if name == to {
@@ -475,7 +442,7 @@ pub(crate) fn digest(path: &Path, size: Option<i64>) -> io::Result<[u8; 32]> {
 mod tests {
     use super::*;
     use crate::attachment_publication::tests::prepare as test_storage;
-    use crate::attachments::{Naming, create, rename, replace};
+    use crate::attachments::{Naming, create, rename};
     use crate::chat::{self, Actor, SendMessage};
     use crate::state::SharedState;
     use crate::store::users;
@@ -504,15 +471,13 @@ mod tests {
         let from = bodies.join("One.txt");
         let occupied = bodies.join("Occupied.txt");
         fs::write(&occupied, b"bad").unwrap();
-        let err = rename(&state, &row.id, "occupied.txt", true)
-            .await
-            .unwrap_err();
+        let err = rename(&state, &row.id, "occupied.txt").await.unwrap_err();
         assert_eq!(err.status, 409);
         assert_eq!(fs::read(occupied).unwrap(), b"bad");
         assert_eq!(fs::read(&from).unwrap(), b"abc");
 
         let storage = state.config.shared_storage.as_ref().unwrap();
-        let edit = prepare(storage, "One.txt".into(), "one.txt".into(), 3, None, None).unwrap();
+        let edit = prepare(storage, "One.txt".into(), "one.txt".into(), 3, None).unwrap();
         record(&state, &row.id, &edit).await;
         // Stop while the case-only rename is between its two no-replace moves.
         let work = scratch(&share, &edit.work);
@@ -535,11 +500,27 @@ mod tests {
         assert_eq!(now, bodies.join("one.txt"));
         assert_eq!(fs::read(now).unwrap(), b"abc");
 
+        // A new content under the same name, which earlier versions recorded for an overwrite
+        let content = Stored {
+            file_name: "one.txt".into(),
+            mime: "text/plain".into(),
+            size: 11,
+            width: None,
+            height: None,
+            has_thumb: false,
+        };
         fs::write(&upload, b"replacement").unwrap();
-        let updated = replace(&state, &row.id, upload.clone(), None, "text/plain".into())
-            .await
-            .unwrap();
-        assert_eq!(updated.id, row.id);
+        let edit = prepare(
+            storage,
+            "one.txt".into(),
+            "one.txt".into(),
+            3,
+            Some((upload.clone(), content)),
+        )
+        .unwrap();
+        record(&state, &row.id, &edit).await;
+        recover(&state).await.unwrap();
+        let updated = store::get(&state.pool, &row.id).await.unwrap().unwrap();
         assert_eq!(updated.size, 11);
         assert_eq!(fs::read(bodies.join("one.txt")).unwrap(), b"replacement");
 
@@ -558,7 +539,6 @@ mod tests {
             "次.txt".into(),
             11,
             Some((upload, content)),
-            None,
         )
         .unwrap();
         record(&state, &row.id, &edit).await;
@@ -617,15 +597,7 @@ mod tests {
                     digest(&bodies.join("Two.txt"), None).unwrap(),
                 )),
             };
-            let edit = prepare(
-                storage,
-                "One.txt".into(),
-                "Two.txt".into(),
-                3,
-                None,
-                Some(replaced),
-            )
-            .unwrap();
+            let edit = replacing_move(storage, "One.txt", "Two.txt", replaced);
             record(&state, one, &edit).await;
             let work = scratch(&share, &edit.work);
             if moved {
@@ -645,6 +617,21 @@ mod tests {
                 bodies.join("Two.txt")
             );
             state.pool.close().await;
+        }
+    }
+
+    /// The intent of a MOVE which replaced the attachment at its destination, as earlier versions wrote it
+    fn replacing_move(storage: &SharedStorage, from: &str, to: &str, replaced: Replaced) -> Edit {
+        let (root, bodies) = storage.pin_attachments().unwrap();
+        let work = crate::db::new_id();
+        fs::create_dir(scratch(root.path(), &work)).unwrap();
+        Edit {
+            old: digest(&bodies.path().join(from), None).unwrap(),
+            work,
+            from: from.into(),
+            to: to.into(),
+            replacement: None,
+            replaced: Some(replaced),
         }
     }
 
@@ -724,15 +711,7 @@ mod tests {
             id: replaced.clone(),
             body: Some(("Two.txt".into(), body)),
         };
-        let edit = prepare(
-            storage,
-            "One.txt".into(),
-            "Two.txt".into(),
-            3,
-            None,
-            Some(plan),
-        )
-        .unwrap();
+        let edit = replacing_move(storage, "One.txt", "Two.txt", plan);
         record(&state, &source, &edit).await;
         if moved {
             apply(storage, &edit).unwrap();
@@ -823,7 +802,7 @@ mod tests {
         .await
         .unwrap();
         let storage = state.config.shared_storage.as_ref().unwrap();
-        let edit = prepare(storage, "One.txt".into(), "New.txt".into(), 3, None, None).unwrap();
+        let edit = prepare(storage, "One.txt".into(), "New.txt".into(), 3, None).unwrap();
         record(&state, &row.id, &edit).await;
         apply(storage, &edit).unwrap();
         // A removal of an earlier file of that name, which was not cleared

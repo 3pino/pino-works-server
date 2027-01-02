@@ -6,8 +6,8 @@
 //! - `DELETE /api/shared/{パス}`: 削除（フォルダは中身ごと）。
 //! - `POST /api/shared`: `{op: "mkdir" | "move" | "copy", ...}`。
 //!
-//! `attachments/` は読み取り専用（添付の一覧）。名前の検査・一時ファイルからの差し替え・変更の通知は
-//! `webdav::fs::SharedFs` が行う。
+//! `attachments/` は添付の一覧で、中身は置き換えない（同じ名前があれば 409）。名前の検査・一時ファイルからの
+//! 差し替え・変更の通知は `webdav::fs::SharedFs` が行う。
 
 use axum::Json;
 use axum::body::Body;
@@ -110,6 +110,20 @@ fn map_err(e: FsError) -> AppError {
     }
 }
 
+/// [`map_err`] for a write to `to`. An attachment which is there is not replaced even with `overwrite`, so say so.
+fn write_err(to: &[String], e: FsError) -> AppError {
+    match e {
+        FsError::Exists if to.first().is_some_and(|first| first == ATTACHMENTS_DIR) => {
+            AppError::new(
+                StatusCode::CONFLICT,
+                "exists",
+                "同じ名前の添付があります。添付は上書きできません",
+            )
+        }
+        e => map_err(e),
+    }
+}
+
 async fn listing(fs: &SharedFs, segs: &[String]) -> AppResult<Listing> {
     let items = fs.list(segs).await.map_err(map_err)?;
     Ok(Listing {
@@ -197,23 +211,31 @@ pub(crate) async fn put(
         truncate: true,
         ..Default::default()
     };
-    let mut file: Box<dyn DavFile> = fs.write_file(&segs, options).await.map_err(|e| match e {
-        // 作成の場合、親のフォルダが無いときだけ NotFound になる
-        FsError::NotFound => AppError::new(
-            StatusCode::CONFLICT,
-            "parent_missing",
-            "親のフォルダがありません",
-        ),
-        other => map_err(other),
-    })?;
     let mut chunks = body.into_data_stream();
+    let mut file: Box<dyn DavFile> = match fs.write_file(&segs, options).await {
+        Ok(file) => file,
+        Err(FsError::Exists) => {
+            // A sender still in the middle of the body would get a broken connection, not the reason
+            while let Some(Ok(_)) = chunks.next().await {}
+            return Err(write_err(&segs, FsError::Exists));
+        }
+        // 作成の場合、親のフォルダが無いときだけ NotFound になる
+        Err(FsError::NotFound) => {
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                "parent_missing",
+                "親のフォルダがありません",
+            ));
+        }
+        Err(e) => return Err(write_err(&segs, e)),
+    };
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk
             .map_err(|_| AppError::bad_request_with("invalid_body", "本文を受信できませんでした"))?;
         file.write_bytes(chunk).await.map_err(map_err)?;
     }
     // ここで名前が差し替わる（途中で切れたら一時ファイルは消える）
-    file.flush().await.map_err(map_err)?;
+    file.flush().await.map_err(|e| write_err(&segs, e))?;
     drop(file);
     let found = fs.stat(&segs).await.map_err(map_err)?;
     Ok(Json(entry(&rel(&segs), &found)))
@@ -251,7 +273,7 @@ pub(crate) async fn ops(
             refuse_reserved(&to)?;
             fs.rename(&segments(&from), &to, overwrite.unwrap_or(false))
                 .await
-                .map_err(map_err)?;
+                .map_err(|e| write_err(&to, e))?;
             to
         }
         SharedOp::Copy {
@@ -263,7 +285,7 @@ pub(crate) async fn ops(
             refuse_reserved(&to)?;
             fs.copy(&segments(&from), &to, overwrite.unwrap_or(false))
                 .await
-                .map_err(map_err)?;
+                .map_err(|e| write_err(&to, e))?;
             to
         }
     };

@@ -1,6 +1,6 @@
 # 3pino Works Server
 
-最終更新: v0.3.22
+最終更新: v0.3.24
 
 3pino Works のアプリのサーバーを、1 つにまとめたもの（axum + SQLite）。Tailscale の中のみで動かす。
 
@@ -122,7 +122,7 @@
 
 2. `systemctl --user stop pino-works-server` で停止する。
 
-   停止したら、Disnans の添付の名前変更・上書きが、途中で残っていないことを確認する。次の結果が `0` 以外の間は、前の版に戻さない（戻すと添付の中身が失われることがある）。`systemctl --user start pino-works-server` で今の版を起動すると、サーバーが続きを行う（失敗する場合は、1 分ごとに再試行し、理由をログに残す）。
+   停止したら、Disnans の添付の名前変更などが、途中で残っていないことを確認する。次の結果が `0` 以外の間は、前の版に戻さない（戻すと添付の中身が失われることがある）。`systemctl --user start pino-works-server` で今の版を起動すると、サーバーが続きを行う（失敗する場合は、1 分ごとに再試行し、理由をログに残す）。
 
    ```sh
    sqlite3 "<PINO_DATA_DIR>/disnans/disnans.db" 'SELECT count(*) FROM attachment_change;'
