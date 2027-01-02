@@ -208,11 +208,11 @@ fn an_app_of_before_beside_a_new_one_loses_no_content() {
     both(&old, "from the old one");
     assert_eq!(mode(&device.path("f")), 0o600);
 
-    // the execute permission of the old one is taken, the others stay
+    // the execute permission of the old one is taken, for those who can read; the others stay
     set_mode(&old.path("f"), 0o755);
     old.sync_ok();
     sync_ok(new);
-    assert_eq!(mode(&device.path("f")), 0o711);
+    assert_eq!(mode(&device.path("f")), 0o700);
 
     // permissions here and content there, either first
     set_mode(&device.path("f"), 0o750);
