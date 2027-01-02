@@ -103,6 +103,7 @@ fn a_user_reaches_only_their_own() {
                 hash: held.hash.clone(),
                 size,
                 executable: false,
+                mode: None,
                 modified_ms: 1_700_000_000_000,
                 edit_age_ms: Some(0),
             },

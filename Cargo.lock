@@ -1804,8 +1804,8 @@ dependencies = [
  "disnans-server",
  "offsave-server",
  "pinohub-server",
- "pinohub-sync-core 0.3.28",
- "pinohub-sync-protocol 0.3.28",
+ "pinohub-sync-core 0.3.28-beta.2",
+ "pinohub-sync-protocol 0.3.28-beta.2",
  "reqwest",
  "semver",
  "serde",
@@ -1866,6 +1866,24 @@ dependencies = [
 
 [[package]]
 name = "pinohub-sync-core"
+version = "0.3.28-beta.2"
+source = "git+https://github.com/3pino/pinohub?rev=4afa513afffe10293a4578ca0ae4112b51ca3927#4afa513afffe10293a4578ca0ae4112b51ca3927"
+dependencies = [
+ "app-paths",
+ "jiff",
+ "libc",
+ "notify 8.2.2",
+ "pinohub-sync-protocol 0.3.28-beta.2",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pinohub-sync-core"
 version = "0.3.28"
 source = "git+https://github.com/3pino/pinohub?tag=v0.3.28#43e2e19964526612927f7e669c8cdbabeecd0d23"
 dependencies = [
@@ -1887,6 +1905,18 @@ name = "pinohub-sync-protocol"
 version = "0.3.19-beta.1"
 source = "git+https://github.com/3pino/pinohub?tag=v0.3.19-beta.1#18e7b50604a14ea4d5f6d6f9552d65f1c023b517"
 dependencies = [
+ "ignore",
+ "serde",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "pinohub-sync-protocol"
+version = "0.3.28-beta.2"
+source = "git+https://github.com/3pino/pinohub?rev=4afa513afffe10293a4578ca0ae4112b51ca3927#4afa513afffe10293a4578ca0ae4112b51ca3927"
+dependencies = [
+ "conditions",
  "ignore",
  "serde",
  "sha2",
@@ -2856,7 +2886,8 @@ dependencies = [
  "pinohub-server",
  "pinohub-sync-core 0.3.19-beta.1",
  "pinohub-sync-core 0.3.28",
- "pinohub-sync-protocol 0.3.28",
+ "pinohub-sync-core 0.3.28-beta.2",
+ "pinohub-sync-protocol 0.3.28-beta.2",
  "reqwest",
  "rustix",
  "serde",

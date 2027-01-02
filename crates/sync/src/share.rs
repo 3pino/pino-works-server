@@ -13,6 +13,7 @@ use pinohub_sync_protocol::Content;
 use pinohub_sync_protocol::exclude::Excludes;
 use pinohub_sync_protocol::hash;
 use pinohub_sync_protocol::path as names;
+use pinohub_sync_protocol::rules;
 
 /// The part of the share which the users and the apps see.
 pub const PUBLIC: &str = "public";
@@ -178,6 +179,89 @@ impl Stat {
             signature: format!("{}:{modified_ms}", meta.len()),
         }
     }
+}
+
+impl Stat {
+    /// The execute permission of a file which the index has as `was`, read before as `read` (the
+    /// signature of then).
+    pub(crate) fn executable_after(&self, was: bool, read: Option<&str>) -> bool {
+        let read = read.and_then(inode_and_execute);
+        match read.zip(inode_and_execute(&self.signature)) {
+            // Another file at the path, as of an app which saves by writing a new one: that one
+            // lacks the permission though nobody took it away.
+            Some(((old, _), (new, _))) if old != new => was || self.executable,
+            // The same file, not chmod-ed since: also where the permission could not be set on it.
+            Some(((_, read), _)) if read == self.executable => was,
+            _ => self.executable,
+        }
+    }
+
+    /// Whether this is another file than the one of the signature `read`.
+    pub(crate) fn is_another_file(&self, read: Option<&str>) -> bool {
+        read.and_then(inode_and_execute)
+            .zip(inode_and_execute(&self.signature))
+            .is_some_and(|((old, _), (new, _))| old != new)
+    }
+}
+
+/// Of a [`Stat::signature`], what a change of permissions leaves: all but the time of the status
+/// and the execute permission.
+fn of_content(signature: &str) -> impl Iterator<Item = &str> {
+    let parts = signature.split(':').enumerate();
+    parts
+        .filter(|(at, _)| !matches!(at, 2 | 4))
+        .map(|(_, part)| part)
+}
+
+/// Of a [`Stat::signature`]; None where it tells neither.
+fn inode_and_execute(signature: &str) -> Option<(&str, bool)> {
+    let mut parts = signature.split(':').skip(3);
+    Some((parts.next()?, parts.next()? == "1"))
+}
+
+/// Sets the execute permission of the file at `rel` in place, where it is still as it was read
+/// (`read`, its [`Stat::signature`]). None: it is not. Where the permission cannot be set (another
+/// user's file), it stays.
+pub(crate) fn set_execute_as_read(
+    root: &Path,
+    rel: &str,
+    read: &str,
+    executable: bool,
+) -> io::Result<Option<Stat>> {
+    if !matches!(look(root, rel)?, Disk::File) {
+        return Ok(None);
+    }
+    let path = join(root, rel);
+    let before = Stat::of(&fs::symlink_metadata(&path)?);
+    if before.signature != read {
+        return Ok(None);
+    }
+    if before.executable != executable {
+        let _ = set_execute(&path, executable);
+    }
+    let after = Stat::of(&fs::symlink_metadata(&path)?);
+    // written meanwhile: what the index would record of it was not read
+    let untouched = of_content(&after.signature).eq(of_content(&before.signature));
+    Ok(untouched.then_some(after))
+}
+
+/// Lets those who can read a file of the share execute it, or takes that from all. Not of a link
+/// which took its place. Fails for a file of another user, as one written over SMB.
+pub(crate) fn set_execute(path: &Path, executable: bool) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let seen = fs::symlink_metadata(path)?;
+        let file = File::open(path)?;
+        let opened = file.metadata()?;
+        if seen.is_file() && (seen.dev(), seen.ino()) == (opened.dev(), opened.ino()) {
+            let mode = rules::with_execute(opened.mode(), executable);
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, executable, rules::with_execute);
+    Ok(())
 }
 
 /// What is at a path of a sync folder.
@@ -630,6 +714,7 @@ mod tests {
             hash: hash::hash_bytes(bytes),
             size: bytes.len() as u64,
             executable: false,
+            mode: None,
             modified_ms: 1_000_000,
             edited_ms: None,
         }

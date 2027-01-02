@@ -249,16 +249,38 @@ impl<'a> Changing<'a> {
         if let Some(clash) = self.share_clash(&root, path)? {
             return Ok(clash);
         }
+        let current = live.and_then(|i| i.entry.content.as_ref());
+        let content = &as_current(content.clone(), None, current);
         let known = live.and_then(Indexed::file_hash).map(str::to_owned);
-        let expected = known
-            .iter()
-            .cloned()
-            .chain([content.hash.clone()])
-            .collect();
-        let stat = match self.place(conn, path, content, known, expected).await? {
-            Placed::Created(stat) | Placed::Replaced(stat) => stat,
-            Placed::Changed => return Ok(Written::Stale),
-            Placed::Unusable => return Ok(Written::Unusable),
+        // A change of permissions alone writes nothing: the file of the share stays.
+        let read = live
+            .filter(|_| known.as_deref() == Some(content.hash.as_str()))
+            .and_then(|i| i.disk.clone());
+        let kept = match read {
+            Some(read) => {
+                let (root, rel) = (root.clone(), path.to_owned());
+                let executable = content.executable;
+                blocking(move || share::set_execute_as_read(&root, &rel, &read, executable))
+                    .await?
+                    .map_err(error::io)?
+            }
+            None => None,
+        };
+        let stat = match kept {
+            Some(stat) => stat,
+            // not as it was read: as for a new content, whatever is there is looked at
+            None => {
+                let expected = known
+                    .iter()
+                    .cloned()
+                    .chain([content.hash.clone()])
+                    .collect();
+                match self.place(conn, path, content, known, expected).await? {
+                    Placed::Created(stat) | Placed::Replaced(stat) => stat,
+                    Placed::Changed => return Ok(Written::Stale),
+                    Placed::Unusable => return Ok(Written::Unusable),
+                }
+            }
         };
         let mut tx = db::write(conn).await?;
         db::make_parents(&mut tx, &self.folder.id, path, &mut self.log).await?;
@@ -355,18 +377,29 @@ impl<'a> Changing<'a> {
             .await?;
         Ok(match (decision, live) {
             (PutDecision::Unchanged, Some(entry)) => OpResult::Applied { entry },
-            (PutDecision::Write, replaced) => match self.write_file(conn, path, &content).await? {
-                Written::Done(entry) => {
-                    if let Some(old) = replaced
-                        .as_ref()
-                        .filter(|e| base != Some(e.version.as_str()))
-                    {
-                        db::mark_lost(conn, &self.folder.id, path, &old.version).await?;
+            (PutDecision::Write, replaced) => {
+                // what the change did not touch of the permissions stays as it is now
+                let older = match (base, &replaced) {
+                    (Some(base), Some(current)) if current.version != base => {
+                        db::version_content(conn, &self.folder.id, path, base).await?
                     }
-                    OpResult::Applied { entry }
+                    _ => None,
+                };
+                let current = replaced.as_ref().and_then(|e| e.content.as_ref());
+                let content = as_current(content, older.as_ref(), current);
+                match self.write_file(conn, path, &content).await? {
+                    Written::Done(entry) => {
+                        if let Some(old) = replaced
+                            .as_ref()
+                            .filter(|e| base != Some(e.version.as_str()))
+                        {
+                            db::mark_lost(conn, &self.folder.id, path, &old.version).await?;
+                        }
+                        OpResult::Applied { entry }
+                    }
+                    other => self.refused(&other, replaced),
                 }
-                other => self.refused(&other, replaced),
-            },
+            }
             (PutDecision::KeepAsConflict, Some(current)) => {
                 let mut tx = db::write(conn).await?;
                 let conflict_id =
@@ -409,6 +442,9 @@ impl<'a> Changing<'a> {
                 current: Some(current),
             });
         };
+        let older = before
+            .clone()
+            .filter(|_| base != Some(current.version.as_str()));
         let before = match &before {
             Some(before) => self.object(&before.hash)?,
             None => Vec::new(),
@@ -436,9 +472,11 @@ impl<'a> Changing<'a> {
             hash: found,
             size: merged.len() as u64,
             executable: sent.executable,
+            mode: sent.mode,
             modified_ms: db::now_ms(),
             edited_ms: theirs.edited_ms.max(sent.edited_ms),
         };
+        let content = as_current(content, older.as_ref(), Some(&theirs));
         Ok(match self.write_file(conn, path, &content).await? {
             Written::Done(current) => OpResult::Merged { current, kept },
             other => self.refused(&other, Some(current)),
@@ -462,6 +500,7 @@ impl<'a> Changing<'a> {
             path,
             hash: &content.hash,
             executable: content.executable,
+            mode: content.mode,
             base,
             base_hash: based_on.as_ref().map(|c| c.hash.as_str()),
             edited_ms: content.edited_ms,
@@ -676,9 +715,22 @@ impl<'a> Changing<'a> {
         Ok(scan::mass(deleted, added, changed, total))
     }
 
-    fn check_space(&self, ops: &[Op]) -> AppResult<()> {
-        let wanted = ops.iter().fold(0u64, |sum, op| match op {
+    async fn check_space(&self, conn: &mut SqliteConnection, ops: &[Op]) -> AppResult<()> {
+        let total = ops.iter().fold(0u64, |sum, op| match op {
             Op::Put { content, .. } => sum.saturating_add(content.size),
+            _ => sum,
+        });
+        if self.check_room(total).is_ok() {
+            return Ok(());
+        }
+        // What only changes the permissions of a file writes nothing.
+        let live = db::live(conn, &self.folder.id).await?;
+        let wanted = ops.iter().fold(0u64, |sum, op| match op {
+            Op::Put { path, content, .. }
+                if live.get(path).and_then(Indexed::file_hash) != Some(content.hash.as_str()) =>
+            {
+                sum.saturating_add(content.size)
+            }
             _ => sum,
         });
         self.check_room(wanted)
@@ -802,11 +854,36 @@ fn content_of(new: &NewContent) -> Content {
         hash: new.hash.clone(),
         size: new.size,
         executable: new.executable,
+        mode: new.mode.map(rules::synced_mode),
         modified_ms: new.modified_ms,
         edited_ms: new
             .edit_age_ms
             .map(|age| db::now_ms().saturating_sub(i64::try_from(age).unwrap_or(i64::MAX))),
     }
+}
+
+fn permissions(content: &Content) -> rules::Permissions {
+    rules::Permissions {
+        executable: content.executable,
+        mode: content.mode,
+    }
+}
+
+/// A content which becomes current over `current`, where `base` is what it was based on if that
+/// is older.
+fn as_current(mut content: Content, base: Option<&Content>, current: Option<&Content>) -> Content {
+    let after = rules::written(
+        permissions(&content),
+        base.map(permissions),
+        current.map(permissions),
+    );
+    content.executable = after.executable;
+    content.mode = after.mode;
+    // the permissions alone: the content was not edited
+    if let Some(current) = current.filter(|c| c.hash == content.hash) {
+        content.edited_ms = current.edited_ms;
+    }
+    content
 }
 
 fn current(entry: &Entry) -> Current<'_> {
@@ -815,6 +892,7 @@ fn current(entry: &Entry) -> Current<'_> {
             version: &entry.version,
             hash: &c.hash,
             executable: c.executable,
+            mode: c.mode,
             edited_ms: c.edited_ms,
         },
         _ => Current::Dir {
@@ -871,7 +949,7 @@ pub(crate) async fn commit(
 ) -> AppResult<CommitResponse> {
     let mut changing = Changing::open(state, id).await?;
     let mut conn = state.pool.acquire().await?;
-    changing.check_space(&request.ops)?;
+    changing.check_space(&mut conn, &request.ops).await?;
     if !request.allow_mass_change
         && let Some(counts) = changing.mass_change(&mut conn, &request.ops).await?
     {
