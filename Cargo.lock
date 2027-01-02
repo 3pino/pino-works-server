@@ -476,6 +476,7 @@ dependencies = [
  "disnans-server",
  "disnans-shared",
  "futures-util",
+ "httpdate",
  "image",
  "mime",
  "notify 9.0.1",
@@ -498,6 +499,7 @@ dependencies = [
  "unicode-normalization",
  "webp",
  "windows-sys 0.61.2",
+ "xmltree",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@
 
 pub mod fs;
 pub mod names;
+pub mod props;
 pub mod tree;
 pub mod usage;
 
@@ -13,6 +14,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
+use axum::body::{Body, to_bytes};
 use axum::extract::Request;
 use axum::http::{StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
@@ -30,11 +32,23 @@ use crate::auth;
 use crate::state::SharedState;
 use crate::trash;
 
-/// dav-server に許可するメソッド。PROPPATCH は入れない（405）。書き込みは fs.rs の規則で守る。
+/// dav-server に許可するメソッド。書き込みは fs.rs の規則で守る。
 const METHODS: &[&str] = &[
-    "OPTIONS", "PROPFIND", "GET", "HEAD", "PUT", "MKCOL", "DELETE", "MOVE", "COPY", "LOCK",
+    "OPTIONS",
+    "PROPFIND",
+    "PROPPATCH",
+    "GET",
+    "HEAD",
+    "PUT",
+    "MKCOL",
+    "DELETE",
+    "MOVE",
+    "COPY",
+    "LOCK",
     "UNLOCK",
 ];
+/// The limit which dav-server puts on the bodies it reads itself
+const MAX_XML: usize = 64 * 1024;
 /// URL の先頭（`/dav`）。dav-server に渡す前に取り除く。
 const PREFIX: &str = "/dav";
 
@@ -300,6 +314,20 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                     _ => {}
                 }
             }
+            // The modification time which a PROPPATCH sets, and the item it is set on
+            let mut set_time = None;
+            if req.method().as_str() == "PROPPATCH" {
+                if mount_relative(&segs).is_some_and(in_trash) {
+                    return forbidden_response();
+                }
+                let (parts, body) = req.into_parts();
+                let Ok(body) = to_bytes(body, MAX_XML).await else {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                };
+                set_time =
+                    props::windows_modified(&body).zip(mount_relative(&segs).map(<[_]>::to_vec));
+                req = Request::from_parts(parts, Body::from(body));
+            }
             let transfer = matches!(req.method().as_str(), "MOVE" | "COPY")
                 .then(|| req.headers().get("overwrite").is_none_or(|v| v != "F"));
             let dav = handler(&state, &user.id, locks, transfer);
@@ -310,6 +338,13 @@ pub fn router(state: SharedState) -> Router<SharedState> {
                 && holds_contents(&state, &name).await
             {
                 refused.tokens().extend(tokens);
+            }
+            if let Some((modified, path)) = set_time
+                && res.status() == StatusCode::MULTI_STATUS
+            {
+                fs::SharedFs::new(&state, &user.id)
+                    .set_modified(&path, modified)
+                    .await;
             }
             // dav-server answers a taken name with 405, which a client reads as "there is no such method"
             if writes_attachment && res.status() == StatusCode::METHOD_NOT_ALLOWED {

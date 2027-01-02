@@ -148,19 +148,14 @@ async fn attachments_accept_new_files_and_keep_the_reserved_folder() {
         404
     );
 
-    // 予約のフォルダそのもの・フォルダの作成・PROPPATCH は拒否
+    // 予約のフォルダそのもの・フォルダの作成は拒否
     for (m, path) in [
         ("MKCOL", "/dav/attachments/newdir"),
         ("DELETE", "/dav/attachments"),
         ("DELETE", "/dav/attachments/"),
         ("DELETE", "/dav"),
-        ("PROPPATCH", "/dav/attachments/keep.txt"),
     ] {
-        let mut req = dav(&server, m, path);
-        if m == "PUT" || m == "PROPPATCH" {
-            req = req.body("x");
-        }
-        let res = req.send().await.unwrap();
+        let res = dav(&server, m, path).send().await.unwrap();
         assert!(
             matches!(res.status().as_u16(), 403 | 405),
             "{m} {path} -> {}",
@@ -341,6 +336,57 @@ async fn an_attachment_deleted_over_webdav_can_be_restored() {
     assert!(!server.messages("").await[0].attachments[0].deleted);
 }
 
+/// What Windows sends after writing a file. It removes the file when this fails.
+async fn proppatch(server: &TestServer, path: &str, properties: &str) -> (u16, String) {
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8" ?><D:propertyupdate xmlns:D="DAV:" xmlns:Z="urn:schemas-microsoft-com:"><D:set><D:prop>{properties}</D:prop></D:set></D:propertyupdate>"#
+    );
+    let res = dav(server, "PROPPATCH", path)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.text().await.unwrap())
+}
+
+#[tokio::test]
+async fn the_modification_time_windows_sets_is_kept_for_shared_files() {
+    let server = TestServer::start().await;
+    assert_eq!(status(dav(&server, "MKCOL", "/dav/docs")).await, 201);
+    let path = "/dav/docs/a.txt";
+    assert_eq!(status(dav(&server, "PUT", path).body("a")).await, 201);
+    post_attachment(&server, "posted.txt", b"p").await;
+    let posted = "/dav/attachments/posted.txt";
+    let posted_at = modified(&server, "attachments/posted.txt").await;
+
+    let windows = "<Z:Win32CreationTime>Mon, 04 Mar 2024 21:07:08 GMT</Z:Win32CreationTime>\
+        <Z:Win32LastModifiedTime>Mon, 04 Mar 2024 21:07:08 GMT</Z:Win32LastModifiedTime>\
+        <Z:Win32FileAttributes>00000020</Z:Win32FileAttributes>";
+    for target in [path, posted] {
+        let (status, body) = proppatch(&server, target, windows).await;
+        assert_eq!(status, 207, "{body}");
+        assert!(body.contains("200 OK") && !body.contains("403"), "{body}");
+    }
+    assert_eq!(modified(&server, "docs/a.txt").await, 1_709_586_428_000);
+    assert_eq!(modified(&server, "attachments/posted.txt").await, posted_at);
+
+    // A property of a client's own is not kept
+    let (status, body) = proppatch(&server, path, r#"<x:note xmlns:x="urn:x">n</x:note>"#).await;
+    assert_eq!(status, 207, "{body}");
+    assert!(body.contains("403 Forbidden"), "{body}");
+}
+
+/// The modification time (ms) in the listing of the shared folder.
+async fn modified(server: &TestServer, path: &str) -> i64 {
+    let (folder, name) = path.rsplit_once('/').unwrap();
+    let listing: serde_json::Value = server
+        .get_json(ALICE, &format!("/api/shared/{folder}"))
+        .await;
+    let entries = listing["entries"].as_array().unwrap();
+    let entry = entries.iter().find(|e| e["name"] == name).unwrap();
+    entry["modified"].as_i64().unwrap()
+}
+
 /// The letters of a name can be composed (NFC) or not (NFD). Names on disk are composed.
 #[tokio::test]
 async fn a_decomposed_name_is_taken_by_the_composed_one() {
@@ -381,7 +427,6 @@ async fn options_advertises_the_methods_and_dav_class() {
         .unwrap()
         .to_owned();
     assert!(allow.contains("GET") && allow.contains("LOCK"), "{allow}");
-    assert!(!allow.contains("PROPPATCH"), "{allow}");
     let res = dav(&server, "OPTIONS", "/dav/").send().await.unwrap();
     assert_eq!(res.status(), 200);
     assert!(res.headers().get("dav").is_some(), "DAV: ヘッダーがある");
