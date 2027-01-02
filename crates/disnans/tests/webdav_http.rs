@@ -273,6 +273,8 @@ async fn a_delete_under_the_lock_of_a_refused_put_keeps_the_attachment() {
     assert_eq!(status(put).await, 409);
     let delete = dav(&server, "DELETE", path).header("If", &held);
     assert_eq!(status(delete).await, 423);
+    let again = dav(&server, "DELETE", path).header("If", &held);
+    assert_eq!(status(again).await, 423);
     assert_eq!(text(&server, path).await, (200, "original".to_owned()));
 
     // The lock is gone, so the file can be renamed and deleted although no UNLOCK came
