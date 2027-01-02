@@ -1,0 +1,21 @@
+# Temporary: a server binary for trying Pinohub's mouse and keyboard sharing against a test server. Not to be merged.
+name: Mouse share end to end
+
+on:
+  push:
+    branches: [3pino/mouse-share-e2e]
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: cargo build --locked -p pino-works-server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server
+          path: target/debug/pino-works-server
+          if-no-files-found: error
+          retention-days: 3
