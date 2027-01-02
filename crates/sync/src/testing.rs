@@ -147,9 +147,15 @@ impl DevSync {
 
     /// Stops the server and starts it again on the same data. It gets another address.
     pub fn restart(self) -> Self {
+        let options = self.options;
+        self.restart_with(options)
+    }
+
+    /// [`DevSync::restart`] with other options.
+    pub fn restart_with(self, options: Options) -> Self {
         let Self {
             running,
-            options,
+            options: _,
             dir,
             owned,
         } = self;

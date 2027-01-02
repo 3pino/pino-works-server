@@ -252,15 +252,35 @@ impl<'a> Changing<'a> {
         let current = live.and_then(|i| i.entry.content.as_ref());
         let content = &as_current(content.clone(), None, current);
         let known = live.and_then(Indexed::file_hash).map(str::to_owned);
-        let expected = known
-            .iter()
-            .cloned()
-            .chain([content.hash.clone()])
-            .collect();
-        let stat = match self.place(conn, path, content, known, expected).await? {
-            Placed::Created(stat) | Placed::Replaced(stat) => stat,
-            Placed::Changed => return Ok(Written::Stale),
-            Placed::Unusable => return Ok(Written::Unusable),
+        // A change of permissions alone writes nothing: the file of the share stays.
+        let read = live
+            .filter(|_| known.as_deref() == Some(content.hash.as_str()))
+            .and_then(|i| i.disk.clone());
+        let kept = match read {
+            Some(read) => {
+                let (root, rel) = (root.clone(), path.to_owned());
+                let executable = content.executable;
+                blocking(move || share::set_execute_as_read(&root, &rel, &read, executable))
+                    .await?
+                    .map_err(error::io)?
+            }
+            None => None,
+        };
+        let stat = match kept {
+            Some(stat) => stat,
+            // not as it was read: as for a new content, whatever is there is looked at
+            None => {
+                let expected = known
+                    .iter()
+                    .cloned()
+                    .chain([content.hash.clone()])
+                    .collect();
+                match self.place(conn, path, content, known, expected).await? {
+                    Placed::Created(stat) | Placed::Replaced(stat) => stat,
+                    Placed::Changed => return Ok(Written::Stale),
+                    Placed::Unusable => return Ok(Written::Unusable),
+                }
+            }
         };
         let mut tx = db::write(conn).await?;
         db::make_parents(&mut tx, &self.folder.id, path, &mut self.log).await?;
@@ -695,9 +715,22 @@ impl<'a> Changing<'a> {
         Ok(scan::mass(deleted, added, changed, total))
     }
 
-    fn check_space(&self, ops: &[Op]) -> AppResult<()> {
-        let wanted = ops.iter().fold(0u64, |sum, op| match op {
+    async fn check_space(&self, conn: &mut SqliteConnection, ops: &[Op]) -> AppResult<()> {
+        let total = ops.iter().fold(0u64, |sum, op| match op {
             Op::Put { content, .. } => sum.saturating_add(content.size),
+            _ => sum,
+        });
+        if self.check_room(total).is_ok() {
+            return Ok(());
+        }
+        // What only changes the permissions of a file writes nothing.
+        let live = db::live(conn, &self.folder.id).await?;
+        let wanted = ops.iter().fold(0u64, |sum, op| match op {
+            Op::Put { path, content, .. }
+                if live.get(path).and_then(Indexed::file_hash) != Some(content.hash.as_str()) =>
+            {
+                sum.saturating_add(content.size)
+            }
             _ => sum,
         });
         self.check_room(wanted)
@@ -916,7 +949,7 @@ pub(crate) async fn commit(
 ) -> AppResult<CommitResponse> {
     let mut changing = Changing::open(state, id).await?;
     let mut conn = state.pool.acquire().await?;
-    changing.check_space(&request.ops)?;
+    changing.check_space(&mut conn, &request.ops).await?;
     if !request.allow_mass_change
         && let Some(counts) = changing.mass_change(&mut conn, &request.ops).await?
     {

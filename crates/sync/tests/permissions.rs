@@ -7,14 +7,15 @@ mod common;
 
 use std::any::Any;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{client, smb_delete, smb_write};
-use pinohub_sync_core::{Engine, EngineConfig, HttpRemote, Status, SyncReport};
+use common::{App, client, smb_delete, smb_write};
+use pinohub_sync_core::{Engine, EngineConfig, HttpRemote, RemoteError, Status, SyncReport};
 use pinohub_sync_core_execute_only as before;
+use pinohub_sync_protocol::api::{NewContent, Op, OpResult};
 use sync_server::testing::{DevSync, Options};
 
 /// For the devices of the app before.
@@ -80,7 +81,8 @@ fn rig() -> (Arc<DevSync>, Rig) {
 
 /// The same device with the app of now: its folder and its records.
 fn updated(server: &DevSync, device: &Old) -> Engine {
-    let mut config = EngineConfig::new(&device.folder, &device.root, &device.state_db, &device.name);
+    let mut config =
+        EngineConfig::new(&device.folder, &device.root, &device.state_db, &device.name);
     config.quiet = Duration::ZERO;
     config.reserve_bytes = 0;
     let remote = HttpRemote::new(&server.url(), &device.name, client());
@@ -153,9 +155,8 @@ fn the_update_changes_nothing() {
     b.sync_ok();
     a.sync_ok();
 
-    let modes = |device: &Old| -> Vec<u32> {
-        (0..FILES).map(|n| mode(&device.path(&name(n)))).collect()
-    };
+    let modes =
+        |device: &Old| -> Vec<u32> { (0..FILES).map(|n| mode(&device.path(&name(n)))).collect() };
     let versions = || -> Vec<(String, String)> {
         let entries = rig.entries().into_iter();
         entries.map(|(path, e)| (path, e.version)).collect()
@@ -170,7 +171,10 @@ fn the_update_changes_nothing() {
         quiet(&mut new_b);
     }
     assert!(versions() == sent, "nothing was written to the server");
-    assert!(modes(&a) == of_a && modes(&b) == of_b, "no file was changed");
+    assert!(
+        modes(&a) == of_a && modes(&b) == of_b,
+        "no file was changed"
+    );
 
     // what is changed from now on is synchronised, and nothing else with it
     set_mode(&a.path(&name(1)), 0o600);
@@ -181,6 +185,36 @@ fn the_update_changes_nothing() {
     assert_eq!(differs(&modes(&b), &of_b), 1);
     let changed = versions();
     assert_eq!(changed.iter().filter(|v| !sent.contains(v)).count(), 1);
+    quiet(&mut new_a);
+    quiet(&mut new_b);
+}
+
+#[test]
+fn a_device_updated_after_a_change_of_permissions_takes_it() {
+    let (server, rig) = rig();
+    let (mut a, mut b) = (rig.device("a"), rig.device("b"));
+    drop(a.take_engine());
+    let mut new_a = updated(&server, &a);
+    write(&a.path("f"), "v1", 0o644);
+    sync_ok(&mut new_a);
+    b.sync_ok();
+
+    // the app of before reads the change and takes nothing of it
+    set_mode(&a.path("f"), 0o600);
+    sync_ok(&mut new_a);
+    b.sync_ok();
+    assert_eq!(mode(&b.path("f")), 0o644);
+
+    drop(b.take_engine());
+    let mut new_b = updated(&server, &b);
+    let report = sync_ok(&mut new_b);
+    assert_eq!((report.uploaded, report.downloaded), (0, 0), "{report:?}");
+    assert_eq!(mode(&b.path("f")), 0o600);
+
+    set_mode(&b.path("f"), 0o700);
+    sync_ok(&mut new_b);
+    sync_ok(&mut new_a);
+    assert_eq!(mode(&a.path("f")), 0o700);
     quiet(&mut new_a);
     quiet(&mut new_b);
 }
@@ -253,6 +287,55 @@ fn an_app_of_before_beside_a_new_one_loses_no_content() {
 }
 
 #[test]
+fn a_change_of_permissions_alone_writes_nothing_on_the_share() {
+    let server = DevSync::start(Options::default());
+    let app = App::new(&server, "notes");
+    let put = |app: &App, content: NewContent, base: Option<String>, mode: u32| {
+        app.commit(Op::Put {
+            path: "run.sh".into(),
+            base,
+            content: NewContent {
+                executable: mode & 0o100 != 0,
+                mode: Some(mode),
+                ..content
+            },
+        })
+    };
+    let applied = |result: Result<OpResult, RemoteError>| match result {
+        Ok(OpResult::Applied { entry }) => entry.version,
+        other => panic!("{other:?}"),
+    };
+    let (content, next) = (app.upload("v1"), app.upload("v2"));
+    let mut version = applied(put(&app, content.clone(), None, 0o644));
+    let shared = server.folder(&app.folder).join("run.sh");
+    let file = || fs::metadata(&shared).expect("metadata").ino();
+    let (first, before) = (file(), mode(&shared));
+
+    // from here on, the share has no room for anything
+    let server = server.restart_with(Options {
+        min_free_bytes: u64::MAX / 2,
+        ..Options::default()
+    });
+    let app = app.moved_to(&server.url());
+    for with in [0o755, 0o600, 0o700] {
+        version = applied(put(&app, content.clone(), Some(version), with));
+        assert_eq!(file(), first, "written again");
+        assert_eq!(mode(&shared) & 0o100, with & 0o100);
+        // what the share has of reading and writing stays
+        assert_eq!(mode(&shared) & 0o666, before & 0o666);
+    }
+    assert_eq!(
+        app.entry("run.sh").content.expect("a file").mode,
+        Some(0o700)
+    );
+
+    // a content does ask for room
+    let refused = put(&app, next, Some(version), 0o700);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(fs::read_to_string(&shared).expect("read"), "v1");
+}
+
+#[test]
 fn the_share_keeps_permissions() {
     let (server, rig) = rig();
     let mut device = rig.device("a");
@@ -265,7 +348,10 @@ fn the_share_keeps_permissions() {
     assert_ne!(mode(&shared) & 0o100, 0);
     let on_server = || {
         let entries = rig.entries();
-        let (_, entry) = entries.iter().find(|(_, e)| e.content.is_some()).expect("a file");
+        let (_, entry) = entries
+            .iter()
+            .find(|(_, e)| e.content.is_some())
+            .expect("a file");
         entry.content.clone().expect("a file")
     };
 

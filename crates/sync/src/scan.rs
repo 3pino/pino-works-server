@@ -522,7 +522,7 @@ fn compare(input: Input) -> io::Result<Reading> {
             && !looks.executable
             && looks.is_another_file(known.disk.as_deref())
         {
-            let again = share::add_execute(&file).and_then(|()| fs::symlink_metadata(&file));
+            let again = share::set_execute(&file, true).and_then(|()| fs::symlink_metadata(&file));
             match again {
                 Ok(meta) => looks = Stat::of(&meta),
                 Err(e) => tracing::debug!("sync: cannot keep a file of the share executable: {e}"),

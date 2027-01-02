@@ -204,15 +204,50 @@ impl Stat {
     }
 }
 
+/// Of a [`Stat::signature`], what a change of permissions leaves: all but the time of the status
+/// and the execute permission.
+fn of_content(signature: &str) -> impl Iterator<Item = &str> {
+    let parts = signature.split(':').enumerate();
+    parts
+        .filter(|(at, _)| !matches!(at, 2 | 4))
+        .map(|(_, part)| part)
+}
+
 /// Of a [`Stat::signature`]; None where it tells neither.
 fn inode_and_execute(signature: &str) -> Option<(&str, bool)> {
     let mut parts = signature.split(':').skip(3);
     Some((parts.next()?, parts.next()? == "1"))
 }
 
-/// Lets those who can read a file of the share execute it. Not of a link which took its place.
-/// Fails for a file of another user, as one written over SMB.
-pub(crate) fn add_execute(path: &Path) -> io::Result<()> {
+/// Sets the execute permission of the file at `rel` in place, where it is still as it was read
+/// (`read`, its [`Stat::signature`]). None: it is not. Where the permission cannot be set (another
+/// user's file), it stays.
+pub(crate) fn set_execute_as_read(
+    root: &Path,
+    rel: &str,
+    read: &str,
+    executable: bool,
+) -> io::Result<Option<Stat>> {
+    if !matches!(look(root, rel)?, Disk::File) {
+        return Ok(None);
+    }
+    let path = join(root, rel);
+    let before = Stat::of(&fs::symlink_metadata(&path)?);
+    if before.signature != read {
+        return Ok(None);
+    }
+    if before.executable != executable {
+        let _ = set_execute(&path, executable);
+    }
+    let after = Stat::of(&fs::symlink_metadata(&path)?);
+    // written meanwhile: what the index would record of it was not read
+    let untouched = of_content(&after.signature).eq(of_content(&before.signature));
+    Ok(untouched.then_some(after))
+}
+
+/// Lets those who can read a file of the share execute it, or takes that from all. Not of a link
+/// which took its place. Fails for a file of another user, as one written over SMB.
+pub(crate) fn set_execute(path: &Path, executable: bool) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -220,12 +255,12 @@ pub(crate) fn add_execute(path: &Path) -> io::Result<()> {
         let file = File::open(path)?;
         let opened = file.metadata()?;
         if seen.is_file() && (seen.dev(), seen.ino()) == (opened.dev(), opened.ino()) {
-            let mode = rules::with_execute(opened.mode(), true);
+            let mode = rules::with_execute(opened.mode(), executable);
             file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
     }
     #[cfg(not(unix))]
-    let _ = (path, rules::with_execute);
+    let _ = (path, executable, rules::with_execute);
     Ok(())
 }
 

@@ -11,9 +11,9 @@ version = "0.3.25"
 disnans-shared = { git = "https://github.com/3pino/disnans", tag = "v0.2.110" }
 offsave-core = { git = "https://github.com/3pino/offsave", tag = "v0.3.28" }
 # The two of sync: a commit until Pinohub releases it, then its tag
-pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "d580d9e13b45ce1ca5cac5e6a3dc19ca26dd8fd9" }
+pinohub-sync-protocol = { git = "https://github.com/3pino/pinohub", rev = "0fa42ccbc27bc16744efb970dae5d67f0cb8fd53" }
 # The engine, for the tests of the server only
-pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "d580d9e13b45ce1ca5cac5e6a3dc19ca26dd8fd9" }
+pinohub-sync-core = { git = "https://github.com/3pino/pinohub", rev = "0fa42ccbc27bc16744efb970dae5d67f0cb8fd53" }
 server-kit = { path = "crates/kit" }
 disnans-server = { path = "crates/disnans" }
 offsave-server = { path = "crates/offsave" }
