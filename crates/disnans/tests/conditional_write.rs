@@ -5,12 +5,10 @@ mod common;
 
 use std::time::Duration;
 
-use bytes::Bytes;
 use common::TestServer;
-use futures_util::stream;
-use reqwest::{Body, Method, RequestBuilder, StatusCode};
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use reqwest::{Method, RequestBuilder, StatusCode};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 const ALICE: &str = "alice@test";
 const LOCKINFO: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -55,27 +53,25 @@ fn receiving(server: &TestServer) -> Vec<u64> {
 
 /// A `PUT` of which the server has the first part: it has looked at the conditions, and waits for the rest.
 struct Sending {
-    rest: mpsc::Sender<Bytes>,
-    answer: JoinHandle<u16>,
+    connection: TcpStream,
 }
 
 impl Sending {
     /// `path` is a file right under the shared folder.
     async fn start(server: &TestServer, path: &str, headers: &[(&str, &str)]) -> Sending {
-        let (rest, parts) = mpsc::channel::<Bytes>(1);
-        let body = stream::unfold(parts, |mut parts| async move {
-            let part = parts.recv().await?;
-            Some((Ok::<_, std::io::Error>(part), parts))
-        });
-        let mut put = request(server, "PUT", path).body(Body::wrap_stream(body));
+        let mut head = format!(
+            "PUT {path} HTTP/1.1\r\nHost: {}\r\nX-Dev-User: {ALICE}\r\nContent-Length: 12\r\nConnection: close\r\n",
+            server.addr
+        );
         for (name, value) in headers {
-            put = put.header(*name, *value);
+            head.push_str(&format!("{name}: {value}\r\n"));
         }
-        let answer = tokio::spawn(async move { put.send().await.unwrap().status().as_u16() });
-        rest.send(Bytes::from_static(b"first ")).await.unwrap();
+        head.push_str("\r\nfirst ");
+        let mut connection = TcpStream::connect(server.addr).await.unwrap();
+        connection.write_all(head.as_bytes()).await.unwrap();
         for _ in 0..1000 {
             if receiving(server) == [6] {
-                return Sending { rest, answer };
+                return Sending { connection };
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -83,10 +79,13 @@ impl Sending {
     }
 
     /// Sends the rest of the content and gives the status of the answer.
-    async fn finish(self) -> u16 {
-        self.rest.send(Bytes::from_static(b"second")).await.unwrap();
-        drop(self.rest);
-        self.answer.await.unwrap()
+    async fn finish(mut self) -> u16 {
+        self.connection.write_all(b"second").await.unwrap();
+        let mut answer = Vec::new();
+        self.connection.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        let status = answer.split(' ').nth(1);
+        status.and_then(|s| s.parse().ok()).expect("a status line")
     }
 }
 

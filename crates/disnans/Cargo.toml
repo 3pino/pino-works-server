@@ -44,6 +44,6 @@ windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 # 自分自身を test-support 付きで読む（結合テストが DevServer を使えるように）
 disnans-server = { path = ".", features = ["test-support"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"
