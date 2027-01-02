@@ -257,9 +257,10 @@ pub fn router(state: SharedState) -> Router<SharedState> {
             if let Some(rel) = mount_relative(&segs) {
                 if req.method() == axum::http::Method::DELETE {
                     let sent = lock_tokens(&req, "if");
+                    // The token stays, so that a repeat of the DELETE is refused too
                     let found = sent
                         .into_iter()
-                        .find(|token| refused.tokens().remove(token));
+                        .find(|token| refused.tokens().contains(token));
                     if let Some(token) = found {
                         // Windows sends no UNLOCK after this, and the lock would keep the file from being
                         // renamed or deleted
